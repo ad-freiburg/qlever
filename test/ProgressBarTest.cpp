@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <optional>
 #include <sstream>
 #include <string_view>
 #include <thread>
@@ -100,6 +101,28 @@ TEST(ProgressBar, getTimer) {
               MatchesRegex(expectedUpdateRegex));
 }
 
+// Test that a jump over several batches yields a single update, which shows
+// the last multiple of the batch size, and that the next update is due one
+// batch size after that multiple.
+TEST(ProgressBar, jumpOverSeveralBatches) {
+  size_t numSteps = 0;
+  ProgressBar progressBar(numSteps, "Steps: ", 100'000,
+                          DEFAULT_SPEED_DESCRIPTION_FUNCTION,
+                          ProgressBar::UseNewLine);
+  numSteps = 350'000;
+  ASSERT_TRUE(progressBar.update());
+  EXPECT_THAT(progressBar.getProgressString(),
+              ::testing::StartsWith("Steps: 300,000 "));
+  EXPECT_FALSE(progressBar.update());
+  numSteps = 399'999;
+  EXPECT_FALSE(progressBar.update());
+  numSteps = 400'000;
+  ASSERT_TRUE(progressBar.update());
+  EXPECT_THAT(progressBar.getProgressString(),
+              ::testing::StartsWith("Steps: 400,000 "));
+  EXPECT_FALSE(progressBar.update());
+}
+
 // Tests for `ConcurrentProgressBar`, see `ProgressBar.h`.
 
 // Single-threaded: an `Update` is returned exactly when the batch size is
@@ -139,6 +162,25 @@ TEST(ConcurrentProgressBar, zeroTotalIsComplete) {
   ad_utility::ConcurrentProgressBar progressBar{"Steps: ", 0};
   EXPECT_THAT(progressBar.getFinalProgressString(),
               ::testing::HasSubstr("Steps: 0 of 0 (100.0%)"));
+}
+
+// When the total number of steps is not known in advance (`std::nullopt`),
+// the progress string only shows the count and the average speed, without a
+// total or a percentage.
+TEST(ConcurrentProgressBar, unknownTotal) {
+  ad_utility::ConcurrentProgressBar progressBar{"Steps: ", std::nullopt, 10};
+  progressBar.add(10);
+  {
+    auto update = progressBar.update();
+    ASSERT_TRUE(update.has_value());
+    EXPECT_THAT(update->getProgressString(),
+                ::testing::HasSubstr("Steps: 10 [average speed"));
+    EXPECT_THAT(update->getProgressString(),
+                ::testing::Not(::testing::HasSubstr(" of ")));
+  }
+  std::string finalString = progressBar.getFinalProgressString();
+  EXPECT_THAT(finalString, ::testing::HasSubstr("Steps: 10 [average speed"));
+  EXPECT_THAT(finalString, ::testing::Not(::testing::HasSubstr(" of ")));
 }
 
 // Concurrent `add` and `update` calls from several threads: the counts are

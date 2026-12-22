@@ -26,7 +26,7 @@
 #include "index/Index.h"
 #include "index/IndexImpl.h"
 #include "index/LocalVocab.h"
-#include "parser/LiteralOrIri.h"
+#include "rdfTypes/LiteralOrIri.h"
 #include "util/Algorithm.h"
 #include "util/CompilerExtensions.h"
 #include "util/Exception.h"
@@ -59,7 +59,8 @@ using Literal = ad_utility::triple_component::Literal;
 // `idToLiteralForEncodedValue`, which turns the value that the `Id` stores
 // into a plain literal (`Bool`, `Int`, `Double`, `Date`, `GeoPoint`), returns
 // the label of the blank node (`BlankNodeIndex`), or returns `std::nullopt`
-// (`Undefined`).
+// (`Undefined`). Triple-term references have no literal representation and
+// return `std::nullopt`.
 std::optional<Literal> idToLiteral(
     const IndexImpl& index, Id id, const LocalVocab& localVocab,
     bool onlyReturnLiteralsWithXsdString = false);
@@ -122,6 +123,11 @@ std::optional<std::string_view> blankNodeIriToString(
 LiteralOrIri getLiteralOrIriFromVocabIndex(const IndexImpl& index, Id id,
                                            const LocalVocab& localVocab);
 
+// Return whether the RDF term that `id` refers to is an IRI (`isIri`) or a
+// literal (`isLiteral`), or `std::nullopt` if `id` is undefined.
+std::optional<bool> isIri(const IndexImpl& index, Id id);
+std::optional<bool> isLiteral(const IndexImpl& index, Id id);
+
 // Convert an ID whose value is encoded in the ID bits to (string, XSD-type).
 // Returns std::nullopt for Undefined. Throws for non-encoded-value datatypes.
 std::optional<std::pair<std::string, const char*>>
@@ -139,10 +145,10 @@ CPP_template(bool removeQuotesAndAngleBrackets = false,
              typename LiteralOrIriType = LiteralOrIri,
              typename EscapeFunction = ql::identity)(
     requires ad_utility::SameAsAny<LiteralOrIriType, LiteralOrIri,
-                                   LiteralOrIriView>) std::
-    optional<std::pair<std::string, const char*>> literalOrIriToStringAndType(
-        const LiteralOrIriType& word,
-        EscapeFunction&& escapeFunction = EscapeFunction{}) {
+                                   LiteralOrIriView>)
+std::optional<std::pair<std::string, const char*>> literalOrIriToStringAndType(
+    const LiteralOrIriType& word,
+    EscapeFunction&& escapeFunction = EscapeFunction{}) {
   if constexpr (returnOnlyLiterals) {
     if (!word.isLiteral()) {
       return std::nullopt;
@@ -155,9 +161,7 @@ CPP_template(bool removeQuotesAndAngleBrackets = false,
   }
   if constexpr (removeQuotesAndAngleBrackets) {
     // TODO<joka921> Can we get rid of the string copying here?
-    return std::pair{
-        escapeFunction(std::string{asStringViewUnsafe(word.getContent())}),
-        nullptr};
+    return std::pair{escapeFunction(std::string{word.getContent()}), nullptr};
   }
   // TODO<ms2144>: we unconditionally always materialize a string here, which
   // is wasteful and should be mitigated in the future.

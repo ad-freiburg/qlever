@@ -12,8 +12,9 @@
 #include "./parser/SparqlAntlrParserTestHelpers.h"
 #include "global/Constants.h"
 #include "parser/SparqlParser.h"
-#include "util/Conversions.h"
+#include "rdfTypes/Iri.h"
 #include "util/ParsedQueryTestHelpers.h"
+#include "util/RuntimeParametersTestHelpers.h"
 #include "util/TripleComponentTestHelpers.h"
 
 namespace m = matchers;
@@ -1037,6 +1038,98 @@ TEST(ParserTest, isAggregatingQuery) {
       parseQuery("SELECT ?a ?b WHERE { ?a <rel> ?b }").isAggregatingQuery());
 }
 
+// Test `ParsedQuery::isDeterministic()` for all the places where a
+// non-deterministic expression can occur.
+TEST(ParserTest, isDeterministic) {
+  auto isDeterministic = [](std::string query) {
+    return parseQuery(std::move(query)).isDeterministic();
+  };
+  EXPECT_TRUE(isDeterministic(
+      "SELECT * { ?a <rel> ?b FILTER(?b > 3) BIND(?b + 1 AS ?c) }"));
+  EXPECT_TRUE(
+      isDeterministic("SELECT * { ?a <rel> ?b FILTER EXISTS { ?b ?p ?o } }"));
+  EXPECT_TRUE(
+      isDeterministic("SELECT * { { ?a <rel> ?b } UNION { ?a <rel2> ?b } }"));
+
+  // Non-deterministic expressions in all the places where they can occur.
+  EXPECT_FALSE(
+      isDeterministic("SELECT * { ?a <rel> ?b FILTER(RAND() < 0.5) }"));
+  EXPECT_FALSE(isDeterministic("SELECT * { ?a <rel> ?b BIND(UUID() AS ?c) }"));
+  EXPECT_FALSE(isDeterministic("SELECT ?a (RAND() AS ?c) { ?a <rel> ?b }"));
+  EXPECT_FALSE(isDeterministic("SELECT * { ?a <rel> ?b } ORDER BY RAND()"));
+  EXPECT_FALSE(isDeterministic(
+      "SELECT ?a { ?a <rel> ?b } GROUP BY ?a HAVING (SUM(RAND()) > 1)"));
+  EXPECT_FALSE(isDeterministic(
+      "SELECT ?a { ?a <rel> ?b } GROUP BY ?a HAVING (RAND() < 0.5)"));
+  EXPECT_FALSE(isDeterministic(
+      "SELECT * { ?a <rel> ?b OPTIONAL { BIND(BNODE() AS ?c) } }"));
+  EXPECT_FALSE(isDeterministic(
+      "SELECT * { { ?a <rel> ?b } UNION { BIND(STRUUID() AS ?c) } }"));
+  EXPECT_FALSE(isDeterministic(
+      "SELECT * { { BIND(STRUUID() AS ?c) } UNION { ?a <rel> ?b } }"));
+  EXPECT_FALSE(isDeterministic(
+      "SELECT * { ?a <rel> ?b { SELECT ?c { BIND(RAND() AS ?c) } } }"));
+  // With a `GROUP BY` and a trailing `VALUES`, an alias that uses a `VALUES`
+  // variable is computed after the join with the `VALUES` (see
+  // `moveAliasesAfterPostQueryValues`).
+  EXPECT_FALSE(isDeterministic(
+      "SELECT ?a (RAND() + ?v AS ?c) { ?a <rel> ?b } GROUP BY ?a "
+      "VALUES ?v { 1 }"));
+  EXPECT_FALSE(isDeterministic(
+      "SELECT * { ?a <rel> ?b FILTER EXISTS { BIND(RAND() AS ?c) } }"));
+
+  // A `SERVICE` is deterministic iff its results are cached.
+  std::string serviceQuery =
+      "SELECT * { SERVICE <http://example.org/sparql> { ?a <rel> ?b } }";
+  EXPECT_FALSE(isDeterministic(serviceQuery));
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::cacheServiceResults_>(
+          true);
+  EXPECT_TRUE(isDeterministic(serviceQuery));
+
+  // Magic services with a child graph pattern depend on it.
+  auto pathSearch = [](std::string_view child) {
+    return absl::StrCat(
+        "PREFIX pathSearch: <https://qlever.cs.uni-freiburg.de/pathSearch/>"
+        "SELECT * { SERVICE pathSearch: {"
+        "_:p pathSearch:algorithm pathSearch:allPaths ;"
+        "pathSearch:source <x> ; pathSearch:target <z> ;"
+        "pathSearch:pathColumn ?path ; pathSearch:edgeColumn ?edge ;"
+        "pathSearch:start ?start ; pathSearch:end ?end ."
+        "{ SELECT * { ",
+        child, " } } } }");
+  };
+  EXPECT_TRUE(isDeterministic(pathSearch("?start <p> ?end")));
+  EXPECT_FALSE(
+      isDeterministic(pathSearch("?start <p> ?end BIND(RAND() AS ?r)")));
+  EXPECT_TRUE(isDeterministic(
+      "PREFIX qlss: <https://qlever.cs.uni-freiburg.de/spatialSearch/>"
+      "SELECT * { ?e <p> ?z SERVICE qlss: {"
+      "_:config qlss:left ?e ; qlss:right ?z ; qlss:maxDistance 500 ;"
+      "qlss:algorithm qlss:s2 . } }"));
+
+  // External values are never deterministic.
+  EXPECT_FALSE(isDeterministic(
+      "PREFIX qlext: <https://qlever.cs.uni-freiburg.de/external-values/>"
+      "SELECT * { SERVICE qlext: { _:b qlext:name \"myId\" ;"
+      "qlext:variable ?x . } }"));
+
+  // `Describe`, `TransPath` and `Load` never occur in the argument of an
+  // `EXISTS`, the only place where `isDeterministic()` is called.
+  auto allocator = ad_utility::testing::makeAllocator();
+  auto expectUnreachable = [&allocator](p::GraphPatternOperation op) {
+    ParsedQuery::GraphPattern pattern{allocator};
+    pattern._graphPatterns.push_back(std::move(op));
+    AD_EXPECT_THROW_WITH_MESSAGE(std::ignore = pattern.isDeterministic(),
+                                 ::testing::HasSubstr("unreachable"));
+  };
+  expectUnreachable(p::Describe{{}, {}, p::Subquery{allocator}});
+  expectUnreachable(
+      p::TransPath{{}, {}, {}, {}, 0, 0, ParsedQuery::GraphPattern{allocator}});
+  expectUnreachable(p::Load{
+      TripleComponent::Iri::fromIriref("<https://example.org>"), false});
+}
+
 // _____________________________________________________________________________
 TEST(ParserTest, Bind) {
   ParsedQuery pq = parseQuery("SELECT ?a WHERE { BIND (10 - 5 as ?a) . }");
@@ -1198,8 +1291,7 @@ TEST(ParserTest, Group) {
 // _____________________________________________________________________________
 TEST(ParserTest, LanguageFilterPostProcessing) {
   auto makeTaggedPath = [](std::string_view iriString, std::string langTag) {
-    return PropertyPath::fromIri(ad_utility::convertToLanguageTaggedPredicate(
-        iri(iriString), std::move(langTag)));
+    return PropertyPath::fromIri(iri(iriString).withLanguageTag(langTag));
   };
   {
     ParsedQuery q = parseQuery(
@@ -1285,10 +1377,10 @@ TEST(ParserTest, LanguageFilterPostProcessing) {
     EXPECT_TRUE(q._rootGraphPattern._filters.empty());
     SparqlTriple tripleA{Var{"?y"},
                          PropertyPath::fromIri(iri(LANGUAGE_PREDICATE)),
-                         ad_utility::convertLangtagToEntityUri("en")};
+                         ad_utility::triple_component::Iri::fromLangtag("en")};
     SparqlTriple tripleB{Var{"?y"},
                          PropertyPath::fromIri(iri(LANGUAGE_PREDICATE)),
-                         ad_utility::convertLangtagToEntityUri("de")};
+                         ad_utility::triple_component::Iri::fromLangtag("de")};
 
     auto hasSingleTriple = [](const SparqlTriple& triple) {
       return AD_FIELD(
@@ -1331,7 +1423,7 @@ TEST(ParserTest, LanguageFilterPostProcessing) {
                   Var{"?y"},
                   PropertyPath::fromIri(iri("<http://qlever.cs.uni-freiburg.de/"
                                             "builtin-functions/langtag>")),
-                  ad_utility::convertLangtagToEntityUri("en")}),
+                  ad_utility::triple_component::Iri::fromLangtag("en")}),
               triples[1]);
   }
   {
@@ -1347,7 +1439,7 @@ TEST(ParserTest, LanguageFilterPostProcessing) {
     EXPECT_THAT(patterns[2].getBasic()._triples,
                 ::testing::ElementsAre(SparqlTriple{
                     Var{"?y"}, PropertyPath::fromIri(iri(LANGUAGE_PREDICATE)),
-                    ad_utility::convertLangtagToEntityUri("en")}));
+                    ad_utility::triple_component::Iri::fromLangtag("en")}));
   }
 
   // Test that the language filter never changes triples with
@@ -1404,6 +1496,19 @@ TEST(ParserTest, LanguageFilterPostProcessing) {
     ASSERT_EQ(q._rootGraphPattern._filters[0].expression_.getDescriptor(),
               "(LANG(?x) = \"en\")");
   }
+  // Ensure filter is applied regularly if the language is a literal with a
+  // language tag or a datatype (which `LANG(?y)` never equals).
+  auto filtersFor = [](std::string_view language) {
+    return parseQuery(
+               absl::StrCat("PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> "
+                            "SELECT * { ?x <label> ?y . FILTER (LANG(?y) = ",
+                            language, ")}"))
+        ._rootGraphPattern._filters.size();
+  };
+  EXPECT_EQ(filtersFor("\"en\"@de"), 1u);
+  EXPECT_EQ(filtersFor("\"en\"^^<x>"), 1u);
+  // A literal with the datatype `xsd:string` is a plain literal.
+  EXPECT_EQ(filtersFor("\"en\"^^xsd:string"), 0u);
   // Ensure filter is applied regularly if list is empty.
   {
     ParsedQuery q =
@@ -1487,6 +1592,26 @@ TEST(ParserTest, HandlesSurrogatesCorrectly) {
       R"(SELECT * WHERE { "\uD83E\udD37\uD83C\uDFFD\u200D\u2642\uFE0F" ?p 1. })");
   EXPECT_EQ(getFirstTriple(q), "{s: \"🤷🏽‍♂️\", p: ?p, o: 1}");
 
+  // A query with a surrogate pair has a warning (SPARQL 1.2 forbids the pair),
+  // a query with a single escape for such a character has none.
+  EXPECT_THAT(q.warnings(),
+              ::testing::ElementsAre(HasSubstr("UTF-16 surrogate pair")));
+  EXPECT_THAT(parseQuery(R"(SELECT * WHERE { ?s ?p "\U0001F937" })").warnings(),
+              ::testing::IsEmpty());
+
+  // Every update of a request with a surrogate pair has the warning.
+  ad_utility::BlankNodeManager bnm;
+  EncodedIriManager ev;
+  auto updates = SparqlParser::parseUpdate(
+      &bnm, &ev, ad_utility::testing::makeAllocator(),
+      R"(INSERT DATA { <a> <b> "\uD808\uDEC0" }; DELETE WHERE { ?s ?p ?o })",
+      {});
+  ASSERT_EQ(updates.size(), 2u);
+  for (const auto& update : updates) {
+    EXPECT_THAT(update.warnings(),
+                ::testing::Contains(HasSubstr("UTF-16 surrogate pair")));
+  }
+
   AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
       parseQuery(R"(SELECT * WHERE { ?s ?p '\uD83C \uDFFD' })"),
       HasSubstr(
@@ -1566,6 +1691,22 @@ TEST(ParserTest, BaseDeclaration) {
       parseQuery("BASE <http://example.com> BASE <relative> "
                  "SELECT * WHERE { ?s ?p ?o }"),
       ::testing::HasSubstr("absolute IRI"), InvalidSparqlQueryException);
+
+  // Non-ASCII characters are allowed in IRIs (regression test for #3885).
+  auto query4 =
+      parseQuery("BASE <http://ex/> SELECT * WHERE { <escé> <p> <\\u00E9> }");
+  EXPECT_EQ(getFirstTriple(query4),
+            "{s: <http://ex/escé>, p: <http://ex/p>, o: <http://ex/é>}");
+
+  // The `IRIREF` production of the SPARQL grammar accepts IRI references that
+  // are not valid according to RFC 3987, like the ones below. By design, these
+  // are resolved leniently (the invalid parts are kept as they are) instead of
+  // throwing an exception, which is consistent with how QLever treats such IRIs
+  // when no base IRI is given. Also see `qlever::util::ParsedIri`.
+  auto query5 = parseQuery(
+      "BASE <http://ex/> SELECT * WHERE { <a%zz> <//[x/../p> <../%> }");
+  EXPECT_EQ(getFirstTriple(query5),
+            "{s: <http://ex/a%zz>, p: <http://[x/p>, o: <http://ex/%>}");
 }
 
 TEST(ParserTest, parseWithDatasets) {
@@ -1597,17 +1738,18 @@ TEST(ParserTest, parseWithDatasets) {
 
   ad_utility::BlankNodeManager bnm;
   EncodedIriManager ev;
+  auto alloc = ad_utility::testing::makeAllocator();
   // If the datasets are specified externally, then `USING [NAMED]` is forbidden
   // by the SPARQL standard.
   AD_EXPECT_THROW_WITH_MESSAGE(
-      SparqlParser::parseUpdate(&bnm, &ev,
+      SparqlParser::parseUpdate(&bnm, &ev, alloc,
                                 "DELETE { ?x <b> <c> } USING <g> WHERE { ?x ?y "
                                 "?z FILTER EXISTS {?a ?b ?c} }",
                                 {{{iri("<h>"), false}}}),
       ::testing::HasSubstr("`USING [NAMED]` is disallowed"));
   // Same goes for `WITH`
   AD_EXPECT_THROW_WITH_MESSAGE(
-      SparqlParser::parseUpdate(&bnm, &ev,
+      SparqlParser::parseUpdate(&bnm, &ev, alloc,
                                 "WITH <g> DELETE { ?x <b> <c> } WHERE { "
                                 "?x ?y ?z "
                                 "FILTER EXISTS {?a ?b ?c} }",
@@ -1645,18 +1787,18 @@ TEST(ParserTest, parseWithDatasets) {
   auto insertDataOp = m::GraphUpdate(
       {}, {SparqlTripleSimpleWithGraph{iri("<a>"), iri("<b>"), iri("<c>"),
                                        std::monostate{}}});
-  EXPECT_THAT(
-      SparqlParser::parseUpdate(
-          &bnm, &ev, "DELETE WHERE { ?s ?p ?o }; INSERT DATA { <a> <b> <c> }",
-          {DatasetClause{iri("<foo>"), false},
-           DatasetClause{iri("<bar>"), true}}),
-      testing::ElementsAre(
-          m::UpdateClause(
-              deleteWhereOp, deleteWherePattern,
-              m::datasetClausesMatcher({{iri("<foo>")}}, {{iri("<bar>")}})),
-          m::UpdateClause(
-              insertDataOp, m::GraphPattern(),
-              m::datasetClausesMatcher({{iri("<foo>")}}, {{iri("<bar>")}}))));
+  EXPECT_THAT(SparqlParser::parseUpdate(
+                  &bnm, &ev, alloc,
+                  "DELETE WHERE { ?s ?p ?o }; INSERT DATA { <a> <b> <c> }",
+                  {DatasetClause{iri("<foo>"), false},
+                   DatasetClause{iri("<bar>"), true}}),
+              testing::ElementsAre(
+                  m::UpdateClause(deleteWhereOp, deleteWherePattern,
+                                  m::datasetClausesMatcher({{iri("<foo>")}},
+                                                           {{iri("<bar>")}})),
+                  m::UpdateClause(insertDataOp, m::GraphPattern(),
+                                  m::datasetClausesMatcher({{iri("<foo>")}},
+                                                           {{iri("<bar>")}}))));
 }
 
 // _____________________________________________________________________________
@@ -1709,4 +1851,24 @@ TEST(ParserTest, ensureTypeIriDoesntViolateAssertion) {
                   PropertyPath::fromIri(iri("<http://www.w3.org/1999/02/"
                                             "22-rdf-syntax-ns#type>")))}),
               TripleComponent{Variable{"?o"}}}}))));
+}
+
+// Test that all overloads of `parseQuery` and `parseUpdate` reject a missing
+// `EncodedIriManager`.
+TEST(SparqlParser, missingEncodedIriManager) {
+  auto allocator = ad_utility::testing::makeAllocator();
+  ad_utility::BlankNodeManager blankNodeManager;
+  auto expectThrow = [&](auto encodedIriManager) {
+    auto matcher = ::testing::HasSubstr("encodedIriManager != nullptr");
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        SparqlParser::parseQuery(encodedIriManager, allocator,
+                                 "SELECT * { ?s ?p ?o }"),
+        matcher);
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        SparqlParser::parseUpdate(&blankNodeManager, encodedIriManager,
+                                  allocator, "INSERT DATA { <a> <b> <c> }"),
+        matcher);
+  };
+  expectThrow(static_cast<const EncodedIriManager*>(nullptr));
+  expectThrow(std::shared_ptr<const EncodedIriManager>{});
 }

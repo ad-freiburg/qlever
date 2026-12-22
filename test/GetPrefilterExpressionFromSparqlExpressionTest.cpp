@@ -49,8 +49,8 @@ const auto equalityCheckPrefilterVectors =
                               const PrefilterExprVariablePair& expPair) {
     if (*resPair.first != *expPair.first || resPair.second != expPair.second) {
       std::stringstream stream;
-      stream << "The following value pairs don't match:" << "\nRESULT: "
-             << *resPair.first << "EXPECTED: " << *expPair.first
+      stream << "The following value pairs don't match:"
+             << "\nRESULT: " << *resPair.first << "EXPECTED: " << *expPair.first
              << "RESULT: VARIABLE" << resPair.second.name()
              << "\nEXPECTED: VARIABLE" << expPair.second.name() << std::endl;
       ADD_FAILURE() << stream.str();
@@ -170,6 +170,45 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   // expected: <(> DoubleId(10.2)), ?x>
   evalAndEqualityCheck(gtSprql(var, DoubleId(10.2)),
                        pr(gt(DoubleId(10.2)), var));
+}
+
+//______________________________________________________________________________
+// Regression test for https://github.com/ad-freiburg/qlever/issues/3255 and for
+// the `FILTER(?unit = wd:Q11570)` part of
+// https://github.com/ad-freiburg/qlever/issues/3359: An encodable IRI yields a
+// reference value of datatype `EncodedVal`. This is required for
+// `FILTER(?x = <encodedIri>)` to keep the blocks of an index scan sorted by
+// `?x` that contain encoded IRIs.
+TEST(GetPrefilterExpressionFromSparqlExpression,
+     getPrefilterExpressionForEncodedIri) {
+  ad_utility::testing::TestIndexConfig config;
+  config.encodedPrefixesWithoutAngleBrackets = {"http://example.org/"};
+  auto* qec = ad_utility::testing::getQec(std::move(config));
+  const auto& context = qec->getLocalVocabContext();
+  auto evalAndEqualityCheck = makeEvalAndEqualityCheck(context);
+  const Variable var = Variable{"?x"};
+
+  // Matches an encoded prefix and is followed only by digits, hence encodable.
+  const Iri encodedIri = I("<http://example.org/42>");
+  const auto encodedId =
+      context.encodeAsId(encodedIri.toStringRepresentation());
+  ASSERT_TRUE(encodedId.has_value());
+  ASSERT_EQ(encodedId.value().getDatatype(), Datatype::EncodedVal);
+  // ?x == <http://example.org/42>
+  // expected: <(== EncodedVal(42)), ?x>
+  evalAndEqualityCheck(eqSprql(var, encodedIri),
+                       pr(eq(encodedId.value()), var));
+  // Same expected value for <http://example.org/42> == ?x.
+  evalAndEqualityCheck(eqSprql(encodedIri, var),
+                       pr(eq(encodedId.value()), var));
+
+  // A non-encodable IRI still yields a `LocalVocabEntry`.
+  const std::string nonEncodedIriStr = "<http://example.org/noDigits>";
+  const Iri nonEncodedIri = I(nonEncodedIriStr);
+  ASSERT_FALSE(
+      context.encodeAsId(nonEncodedIri.toStringRepresentation()).has_value());
+  evalAndEqualityCheck(eqSprql(var, nonEncodedIri),
+                       pr(eq(LVE(nonEncodedIriStr, context)), var));
 }
 
 //______________________________________________________________________________
@@ -384,6 +423,58 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
       pr(ge(IntId(10)), varX));
 }
 
+// Test that `sameTerm(?x, <constant>)` reuses the prefilter of
+// `?x = <constant>`, and that there is no prefilter where that would be wrong.
+TEST(GetPrefilterExpressionFromSparqlExpression, getPrefilterExprForSameTerm) {
+  auto* qec = ad_utility::testing::getQec();
+  const auto& context = qec->getLocalVocabContext();
+  auto evalAndEqualityCheck = makeEvalAndEqualityCheck(context);
+  const Variable varX{"?x"};
+  const Variable varY{"?y"};
+
+  // `sameTerm` is symmetric, so check that `sameTerm(arg0, arg1)` and
+  // `sameTerm(arg1, arg0)` both yield the `expected` pairs.
+  auto checkBothOrders =
+      [&evalAndEqualityCheck](
+          const auto& arg0, const auto& arg1,
+          const std::same_as<PrefilterExprVariablePair> auto&... expected) {
+        [[maybe_unused]] auto copy = [](const PrefilterExprVariablePair& pair) {
+          return PrefilterExprVariablePair{pair.first->clone(), pair.second};
+        };
+        evalAndEqualityCheck(sameTermSprql(arg0, arg1), copy(expected)...);
+        evalAndEqualityCheck(sameTermSprql(arg1, arg0), copy(expected)...);
+      };
+
+  checkBothOrders(varX, IntId(1), pr(eq(IntId(1)), varX));
+  checkBothOrders(varX, DoubleId(1.5), pr(eq(DoubleId(1.5)), varX));
+  checkBothOrders(varX, L("\"lit\""), pr(eq(LVE("\"lit\"", context)), varX));
+  checkBothOrders(varX, I("<iri>"), pr(eq(LVE("<iri>", context)), varX));
+  evalAndEqualityCheck(
+      andSprqlExpr(sameTermSprql(varX, IntId(1)), gtSprql(varY, IntId(0))),
+      pr(eq(IntId(1)), varX), pr(gt(IntId(0)), varY));
+  evalAndEqualityCheck(
+      andSprqlExpr(sameTermSprql(IntId(1), varX), gtSprql(varY, IntId(0))),
+      pr(eq(IntId(1)), varX), pr(gt(IntId(0)), varY));
+
+  // No variable, or no constant.
+  checkBothOrders(IntId(1), IntId(2));
+  checkBothOrders(varX, varY);
+  evalAndEqualityCheck(sameTermSprql(varX, strSprql(varY)));
+  evalAndEqualityCheck(sameTermSprql(strSprql(varY), varX));
+
+  // The `=` prefilter drops all blocks for NaN, but `sameTerm(?x, NaN)` is true
+  // for a NaN `?x`, thus no prefilter is used, because it would be wrong.
+  checkBothOrders(varX, DoubleId(std::numeric_limits<double>::quiet_NaN()));
+
+  // The complement of the `=` prefilter drops blocks that `!sameTerm` keeps
+  // (e.g. a block that only contains `1.0` for `!sameTerm(?x, 1)`), thus no
+  // prefilter is used, because it would be wrong.
+  evalAndEqualityCheck(notSprqlExpr(sameTermSprql(varX, IntId(1))));
+  evalAndEqualityCheck(notSprqlExpr(sameTermSprql(IntId(1), varX)));
+  evalAndEqualityCheck(notSprqlExpr(orSprqlExpr(
+      sameTermSprql(varX, IntId(1)), sameTermSprql(varX, IntId(2)))));
+}
+
 //______________________________________________________________________________
 // For this test we expect that no PrefilterExpression is available.
 TEST(GetPrefilterExpressionFromSparqlExpression,
@@ -520,6 +611,13 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   evalAndEqualityCheck(strStartsSprql(strSprql(L("\"\"")), L("\"Bob\"")));
   evalAndEqualityCheck(notSprqlExpr(regexSparql(varX, L("\"^prefix\""))),
                        pr(notExpr(prefixRegex(L("\"prefix\""))), varX));
+  // The `ql:prefix-match` function is prefiltered in the same way (its
+  // argument is a plain prefix, not a regex), but not on `STR(?var)`.
+  evalAndEqualityCheck(prefixMatchSparql(varX, L("\"prefix\"")),
+                       pr(prefixRegex(L("\"prefix\"")), varX));
+  evalAndEqualityCheck(notSprqlExpr(prefixMatchSparql(varX, L("\"prefix\""))),
+                       pr(notExpr(prefixRegex(L("\"prefix\""))), varX));
+  evalAndEqualityCheck(prefixMatchSparql(strSprql(varX), L("\"Bob\"")));
   evalAndEqualityCheck(strStartsSprql(varX, IntId(33)));
   evalAndEqualityCheck(strStartsSprql(DoubleId(0.001), varY));
   evalAndEqualityCheck(strStartsSprql(varX, varY));
@@ -527,7 +625,7 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
 }
 
 // Test PrefilterExpression creation for SparqlExpression isDatatype, where
-// Datatype is Literal, Iri, Numeric or Blank.
+// Datatype is Literal, Iri, Numeric, Blank or GeoPoint.
 //______________________________________________________________________________
 TEST(GetPrefilterExpressionFromSparqlExpression,
      getPrefilterExprForIsDatatypeExpr) {
@@ -540,6 +638,7 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   evalAndEqualityCheck(isLiteralSprql(varX), pr(isLit(), varX));
   evalAndEqualityCheck(isNumericSprql(varX), pr(isNum(), varX));
   evalAndEqualityCheck(isBlankSprql(varX), pr(isBlank(), varX));
+  evalAndEqualityCheck(isGeoPointSprql(varX), pr(isGeoPoint(), varX));
 
   // For the cases below, no prefilter procedure should be available given that
   // the filter reference isn't a Variable.
@@ -547,6 +646,7 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   evalAndEqualityCheck(isIriSprql(BlankNodeId(10)));
   evalAndEqualityCheck(isBlankSprql(DoubleId(33.1)));
   evalAndEqualityCheck(isNumericSprql((IntId(-0.01))));
+  evalAndEqualityCheck(isGeoPointSprql(VocabId(5)));
 }
 
 // Test PrefilterExpression creation for SparqlExpression InExpression
@@ -558,9 +658,8 @@ TEST(GetPrefilterExpressionFromSparqlExpression, getPrefilterExprIsIn) {
   const auto varX = Variable{"?x"};
   evalAndEqualityCheck(inSprqlExpr(varX, IntId(0), VocabId(10)),
                        pr(inExpr({IntId(0), VocabId(10)}), varX));
-  evalAndEqualityCheck(
-      notSprqlExpr(inSprqlExpr(varX, IntId(0), VocabId(10))),
-      pr(notExpr(inExpr({IntId(0), VocabId(10)}, true)), varX));
+  evalAndEqualityCheck(notSprqlExpr(inSprqlExpr(varX, IntId(0), VocabId(10))),
+                       pr(notExpr(inExpr({IntId(0), VocabId(10)})), varX));
   evalAndEqualityCheck(inSprqlExpr(L("\"Bob\""), IntId(5), DoubleId(10)));
   evalAndEqualityCheck(inSprqlExpr(varX, IntId(5), DoubleId(10), varX));
   evalAndEqualityCheck(inSprqlExpr(varX, gtSprql(varX, IntId(10)), IntId(33)));

@@ -9,16 +9,19 @@
 
 #include "DeltaTriplesTestHelpers.h"
 #include "engine/ExecuteUpdate.h"
-#include "engine/Load.h"
 #include "engine/QueryPlanner.h"
+#include "engine/operation/Load.h"
 #include "index/TripleComponentConversions.h"
 #include "parser/SparqlParser.h"
 #include "util/GTestHelpers.h"
 #include "util/HttpClientTestHelpers.h"
 #include "util/IdTableHelpers.h"
 #include "util/IndexTestHelpers.h"
+#include "util/LocalVocabEntryTestHelpers.h"
 #include "util/OperationTestHelpers.h"
 #include "util/RuntimeParametersTestHelpers.h"
+#include "util/TripleComponentTestHelpers.h"
+#include "util/VariableToColumnMapTestHelpers.h"
 
 namespace {
 
@@ -72,10 +75,10 @@ TEST_F(LoadTest, basicMethods) {
   EXPECT_THAT(load.getMultiplicity(1), testing::Eq(1));
   EXPECT_THAT(load.getMultiplicity(2), testing::Eq(1));
   EXPECT_THAT(load.getExternallyVisibleVariableColumns(),
-              testing::UnorderedElementsAreArray(VariableToColumnMap{
-                  {Variable("?s"), makeAlwaysDefinedColumn(0)},
-                  {Variable("?p"), makeAlwaysDefinedColumn(1)},
-                  {Variable("?o"), makeAlwaysDefinedColumn(2)}}));
+              testing::UnorderedElementsAreArray(makeVariableToColumnMap(
+                  {{Variable("?s"), makeAlwaysDefinedColumn(0)},
+                   {Variable("?p"), makeAlwaysDefinedColumn(1)},
+                   {Variable("?o"), makeAlwaysDefinedColumn(2)}})));
   EXPECT_THAT(load.getSizeEstimate(), testing::Eq(100'000));
   EXPECT_THAT(load.getCostEstimate(), testing::Eq(1'000'000));
   EXPECT_THAT(load.knownEmptyResult(), testing::IsFalse());
@@ -159,10 +162,11 @@ TEST_F(LoadTest, computeResult) {
               ASSERT_THAT(field.isLiteral() || field.isIri(),
                           testing::IsTrue());
               using LiteralOrIri = ad_utility::triple_component::LiteralOrIri;
-              auto lveOpt = lv.getIndexOrNullopt(LocalVocabEntry{
-                  field.isLiteral() ? LiteralOrIri{field.getLiteral()}
-                                    : LiteralOrIri{field.getIri()},
-                  testQec->getLocalVocabContext()});
+              auto lveOpt =
+                  lv.getIndexOrNullopt(ad_utility::testing::localVocabEntry(
+                      field.isLiteral() ? LiteralOrIri{field.getLiteral()}
+                                        : LiteralOrIri{field.getIri()},
+                      testQec->getLocalVocabContext()));
               ASSERT_THAT(lveOpt, testing::Not(testing::Eq(std::nullopt)));
               idOpt = Id::makeFromLocalVocabIndex(lveOpt.value());
             }
@@ -218,24 +222,83 @@ TEST_F(LoadTest, computeResult) {
                                                                   5_GB))),
       testing::HasSubstr("Tried to allocate"));
 
-  auto Iri = ad_utility::triple_component::Iri::fromIriref;
+  auto Iri = ad_utility::testing::iri;
   auto Literal =
       ad_utility::triple_component::Literal::fromStringRepresentation;
-  expectLoad("<x> <b> <c>", "text/turtle",
-             {{Iri("<x>"), Iri("<b>"), Iri("<c>")}});
+  // Relative IRIs are resolved against the URL from which the data was loaded
+  // (`https://mundhahs.dev`), which is the initial base IRI.
+  auto Rel = [&Iri](std::string_view relativeIri) {
+    return Iri(absl::StrCat("<https://mundhahs.dev/", relativeIri, ">"));
+  };
+  expectLoad("<x> <b> <c>", "text/turtle", {{Rel("x"), Rel("b"), Rel("c")}});
   expectLoad("<x> <b> <c> ; <d> <y>", "text/turtle",
-             {{Iri("<x>"), Iri("<b>"), Iri("<c>")},
-              {Iri("<x>"), Iri("<d>"), Iri("<y>")}});
+             {{Rel("x"), Rel("b"), Rel("c")}, {Rel("x"), Rel("d"), Rel("y")}});
   expectLoad("<x> <b> <c> , <y>", "text/turtle",
-             {{Iri("<x>"), Iri("<b>"), Iri("<c>")},
-              {Iri("<x>"), Iri("<b>"), Iri("<y>")}});
+             {{Rel("x"), Rel("b"), Rel("c")}, {Rel("x"), Rel("b"), Rel("y")}});
   expectLoad("<x> <b> <c> , \"foo\"@en", "text/turtle",
-             {{Iri("<x>"), Iri("<b>"), Iri("<c>")},
-              {Iri("<x>"), Iri("<b>"), Literal("\"foo\"@en")}});
-  expectLoad(
-      "@prefix foo: <http://mundhahs.dev/rdf/> . foo:bar <is-a> <x>",
-      "text/turtle",
-      {{Iri("<http://mundhahs.dev/rdf/bar>"), Iri("<is-a>"), Iri("<x>")}});
+             {{Rel("x"), Rel("b"), Rel("c")},
+              {Rel("x"), Rel("b"), Literal("\"foo\"@en")}});
+  expectLoad("@prefix foo: <http://mundhahs.dev/rdf/> . foo:bar <is-a> <x>",
+             "text/turtle",
+             {{Iri("<http://mundhahs.dev/rdf/bar>"), Rel("is-a"), Rel("x")}});
+  // Absolute IRIs are kept as they are, also their dot segments.
+  expectLoad("<http://ex/a/../b> <urn:x:y/../z> <http://ex/./c> .",
+             "application/n-triples",
+             {{Iri("<http://ex/a/../b>"), Iri("<urn:x:y/../z>"),
+               Iri("<http://ex/./c>")}});
+  // A base IRI that is declared in the data replaces the initial one.
+  expectLoad("@base <http://other/a/> . <x> <../b> <http://ex/c>",
+             "text/turtle",
+             {{Iri("<http://other/a/x>"), Iri("<http://other/b>"),
+               Iri("<http://ex/c>")}});
+}
+
+// Regression test for https://github.com/ad-freiburg/qlever/issues/3350: Blank
+// nodes in the loaded document used to make the `LOAD` fail with an assertion,
+// because the conversion to `Id`s rejects the blank nodes that the RDF parsers
+// produce.
+TEST_F(LoadTest, blankNodes) {
+  auto loadWithBlankNodes = [this]() {
+    Load load{testQec, pqLoad("https://mundhahs.dev"),
+              getResultFunctionFactory(
+                  "_:b1 <p> _:b2 . _:b1 <p> <o> . [] <p> <o> .",
+                  boost::beast::http::status::ok, "text/turtle")};
+    return load.computeResultOnlyForTesting();
+  };
+  auto res = loadWithBlankNodes();
+  const auto& idTable = res.idTableView();
+  ASSERT_THAT(idTable, testing::SizeIs(3));
+
+  // All blank nodes become `Id`s of type `BlankNodeIndex` that are kept alive
+  // by the `LocalVocab` of the result.
+  auto expectIsBlankNode = [&res](Id id, ad_utility::source_location loc =
+                                             AD_CURRENT_SOURCE_LOC()) {
+    auto g = generateLocationTrace(loc);
+    ASSERT_THAT(id.getDatatype(), testing::Eq(Datatype::BlankNodeIndex));
+    EXPECT_THAT(
+        res.localVocab().isBlankNodeIndexContained(id.getBlankNodeIndex()),
+        testing::IsTrue());
+  };
+  expectIsBlankNode(idTable(0, 0));
+  expectIsBlankNode(idTable(0, 2));
+  expectIsBlankNode(idTable(1, 0));
+  expectIsBlankNode(idTable(2, 0));
+  // The predicates and the IRI object are unaffected.
+  EXPECT_THAT(idTable(0, 1).getDatatype(),
+              testing::Ne(Datatype::BlankNodeIndex));
+  EXPECT_THAT(idTable(1, 2).getDatatype(),
+              testing::Ne(Datatype::BlankNodeIndex));
+
+  // Within one `LOAD`, the same label yields the same `Id`, while different
+  // labels and the anonymous blank node `[]` yield different `Id`s.
+  EXPECT_THAT(idTable(1, 0), testing::Eq(idTable(0, 0)));
+  EXPECT_THAT(idTable(0, 2), testing::Ne(idTable(0, 0)));
+  EXPECT_THAT(idTable(2, 0), testing::Ne(idTable(0, 0)));
+  EXPECT_THAT(idTable(2, 0), testing::Ne(idTable(0, 2)));
+
+  // Blank nodes with the same label from a different `LOAD` are distinct.
+  auto res2 = loadWithBlankNodes();
+  EXPECT_THAT(res2.idTableView()(0, 0), testing::Ne(idTable(0, 0)));
 }
 
 TEST_F(LoadTest, getCacheKey) {
@@ -305,7 +368,7 @@ TEST_F(LoadTest, clone) {
 TEST_F(LoadTest, Integration) {
   auto parsedUpdate = SparqlParser::parseUpdate(
       &blankNodeManager_, &testQec->getIndex().encodedIriManager(),
-      "LOAD <https://mundhahs.dev>");
+      testQec->getAllocator(), "LOAD <https://mundhahs.dev>");
   ASSERT_THAT(parsedUpdate, testing::SizeIs(1));
   auto qec =
       ad_utility::testing::getQec(ad_utility::testing::TestIndexConfig{});
@@ -313,15 +376,40 @@ TEST_F(LoadTest, Integration) {
       std::make_shared<ad_utility::CancellationHandle<>>();
   QueryPlanner qp(qec, cancellationHandle);
   auto executionTree = qp.createExecutionTree(parsedUpdate[0]);
-  Load* load = dynamic_cast<Load*>(executionTree.getRootOperation().get());
+  Load* load = dynamic_cast<Load*>(executionTree->getRootOperation().get());
   ASSERT_THAT(load, testing::NotNull()) << "Root operation is not a Load";
   load->resetGetResultFunctionForTesting(
       getResultFunctionFactory("<a> <b> <c> . <d> <e> <f>",
                                boost::beast::http::status::ok, "text/turtle"));
   DeltaTriples deltaTriples{qec->getIndex()};
-  ExecuteUpdate::executeUpdate(qec->getIndex(), parsedUpdate[0], executionTree,
+  ExecuteUpdate::executeUpdate(qec->getIndex(), parsedUpdate[0], *executionTree,
                                deltaTriples, cancellationHandle);
   EXPECT_THAT(deltaTriples, deltaTriplesTestHelpers::NumTriples(2, 0, 2));
+}
+
+// The same as `Integration` above, but with blank nodes in the loaded document.
+// This is the scenario from https://github.com/ad-freiburg/qlever/issues/3350,
+// which used to respond with an HTTP 500.
+TEST_F(LoadTest, IntegrationWithBlankNodes) {
+  auto parsedUpdate = SparqlParser::parseUpdate(
+      &blankNodeManager_, &testQec->getIndex().encodedIriManager(),
+      testQec->getAllocator(), "LOAD <https://mundhahs.dev>");
+  ASSERT_THAT(parsedUpdate, testing::SizeIs(1));
+  auto qec =
+      ad_utility::testing::getQec(ad_utility::testing::TestIndexConfig{});
+  auto cancellationHandle =
+      std::make_shared<ad_utility::CancellationHandle<>>();
+  QueryPlanner qp(qec, cancellationHandle);
+  auto executionTree = qp.createExecutionTree(parsedUpdate[0]);
+  Load* load = dynamic_cast<Load*>(executionTree->getRootOperation().get());
+  ASSERT_THAT(load, testing::NotNull()) << "Root operation is not a Load";
+  load->resetGetResultFunctionForTesting(
+      getResultFunctionFactory("_:b1 <b> <c> . <d> <e> _:b1 . [] <b> <c> .",
+                               boost::beast::http::status::ok, "text/turtle"));
+  DeltaTriples deltaTriples{qec->getIndex()};
+  ExecuteUpdate::executeUpdate(qec->getIndex(), parsedUpdate[0], *executionTree,
+                               deltaTriples, cancellationHandle);
+  EXPECT_THAT(deltaTriples, deltaTriplesTestHelpers::NumTriples(3, 0, 3));
 }
 
 }  // namespace

@@ -22,6 +22,20 @@ using namespace std::chrono_literals;
 using namespace std::string_literals;
 
 namespace ad_benchmark {
+// Check that `measured` is the time (in seconds) measured for a wait lambda
+// from below that waits for `expected` seconds.
+//
+// NOTE: The lower bound is tight, because the busy waiting never ends early
+// (the 0.1ms are for the rounding to `float`). The upper bound has a slack of
+// 50ms, because on a loaded machine (e.g. a CI runner) the busy-waiting thread
+// can be descheduled for tens of milliseconds. The slack is absolute, which is
+// why the tests wait for 100ms and more: a measured time that is twice the
+// time of the wait then fails.
+static void expectWaitTime(double expected, double measured) {
+  EXPECT_GE(measured, expected - 0.0001);
+  EXPECT_LE(measured, expected + 0.05);
+}
+
 /// Create a lambda that waits the given amount of time.
 static auto createWaitLambda(std::chrono::milliseconds waitDuration) {
   return [waitDuration]() {
@@ -31,14 +45,12 @@ static auto createWaitLambda(std::chrono::milliseconds waitDuration) {
 }
 
 TEST(BenchmarkMeasurementContainerTest, ResultEntry) {
-#ifdef _QLEVER_NO_TIMING_TESTS
-  GTEST_SKIP_("because _QLEVER_NO_TIMING_TESTS defined");
-#endif
+  QLEVER_SKIP_TEST_IF_FLAKY_TIMING;
 
   // There's really no special cases.
   const std::string entryDescriptor{"entry"};
-  // The function should just wait 0.01 seconds.
-  constexpr auto waitTime = 10ms;
+  // The function should just wait 0.1 seconds.
+  constexpr auto waitTime = 100ms;
 
   // The normal constructor.
   ResultEntry entryNormalConstructor(entryDescriptor,
@@ -47,24 +59,21 @@ TEST(BenchmarkMeasurementContainerTest, ResultEntry) {
   ASSERT_EQ(entryNormalConstructor.descriptor_, entryDescriptor);
 
   // The time measurements can't be 100% accurate, so we give it a 'window'.
-  ASSERT_NEAR(waitTime.count() / 1000.0, entryNormalConstructor.measuredTime_,
-              0.01);
+  expectWaitTime(waitTime.count() / 1000.0,
+                 entryNormalConstructor.measuredTime_);
 
   // The constructor with custom log descriptor.
   ResultEntry entryLogConstructor(entryDescriptor, "t",
                                   createWaitLambda(waitTime));
 
   // The time measurements can't be 100% accurate, so we give it a 'window'.
-  ASSERT_NEAR(waitTime.count() / 1000.0, entryLogConstructor.measuredTime_,
-              0.01);
+  expectWaitTime(waitTime.count() / 1000.0, entryLogConstructor.measuredTime_);
 }
 
 TEST(BenchmarkMeasurementContainerTest, ResultGroup) {
-#ifdef _QLEVER_NO_TIMING_TESTS
-  GTEST_SKIP_("because _QLEVER_NO_TIMING_TESTS defined");
-#endif
-  // The function should just wait 0.01 seconds.
-  constexpr auto waitTime = 10ms;
+  QLEVER_SKIP_TEST_IF_FLAKY_TIMING;
+  // The function should just wait 0.1 seconds.
+  constexpr auto waitTime = 100ms;
   // There's really no special cases.
   ResultGroup group("group");
 
@@ -80,7 +89,7 @@ TEST(BenchmarkMeasurementContainerTest, ResultGroup) {
   ASSERT_EQ(entry.descriptor_, "new entry");
 
   // The time measurements can't be 100% accurate, so we give it a 'window'.
-  ASSERT_NEAR(waitTime.count() / 1000.0, entry.measuredTime_, 0.01);
+  expectWaitTime(waitTime.count() / 1000.0, entry.measuredTime_);
 
   // Adding a table and checking, if it was added correctly.
   const std::vector<std::string> rowNames = {"row1", "row2"};
@@ -108,7 +117,9 @@ static void checkResultTableRow(const ResultTable& table,
                   "Arguments shall be of the same type");
     using T = std::decay_t<decltype(a)>;
     if constexpr (std::is_floating_point_v<T>) {
-      ASSERT_NEAR(a, b, 0.01);
+      // A floating point entry is a measured time or a dummy value that is
+      // stored unchanged. The bounds for a measured time fit both.
+      expectWaitTime(a, b);
     } else {
       ASSERT_EQ(a, b);
     }
@@ -135,9 +146,7 @@ static void checkResultTableRow(const ResultTable& table,
 }
 
 TEST(BenchmarkMeasurementContainerTest, ResultTable) {
-#ifdef _QLEVER_NO_TIMING_TESTS
-  GTEST_SKIP_("because _QLEVER_NO_TIMING_TESTS defined");
-#endif
+  QLEVER_SKIP_TEST_IF_FLAKY_TIMING;
   // Looks, if the general form is correct.
   auto checkForm = [](const ResultTable& table, const std::string& name,
                       const std::string& descriptorForLog,
@@ -195,7 +204,7 @@ TEST(BenchmarkMeasurementContainerTest, ResultTable) {
             "T", rowNames, columnNames);
 
   // Add measured function to it.
-  table.addMeasurement(0, 1, createWaitLambda(10ms));
+  table.addMeasurement(0, 1, createWaitLambda(100ms));
 
   // Check, if it works with custom entries.
   doForTypeInResultTableEntryType([&table, &checkNeverSet](auto t1) {
@@ -208,7 +217,7 @@ TEST(BenchmarkMeasurementContainerTest, ResultTable) {
       table.setEntry(1, 1, createDummyValueEntryType<T2>());
 
       // Check the entries.
-      checkResultTableRow(table, 0, "row1"s, 0.01f,
+      checkResultTableRow(table, 0, "row1"s, 0.1f,
                           createDummyValueEntryType<T1>());
       checkResultTableRow(table, 1, "row2"s, createDummyValueEntryType<T2>());
       checkNeverSet(table, 1, 2);
@@ -230,7 +239,7 @@ TEST(BenchmarkMeasurementContainerTest, ResultTable) {
     addRowRowNames.emplace_back(absl::StrCat("row", indexNewRow + 1));
     table.setEntry(indexNewRow, 0, addRowRowNames.back());
     checkForm(table, "My table", "My table", addRowRowNames, columnNames);
-    checkResultTableRow(table, 0, "row1"s, 0.01f);
+    checkResultTableRow(table, 0, "row1"s, 0.1f);
     checkResultTableRow(table, 1, "row2"s);
     checkNeverSet(table, 1, 2);
 
@@ -239,9 +248,9 @@ TEST(BenchmarkMeasurementContainerTest, ResultTable) {
     checkNeverSet(table, indexNewRow, 2);
 
     // To those new fields work like the old ones?
-    table.addMeasurement(indexNewRow, 1, createWaitLambda(29ms));
+    table.addMeasurement(indexNewRow, 1, createWaitLambda(150ms));
     table.setEntry(indexNewRow, 2, createDummyValueEntryType<T>());
-    checkResultTableRow(table, indexNewRow, addRowRowNames.back(), 0.029f,
+    checkResultTableRow(table, indexNewRow, addRowRowNames.back(), 0.15f,
                         createDummyValueEntryType<T>());
   });
 

@@ -26,68 +26,46 @@ auto LocalVocabContextImpl::getPositionOfWord(std::string_view word) const
 }
 
 // _____________________________________________________________________________
-std::string LocalVocabContextImpl::getWordOfStringTypedId(Id id) const {
+std::string_view LocalVocabContextImpl::getWordOfId(Id id,
+                                                    std::string& buffer) const {
   switch (id.getDatatype()) {
     case Datatype::VocabIndex:
-      return std::string{(*vocabulary_)[id.getVocabIndex()]};
+      buffer = (*vocabulary_)[id.getVocabIndex()];
+      return buffer;
+    case Datatype::LocalVocabIndex:
+      return id.getLocalVocabIndex()->toStringRepresentation();
     case Datatype::SecondaryVocabIndex:
       AD_CORRECTNESS_CHECK(
           hasSecondaryVocabulary(),
-          "An `Id` of type `SecondaryVocabIndex` can only belong to an index "
-          "that has a secondary vocabulary");
-      return std::string{(**secondaryVocab_)[id.getSecondaryVocabIndex()]};
-    case Datatype::LocalVocabIndex:
-      return id.getLocalVocabIndex()->toStringRepresentation();
+          "Encountered an `Id` of a secondary vocabulary, but the index has no "
+          "secondary vocabulary");
+      return (**secondaryVocab_)[id.getSecondaryVocabIndex()];
     default:
       AD_FAIL();
   }
 }
 
 // _____________________________________________________________________________
-int LocalVocabContextImpl::compareSecondaryVocabIdTo(Id secondaryId,
-                                                     Id other) const {
-  // NOTE: The explicit check is required, because the `*secondaryVocab_` that
-  // the calls below dereference would already be undefined behavior if there is
-  // no secondary vocabulary, no matter in which order the arguments of those
-  // calls are evaluated.
-  AD_CORRECTNESS_CHECK(hasSecondaryVocabulary());
-  auto index = secondaryId.getSecondaryVocabIndex();
-  // If both words are stored in the secondary vocabulary, then compare them by
-  // their indices, which spares us materializing the word of `other` as a
-  // `std::string`.
-  if (other.getDatatype() == Datatype::SecondaryVocabIndex) {
-    return (*secondaryVocab_)
-        ->compareWords(index, other.getSecondaryVocabIndex());
-  }
-  return (*secondaryVocab_)
-      ->compareWordTo(index, getWordOfStringTypedId(other));
-}
-
-// _____________________________________________________________________________
 int LocalVocabContextImpl::compareIdsSemantically(Id a, Id b) const {
-  // Delegate a comparison that involves a word of the secondary vocabulary to
-  // that vocabulary, which is the class that knows how to compare its words.
-  if (a.getDatatype() == Datatype::SecondaryVocabIndex) {
-    return compareSecondaryVocabIdTo(a, b);
-  }
-  if (b.getDatatype() == Datatype::SecondaryVocabIndex) {
-    // The call compares the word of `b` to the word of `a`, which is the
-    // reverse of what we need, so negate the result.
-    return -compareSecondaryVocabIdTo(b, a);
-  }
-  return compareWords(getWordOfStringTypedId(a), getWordOfStringTypedId(b));
+  // NOTE: Two `Id`s of type `VocabIndex` are deliberately not compared by their
+  // indices, because those are not ordered by the string values if the words
+  // are split into several underlying vocabularies (see `SplitVocabulary`).
+  std::string bufferA;
+  std::string bufferB;
+  return compareWords(getWordOfId(a, bufferA), getWordOfId(b, bufferB));
 }
 
 // _____________________________________________________________________________
 auto LocalVocabContextImpl::getSemanticPositionInMainVocab(Id id) const
     -> VocabBounds {
-  // A word that is stored in the vocabulary of the main index sits at exactly
-  // the position of its `Id`, so we can shortcut the lookup.
+  // A word of the main vocabulary is stored at exactly the position of its
+  // `Id`, so skip the lookup.
   if (id.getDatatype() == Datatype::VocabIndex) {
     auto index = id.getVocabIndex();
     return {index, VocabIndex::make(index.get() + 1)};
   }
-  return getPositionOfWord(getWordOfStringTypedId(id));
+  std::string buffer;
+  return getPositionOfWord(getWordOfId(id, buffer));
 }
 
 // _____________________________________________________________________________
@@ -107,7 +85,7 @@ LocalVocabContextImpl::getSecondaryVocabIndex(std::string_view word) const {
 // _____________________________________________________________________________
 std::optional<Id> LocalVocabContextImpl::encodeAsId(
     std::string_view word) const {
-  return encodedIriManager_->encode(word);
+  return (*encodedIriManager_)->encode(word);
 }
 
 // _____________________________________________________________________________
@@ -115,4 +93,10 @@ ad_utility::BlankNodeManager* LocalVocabContextImpl::getBlankNodeManager()
     const {
   AD_CONTRACT_CHECK(*blankNodeManager_);
   return blankNodeManager_->get();
+}
+
+// _____________________________________________________________________________
+std::pair<VocabIndex, VocabIndex>
+LocalVocabContextImpl::getRangeOfIrisInVocabulary() const {
+  return vocabulary_->getRangeOfIris();
 }

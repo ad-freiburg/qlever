@@ -18,12 +18,12 @@
 #include "global/RuntimeParameters.h"
 #include "libqlever/Qlever.h"
 #include "util/Algorithm.h"
-#include "util/MemorySize/MemorySize.h"
-#include "util/ParseableDuration.h"
+#include "util/KernelBugWorkaround.h"
 #include "util/ProgramOptionsHelpers.h"
 #include "util/ReadableNumberFacet.h"
 #include "util/ResourceMonitor.h"
 #include "util/http/HttpProxyConfig.h"
+#include "util/memorySize/MemorySize.h"
 #include "util/metrics/Metrics.h"
 
 using std::size_t;
@@ -45,6 +45,8 @@ int main(int argc, char** argv) {
   ad_utility::ReadableNumberFacet facet(1);
   std::locale locWithNumberGrouping(loc, &facet);
   ad_utility::Log::imbue(locWithNumberGrouping);
+  // Avoid a bug of some Linux kernels on arm64, see `KernelBugWorkaround.h`.
+  ad_utility::kernelBugWorkaround::applyIfNeeded();
 
   // Init variables that may or may not be
   // filled / set depending on the options.
@@ -84,18 +86,18 @@ int main(int argc, char** argv) {
   add("num-simultaneous-queries,j",
       po::value<NonNegative>(&numSimultaneousQueries)->default_value(1),
       "The number of queries that can be processed simultaneously.");
-  add("memory-max-size,m",
-      po::value<ad_utility::MemorySize>()
-          ->default_value(DEFAULT_MEM_FOR_QUERIES)
-          ->notifier([&config](auto v) { config.memoryLimit_ = v; }),
+  add("memory-for-queries,m",
+      optionFactory.getProgramOption<&RuntimeParameters::memoryForQueries_>(),
       "Limit on the total amount of memory that can be used for "
       "query processing and caching. If exceeded, query will return with "
-      "an error, but the engine will not crash.");
+      "an error, but the engine will not crash. Can be changed at runtime "
+      "via the runtime parameter of the same name, where a decrease is "
+      "only possible if the freed part is currently unused.");
   add("cache-max-size,c",
       optionFactory.getProgramOption<&RuntimeParameters::cacheMaxSize_>(),
       "Maximum memory size for all cache entries (pinned and "
       "not pinned). Note that the cache is part of the total memory "
-      "limited by --memory-max-size.");
+      "limited by --memory-for-queries.");
   add("cache-max-size-single-entry,e",
       optionFactory
           .getProgramOption<&RuntimeParameters::cacheMaxSizeSingleEntry_>(),
@@ -121,19 +123,42 @@ int main(int argc, char** argv) {
       "start/end events is written next to the index files "
       "(`<index-basename>.metrics-log.jsonl`).");
   add("no-resource-usage-log", po::bool_switch(&noResourceUsageLog),
-      "Disable the resource-usage log. By default a TSV log of the RSS and "
-      "CPU usage of the server is written next to the index files "
-      "(`<index-basename>.server.resource-usage-log.tsv`).");
+      "Disable the resource-usage log. By default a TSV log is written next to "
+      "the index files (`<index-basename>.server.resource-usage-log.tsv`). "
+      "Each row holds the RSS, CPU and disk I/O of the server, the "
+      "system-wide I/O stall (Linux only) and the ID of a running index "
+      "rebuild.");
   add("resource-usage-interval-s",
       po::value(&resourceUsageIntervalS)->default_value(2),
       "The sampling interval of the resource-usage log in seconds.");
   add("text,t", po::bool_switch(&config.loadTextIndex_),
       "Also load the text index. The text index must have been built before "
       "using `qlever-index` with options `-d` and `- w`.");
+  add("index-description",
+      po::value<std::string>()->notifier(
+          [&config](const std::string& d) { config.indexDescription_ = d; }),
+      "A description of the index (typically the dataset and its version). "
+      "It is returned by the API (`cmd=stats`, field `name-index`), which is "
+      "used, for example, by the QLever UI. Can also be changed while the "
+      "server is running, via the `index-description` API command.");
+  add("text-description",
+      po::value<std::string>()->notifier(
+          [&config](const std::string& d) { config.textDescription_ = d; }),
+      "A description of the text index, analogous to `--index-description` "
+      "(field `name-text-index`).");
   add("only-pso-and-pos-permutations,o",
       po::bool_switch(&config.onlyPsoAndPos_),
-      "Only load the PSO and POS permutations. This disables queries with "
-      "predicate variables.");
+      "Deprecated, use `--permutations PSO POS` instead. Only load the PSO "
+      "and POS permutations. This makes queries with predicate variables "
+      "very slow.");
+  add("permutations", po::value(&config.permutations_)->multitoken(),
+      "Only load the given permutations, e.g. `PSO POS SPO OSP` "
+      "(case-insensitive). The list must contain PSO and POS, and the index "
+      "must have all the permutations in the list. By default, all "
+      "permutations of the index are loaded. Queries for which none of the "
+      "loaded permutations is a good fit are evaluated with a full scan and a "
+      "filter and can be very slow. A rebuild of the index only writes the "
+      "loaded permutations, so the rebuilt index no longer has the others.");
   add("default-query-timeout,s",
       optionFactory
           .getProgramOption<&RuntimeParameters::defaultQueryTimeout_>(),
@@ -165,6 +190,22 @@ int main(int argc, char** argv) {
   add("persist-updates", po::bool_switch(&config.persistUpdates_),
       "If set, then SPARQL UPDATES will be persisted on disk. Otherwise they "
       "will be lost when the engine is stopped");
+  add("read-from-blob-file",
+      po::value<std::string>()->notifier([&config](const std::string& f) {
+        config.compressedBlobFilename_ = f;
+      }),
+      "Do not load the index from the files with the given index basename, but "
+      "from the compressed blob in the given file (which contains the "
+      "vocabulary and the named result cache, see "
+      "`Qlever::serializeVocabAndNamedCacheToCompressedBlob`). This mode is "
+      "only meant for serving a fixed set of precomputed results: the blob "
+      "contains no permutations, so only queries that read from the named "
+      "result cache (`SERVICE ql:cached-result-with-name-...`) or that need no "
+      "triples at all can be answered. Updates, materialized views, and index "
+      "rebuilds are not supported, so this option cannot be combined with "
+      "`--persist-updates`, `--text`, an automatic `--rebuild-index-strategy`, "
+      "or `--preload-materialized-views`. The `--index-basename` is still "
+      "required, it determines the names of the log files.");
   add("rebuild-index-strategy",
       po::value<std::string>(&rebuildIndexStrategy)->default_value("manual"),
       "When to rebuild the index from the current data (including updates). "
@@ -238,7 +279,7 @@ int main(int argc, char** argv) {
   auto logLevelDescription = absl::StrCat(
       "Runtime log level: FATAL, ERROR, WARN, INFO, DEBUG, TIMING, or TRACE. "
       "Default is INFO. The compile-time level (",
-      LogLevel{LOGLEVEL}.toString(),
+      LogLevel{ad_utility::compileTimeLogLevel}.toString(),
       ") applies as an upper bound — messages above it are never emitted "
       "regardless of this setting.");
   add("log-level",
@@ -268,17 +309,36 @@ int main(int argc, char** argv) {
       "can also be changed while the server is running, via the API. If a "
       "parameter can also be set by one of the dedicated options above, the "
       "value given here wins.");
+  // Deprecated alias for `--memory-for-queries` (the historical name of that
+  // option), kept so that existing scripts continue to work. Deliberately not
+  // part of `options`, so it does not show up in the help message. It is
+  // applied after `po::notify` below, which sets `memory-for-queries` to its
+  // default value.
+  po::options_description deprecatedOptions;
+  deprecatedOptions.add_options()("memory-max-size",
+                                  po::value<ad_utility::MemorySize>(),
+                                  "Deprecated alias for --memory-for-queries.");
+  po::options_description allOptions;
+  allOptions.add(options).add(deprecatedOptions);
+
   po::variables_map optionsMap;
 
   try {
-    po::store(po::parse_command_line(argc, argv, options), optionsMap);
+    po::store(po::parse_command_line(argc, argv, allOptions), optionsMap);
+    if (optionsMap.count("memory-max-size") &&
+        !optionsMap["memory-for-queries"].defaulted()) {
+      throw std::runtime_error{
+          "Specify either --memory-for-queries or its deprecated alias "
+          "--memory-max-size, but not both"};
+    }
     if (optionsMap.count("set-runtime-parameter") &&
         ad_utility::contains(
             optionsMap["set-runtime-parameter"].as<std::vector<std::string>>(),
-            "help")) {
+            std::string_view{"help"})) {
       std::cout << "Available runtime parameters and their default values:\n";
       auto parameters = globalRuntimeParameters.rlock()->toMap();
-      for (const auto& name : globalRuntimeParameters.rlock()->getKeys()) {
+      auto keys = globalRuntimeParameters.rlock()->getKeys();
+      for (const auto& name : keys) {
         std::cout << "  " << name << " = " << parameters.at(name) << '\n';
       }
       return EXIT_SUCCESS;
@@ -292,6 +352,13 @@ int main(int argc, char** argv) {
       return EXIT_SUCCESS;
     }
     po::notify(optionsMap);
+    if (optionsMap.count("memory-max-size")) {
+      AD_LOG_WARN << "The option --memory-max-size is deprecated, use "
+                     "--memory-for-queries instead"
+                  << std::endl;
+      setRuntimeParameter<&RuntimeParameters::memoryForQueries_>(
+          optionsMap["memory-max-size"].as<ad_utility::MemorySize>());
+    }
   } catch (const std::exception& e) {
     std::cerr << "Error in command-line argument: " << e.what() << '\n';
     std::cerr << options << '\n';
@@ -319,6 +386,12 @@ int main(int argc, char** argv) {
     AD_LOG_INFO << "Runtime parameter set from the command line: " << assignment
                 << std::endl;
   }
+
+  // The memory limit is bound to the runtime parameter `memory-for-queries`
+  // (settable via `-m` and `--set-runtime-parameter` alike), from which the
+  // engine constructs its allocator.
+  config.memoryLimit_ =
+      getRuntimeParameter<&RuntimeParameters::memoryForQueries_>();
 
   // Read the proxy for outgoing requests (`SERVICE` and `LOAD`) from the
   // environment. We do this eagerly so that a malformed proxy URL fails the
@@ -380,7 +453,8 @@ int main(int argc, char** argv) {
     }
     auto metricsReader = ad_utility::metrics::initialize(metricsEnabled);
     Server server(port, numSimultaneousQueries, std::move(accessToken), config,
-                  noAccessCheck, std::move(metricsReader));
+                  noAccessCheck, std::move(metricsReader),
+                  resourceMonitor.indexRebuildIdTracker());
     // Per-query jsonl metrics log, written next to the index files. On by
     // default; `--no-metrics-log` opts out.
     if (!noMetricsLog) {

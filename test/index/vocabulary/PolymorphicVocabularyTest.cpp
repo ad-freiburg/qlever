@@ -17,6 +17,7 @@
 #include "index/vocabulary/PolymorphicVocabulary.h"
 
 using ad_utility::VocabularyType;
+using namespace std::string_view_literals;
 
 namespace {
 
@@ -28,13 +29,11 @@ bool isWithHoles(VocabularyType::Enum vocabType) {
          vocabType == VocabularyType::Enum::InMemoryCompressedWithHoles;
 }
 
-// Delete all the files that the writers of the vocabularies with holes create
-// in addition to the file with the given basename. Do not warn about files that
-// were never created.
-void deleteAuxiliaryVocabFiles(const std::string& filename) {
-  for (const auto& suffix : {".ids", ".words", ".words.ids", ".codebooks"}) {
-    ad_utility::deleteFile(absl::StrCat(filename, suffix), false);
-  }
+// An `absl::Cleanup` that deletes all the files that a vocabulary of the given
+// `type` with the given base `filename` consists of.
+auto getFileCleanup(VocabularyType type, const std::string& filename) {
+  return vocabulary_test::makeVocabFileCleanup(
+      filename, PolymorphicVocabulary::fileSuffixes(type));
 }
 
 // Write the `vocabulary_test::defaultTestWords` with the given (non-contiguous)
@@ -60,7 +59,7 @@ void writeVocabWithHoles(VocabularyType::Enum vocabType,
   } else {
     ASSERT_EQ(vocabType, VocabularyType::Enum::InMemoryCompressedWithHoles);
     CompressedVocabulary<VocabularyInMemoryBinSearch>::WordWriter writer{
-        absl::StrCat(filename, ".words"), absl::StrCat(filename, ".codebooks")};
+        filename};
     writeWords(writer);
   }
 }
@@ -72,10 +71,7 @@ void testForVocabTypeWithHoles(VocabularyType::Enum vocabType) {
   VocabularyType type{vocabType};
   std::string filename =
       absl::StrCat("polymorphicVocabularyTest.", type.toString(), ".vocab");
-  absl::Cleanup cleanup = [&filename] {
-    ad_utility::deleteFile(filename, false);
-    deleteAuxiliaryVocabFiles(filename);
-  };
+  auto cleanup = getFileCleanup(type, filename);
 
   // The `WordWriterBase` interface cannot express the explicit indices that a
   // vocabulary with holes requires.
@@ -99,17 +95,17 @@ void testForVocabTypeWithHoles(VocabularyType::Enum vocabType) {
   }
 
   // The binary search reports the (non-contiguous) vocabulary indices.
-  auto wI = vocab.lower_bound("alx", ql::ranges::less{});
+  auto wI = vocab.lower_bound("alx"sv, ql::ranges::less{});
   EXPECT_EQ(wI.index(), 2);
   EXPECT_EQ(wI.word(), "beta");
-  wI = vocab.upper_bound("gamma", ql::ranges::less{});
+  wI = vocab.upper_bound("gamma"sv, ql::ranges::less{});
   EXPECT_TRUE(wI.isEnd());
-  EXPECT_EQ(vocab.getPositionOfWord("beta", ql::ranges::less{}),
+  EXPECT_EQ(vocab.getPositionOfWord("beta"sv, ql::ranges::less{}),
             (std::pair<uint64_t, uint64_t>{2, 3}));
   // A word that sorts after all contained words has to be reported as "one
   // past the largest contained index" (here 7), and not as `size()` (here 4),
   // which because of the holes is the index of an actual, smaller word.
-  EXPECT_EQ(vocab.getPositionOfWord("zzz", ql::ranges::less{}),
+  EXPECT_EQ(vocab.getPositionOfWord("zzz"sv, ql::ranges::less{}),
             (std::pair<uint64_t, uint64_t>{7, 7}));
 
   // A vocabulary with holes never provides geometry information.
@@ -135,6 +131,7 @@ void testForVocabType(VocabularyType::Enum vocabType) {
   VocabularyType type{vocabType};
   std::string filename =
       absl::StrCat("polymorphicVocabularyTest.", type.toString(), ".vocab");
+  auto cleanup = getFileCleanup(type, filename);
 
   auto writerPtr = PolymorphicVocabulary::makeDiskWriterPtr(filename, type);
   auto& writer = *writerPtr;
@@ -150,11 +147,11 @@ void testForVocabType(VocabularyType::Enum vocabType) {
   vocabulary_test::assertVocabularyMatchesContiguousIndices(
       vocab, {"alpha", "beta", "gamma"});
 
-  auto wI = vocab.lower_bound("alx", ql::ranges::less{});
+  auto wI = vocab.lower_bound("alx"sv, ql::ranges::less{});
   EXPECT_EQ(wI.index(), 1);
   EXPECT_EQ(wI.word(), "beta");
 
-  wI = vocab.upper_bound("gamma", ql::ranges::less{});
+  wI = vocab.upper_bound("gamma"sv, ql::ranges::less{});
   EXPECT_TRUE(wI.isEnd());
 
   EXPECT_EQ(std::visit([](auto& u) { return static_cast<uint64_t>(u.size()); },
@@ -169,6 +166,11 @@ void testForVocabType(VocabularyType::Enum vocabType) {
 
   EXPECT_EQ(vocab.isGeoInfoAvailable(),
             vocabType == VocabularyType::Enum::OnDiskCompressedGeoSplit);
+
+  // None of the words is a geometry, so none has a position in a geo
+  // vocabulary, and there is no geometry store.
+  EXPECT_FALSE(vocab.getGeoVocabularyPosition(1).has_value());
+  EXPECT_FALSE(vocab.getGeometryStorePrefix().has_value());
 
   // `scanAll` must enumerate all words in order together with their index, for
   // every vocabulary type (implementations without a specialized `scanAll` use
@@ -198,11 +200,6 @@ void setupVocab(PolymorphicVocabulary& vocab, VocabularyType::Enum vocabType,
     vocabulary_test::writeWordsAndFinish(*writerPtr);
   }
   vocab.open(filename, type);
-  if (isWithHoles(vocabType)) {
-    // The vocabularies with holes load all their contents into RAM in `open`,
-    // so the files that are not deleted by the caller can be deleted here.
-    deleteAuxiliaryVocabFiles(filename);
-  }
 }
 }  // namespace
 
@@ -218,9 +215,11 @@ TEST(PolymorphicVocabulary, basicTests) {
 // `VocabularyType`.
 TEST(PolymorphicVocabulary, lookupBatchMatchesIndividualLookups) {
   for (auto vocabType : VocabularyType::all()) {
-    auto [filename, cleanup] = ad_utility::testing::filenameForTesting();
+    auto [temporaryFile, cleanup] = ad_utility::testing::filenameForTesting();
+    std::string filename = temporaryFile.string();
+    auto deleteFiles = getFileCleanup(VocabularyType{vocabType}, filename);
     PolymorphicVocabulary vocab;
-    setupVocab(vocab, vocabType, filename.string());
+    setupVocab(vocab, vocabType, filename);
 
     std::array<size_t, 6> indices{2, 0, 3, 1, 1, 0};
     auto result = vocab.lookupBatch(indices);
@@ -234,9 +233,11 @@ TEST(PolymorphicVocabulary, lookupBatchMatchesIndividualLookups) {
 // `VocabularyType`.
 TEST(PolymorphicVocabulary, lookupBatchesStreamedMatchesIndividualLookups) {
   for (auto vocabType : VocabularyType::all()) {
-    auto [filename, cleanup] = ad_utility::testing::filenameForTesting();
+    auto [temporaryFile, cleanup] = ad_utility::testing::filenameForTesting();
+    std::string filename = temporaryFile.string();
+    auto deleteFiles = getFileCleanup(VocabularyType{vocabType}, filename);
     PolymorphicVocabulary vocab;
-    setupVocab(vocab, vocabType, filename.string());
+    setupVocab(vocab, vocabType, filename);
 
     std::vector<std::vector<size_t>> batches{{2, 0}, {1}, {0, 3, 1}};
     // `VocabLookupInput` takes ownership of the batches, so keep a copy to
@@ -247,6 +248,25 @@ TEST(PolymorphicVocabulary, lookupBatchesStreamedMatchesIndividualLookups) {
 
     vocabulary_test::assertStreamedLookupMatchesVocabularyAtIndices(
         vocab, streamed, expectedBatches);
+  }
+}
+
+// The geo cell grid (see `GeoVocabulary`) is forwarded to the underlying
+// vocabulary if that is a `SplitVocabulary` with a `GeoVocabulary`, and
+// ignored otherwise.
+TEST(PolymorphicVocabulary, geoCellGrid) {
+  for (auto vocabType : VocabularyType::all()) {
+    PolymorphicVocabulary vocab;
+    vocab.resetToType(VocabularyType{vocabType});
+    EXPECT_FALSE(vocab.getGeoCellGrid().has_value());
+    ad_utility::GeoCellGrid grid{3};
+    vocab.setGeoCellGrid(grid);
+    bool isGeoSplit =
+        vocabType == VocabularyType::Enum::OnDiskCompressedGeoSplit;
+    EXPECT_EQ(vocab.getGeoCellGrid().has_value(), isGeoSplit);
+    if (isGeoSplit) {
+      EXPECT_EQ(vocab.getGeoCellGrid().value(), grid);
+    }
   }
 }
 

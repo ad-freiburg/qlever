@@ -12,12 +12,14 @@
 #include "index/vocabulary/PrefixCompressor.h"
 #include "index/vocabulary/VocabularyInMemory.h"
 #include "index/vocabulary/VocabularyInMemoryBinSearch.h"
+#include "index/vocabulary/VocabularyInternalExternal.h"
 #include "index/vocabulary/VocabularyOnDisk.h"
-#include "util/Serializer/ByteBufferSerializer.h"
+#include "util/serializer/ByteBufferSerializer.h"
 
 namespace {
 
 using namespace vocabulary_test;
+using namespace std::string_view_literals;
 using namespace ad_utility::vocabulary;
 // A stateless "compressor" that applies a trivial transformation to a string
 struct DummyDecoder {
@@ -63,8 +65,10 @@ TEST(CompressedVocabulary, CompressionIsActuallyApplied) {
                                        "31",    "0",     "al"};
 
   CompressedVocabulary<VocabularyInMemory, DummyCompressionWrapper> v;
+  std::string filename = gtestCurrentTestName();
+  auto cleanup = makeVocabFileCleanup<decltype(v)>(filename);
   {
-    auto writerPtr = v.makeDiskWriterPtr("vocabtmp.txt");
+    auto writerPtr = v.makeDiskWriterPtr(filename);
     auto& writer = *writerPtr;
     for (const auto& [i, word] : ::ranges::views::enumerate(words)) {
       ASSERT_EQ(writer(word, false), static_cast<uint64_t>(i));
@@ -76,8 +80,7 @@ TEST(CompressedVocabulary, CompressionIsActuallyApplied) {
   }
 
   VocabularyInMemory simple;
-  simple.open("vocabtmp.txt.words");
-  ad_utility::deleteFile("vocabtmp.txt.words");
+  simple.open(absl::StrCat(filename, decltype(v)::wordsSuffix));
 
   ASSERT_EQ(simple.size(), words.size());
   for (size_t i = 0; i < simple.size(); ++i) {
@@ -99,6 +102,16 @@ using Compressors =
 template <typename Compressor>
 struct CompressedVocabularyF : public testing::Test {
   static_assert(ad_utility::vocabulary::CompressionWrapper<Compressor>);
+  // The vocabulary that `createCompressedVocabulary` below creates. It is
+  // written to the file with the name of the current test.
+  using Vocabulary = CompressedVocabulary<VocabularyOnDisk, Compressor, 4>;
+
+  // Delete the files of that vocabulary. The vocabulary itself is a local
+  // variable of the test body and hence already destroyed at this point.
+  void TearDown() override {
+    deleteVocabularyFiles<Vocabulary>(gtestCurrentTestName());
+  }
+
   // Tests for the FSST-compressed vocabulary. These use the generic testing
   // framework that was set up for all the other vocabularies.
   static auto createCompressedVocabulary() {
@@ -106,7 +119,7 @@ struct CompressedVocabularyF : public testing::Test {
     return [filename =
                 std::move(filename)](const std::vector<std::string>& words) {
       // We deliberately set the blocksize to a very small number.
-      CompressedVocabulary<VocabularyOnDisk, Compressor, 4> vocab;
+      Vocabulary vocab;
       auto writerPtr = vocab.makeDiskWriterPtr(filename);
       auto& writer = *writerPtr;
       for (const auto& word : words) {
@@ -136,6 +149,35 @@ TYPED_TEST(CompressedVocabularyF, AccessOperator) {
   testAccessOperatorForUnorderedVocabulary(this->createCompressedVocabulary());
 }
 
+// Test that `lookupBatch` returns the same words as `operator[]`, in the order
+// of the indices, for a batch that spans several decoder blocks (the block
+// size of the fixture is 4), for a reordered batch with duplicates, and for a
+// single index, and that it rejects the empty batch.
+TYPED_TEST(CompressedVocabularyF, LookupBatch) {
+  // Many more words than the block size of the fixture (4), so that the full
+  // batch spans many decoder blocks. The first word is empty.
+  constexpr size_t numWords = 64;
+  std::vector<std::string> words{""};
+  words.reserve(numWords);
+  for (size_t i : ql::views::iota(size_t{1}, numWords)) {
+    // Fixed-width numbers, so that the words are sorted.
+    words.push_back(
+        absl::StrCat("s", i / 10, i % 10, "-", std::string(i % 7, 'x')));
+  }
+  const auto vocab = this->createCompressedVocabulary()(words);
+  const auto checkLookupBatch = [&](ql::span<const size_t> indices) {
+    assertLookupResultMatchesVocabularyAtIndices(
+        vocab, vocab.lookupBatch(indices), indices);
+  };
+
+  checkLookupBatch(
+      ::ranges::to_vector(ql::views::iota(size_t{0}, words.size())));
+  checkLookupBatch(std::vector<size_t>{63, 0, 5, 5, 17, 4});
+  checkLookupBatch(std::vector<size_t>{42});
+  AD_EXPECT_THROW_WITH_MESSAGE(vocab.lookupBatch(ql::span<const size_t>{}),
+                               ::testing::HasSubstr("!indices.empty()"));
+}
+
 // _______________________________________________________
 TYPED_TEST(CompressedVocabularyF, EmptyVocabulary) {
   testEmptyVocabulary(this->createCompressedVocabulary());
@@ -150,6 +192,7 @@ TYPED_TEST(CompressedVocabularyF, WriteAndReadWithSerializer) {
   // Use VocabularyInMemory as the underlying vocabulary.
   CompressedVocabulary<VocabularyInMemory, TypeParam, 4> vocab;
   std::string filename = gtestCurrentTestName();
+  auto cleanup = makeVocabFileCleanup<decltype(vocab)>(filename);
   auto writerPtr = vocab.makeDiskWriterPtr(filename);
   auto& writer = *writerPtr;
   for (const auto& word : words) {
@@ -169,9 +212,6 @@ TYPED_TEST(CompressedVocabularyF, WriteAndReadWithSerializer) {
   ad_utility::serialization::ByteBufferReadSerializer readSerializer{blob};
   readSerializer | readVocab;
   assertThatRangesAreEqual(vocab, readVocab);
-
-  // Cleanup files.
-  ad_utility::deleteFile(filename);
 }
 
 // _______________________________________________________
@@ -183,6 +223,7 @@ TYPED_TEST(CompressedVocabularyF, ZeroCopyDeserialization) {
   // in-memory (and hence zero-copy-capable) underlying vocabulary.
   CompressedVocabulary<VocabularyInMemory, TypeParam, 4> vocab;
   std::string filename = gtestCurrentTestName();
+  auto cleanup = makeVocabFileCleanup<decltype(vocab)>(filename);
   auto writerPtr = vocab.makeDiskWriterPtr(filename);
   auto& writer = *writerPtr;
   for (const auto& word : words) {
@@ -203,8 +244,6 @@ TYPED_TEST(CompressedVocabularyF, ZeroCopyDeserialization) {
       (CompressedVocabulary<VocabularyInMemory, TypeParam,
                             4>::fromZeroCopyDeserializer(readSerializer));
   assertThatRangesAreEqual(vocab, view);
-
-  ad_utility::deleteFile(filename);
 }
 
 }  // namespace
@@ -256,6 +295,13 @@ static_assert(std::is_same_v<
               CompressedVocabularyWithHoles::WordWriter,
               CompressedVocabularyWithHoles::DiskWriterWithExplicitIndices>);
 
+// An `absl::Cleanup` that deletes all the files that a
+// `CompressedVocabularyWithHoles` with the given base `filename` consists of.
+auto getFileCleanup(const std::string& filename) {
+  return vocabulary_test::makeVocabFileCleanup<CompressedVocabularyWithHoles>(
+      filename);
+}
+
 // The words of the vocabulary with holes that the tests below use, sorted (as
 // the underlying vocabulary requires sorted input at write time).
 //
@@ -281,24 +327,14 @@ std::vector<uint64_t> indicesWithHoles() {
   return indices;
 }
 
-// Delete the three files that the `DiskWriterWithExplicitIndices` for the given
-// `filename` creates. Do not warn about files that were never created.
-void deleteVocabularyFiles(const std::string& filename) {
-  for (const auto& suffix : {".words", ".words.ids", ".codebooks"}) {
-    ad_utility::deleteFile(absl::StrCat(filename, suffix), false);
-  }
-}
-
 // Create a `CompressedVocabularyWithHoles` with the given `words` and
-// `indices`, using the `DiskWriterWithExplicitIndices`. The suffixes of the two
-// filenames are the ones that `CompressedVocabulary::open` expects.
+// `indices`, using the `DiskWriterWithExplicitIndices`.
 CompressedVocabularyWithHoles createVocabularyWithHoles(
     const std::string& filename, const std::vector<std::string>& words,
     const std::vector<uint64_t>& indices) {
   AD_CORRECTNESS_CHECK(words.size() == indices.size());
   {
-    CompressedVocabularyWithHoles::WordWriter writer{
-        absl::StrCat(filename, ".words"), absl::StrCat(filename, ".codebooks")};
+    CompressedVocabularyWithHoles::WordWriter writer{filename};
     for (size_t i = 0; i < words.size(); ++i) {
       EXPECT_EQ(writer(words.at(i), indices.at(i)), indices.at(i));
     }
@@ -314,21 +350,87 @@ CompressedVocabularyWithHoles createVocabularyWithHoles(
 // The `{index, word}` pairs that a vocabulary built from `wordsWithHoles` and
 // `indicesWithHoles` is expected to contain.
 std::vector<std::pair<uint64_t, std::string>> expectedIndicesAndWords() {
-  std::vector<std::pair<uint64_t, std::string>> result;
-  auto words = wordsWithHoles();
-  auto indices = indicesWithHoles();
-  for (size_t i = 0; i < words.size(); ++i) {
-    result.emplace_back(indices.at(i), words.at(i));
-  }
-  return result;
+  return ::ranges::to<std::vector<std::pair<uint64_t, std::string>>>(
+      ::ranges::views::zip(indicesWithHoles(), wordsWithHoles()));
 }
 
 }  // namespace
 
+// Test that for a vocabulary with holes `lookupBatch` matches `operator[]`:
+// contained indices (reordered, with a duplicate) yield their words, holes
+// (before the first word, between two words, and one past the last word,
+// which is `endIndex()`) yield the placeholder.
+TEST(CompressedVocabularyWithHoles, lookupBatch) {
+  std::string filename = gtestCurrentTestName();
+  auto cleanup = getFileCleanup(filename);
+  const auto containedIndices = indicesWithHoles();
+  const auto vocab =
+      createVocabularyWithHoles(filename, wordsWithHoles(), containedIndices);
+  const std::vector<size_t> indices{
+      containedIndices.at(3),     0,
+      containedIndices.at(0),     containedIndices.at(3),
+      containedIndices.at(1) + 1, containedIndices.at(10) + 1};
+  const auto result = vocab.lookupBatch(indices);
+
+  assertLookupResultMatchesVocabularyAtIndices(vocab, result, indices);
+  for (size_t position : {1, 4, 5}) {
+    EXPECT_EQ((*result)[position],
+              ad_utility::vocabulary::placeholderForMissingVocabIndex(
+                  indices[position]));
+  }
+}
+
+// Helper for the two tests below: `lookupBatch` of a compressed vocabulary over
+// the given underlying `Vocabulary` matches `operator[]` for reordered and
+// duplicated indices and for a single index.
+template <typename Vocabulary>
+void testLookupBatchOverUnderlying(const std::string& filename) {
+  auto cleanup = vocabulary_test::makeVocabFileCleanup<Vocabulary>(filename);
+  std::vector<std::string> words;
+  for (size_t i : ql::views::iota(size_t{0}, size_t{30})) {
+    words.push_back(absl::StrCat("w", i, std::string(i % 3, 'z')));
+  }
+  Vocabulary vocab;
+  {
+    auto writerPtr = vocab.makeDiskWriterPtr(filename);
+    for (const auto& [i, word] : ::ranges::views::enumerate(words)) {
+      // The second argument (`isExternal`) only matters for the
+      // internal-external vocabulary; every second word is external only.
+      (*writerPtr)(word, i % 2 == 0);
+    }
+    writerPtr->finish();
+  }
+  vocab.open(filename);
+
+  for (const std::vector<size_t>& indices :
+       {std::vector<size_t>{29, 0, 7, 7, 2, 1}, std::vector<size_t>{1},
+        std::vector<size_t>{2}}) {
+    assertLookupResultMatchesVocabularyAtIndices(
+        vocab, vocab.lookupBatch(indices), indices);
+  }
+}
+
+// Test `lookupBatch` over the in-memory vocabulary (whose batch result is views
+// into the vocabulary), one of the two instantiations of
+// `PolymorphicVocabulary`.
+TEST(CompressedVocabularyOverInMemory, lookupBatch) {
+  testLookupBatchOverUnderlying<CompressedVocabulary<
+      VocabularyInMemory, FsstSquaredCompressionWrapper, 4>>(
+      gtestCurrentTestName());
+}
+
+// Test `lookupBatch` over the internal-external vocabulary, the other
+// instantiation of `PolymorphicVocabulary`.
+TEST(CompressedVocabularyOverInternalExternal, lookupBatch) {
+  testLookupBatchOverUnderlying<CompressedVocabulary<
+      VocabularyInternalExternal, FsstSquaredCompressionWrapper, 4>>(
+      gtestCurrentTestName());
+}
+
 // _____________________________________________________________________________
 TEST(CompressedVocabularyWithHoles, accessOperator) {
   std::string filename = gtestCurrentTestName();
-  absl::Cleanup cleanup = [&filename] { deleteVocabularyFiles(filename); };
+  auto cleanup = getFileCleanup(filename);
   auto words = wordsWithHoles();
   auto indices = indicesWithHoles();
   auto vocab = createVocabularyWithHoles(filename, words, indices);
@@ -351,7 +453,7 @@ TEST(CompressedVocabularyWithHoles, accessOperator) {
 // _____________________________________________________________________________
 TEST(CompressedVocabularyWithHoles, lowerAndUpperBound) {
   std::string filename = gtestCurrentTestName();
-  absl::Cleanup cleanup = [&filename] { deleteVocabularyFiles(filename); };
+  auto cleanup = getFileCleanup(filename);
   auto words = wordsWithHoles();
   auto indices = indicesWithHoles();
   // `lower_bound` and `upper_bound` have to report the vocabulary indices (and
@@ -364,7 +466,7 @@ TEST(CompressedVocabularyWithHoles, lowerAndUpperBound) {
 // _____________________________________________________________________________
 TEST(CompressedVocabularyWithHoles, endIndexAndGetPositionOfWord) {
   std::string filename = gtestCurrentTestName();
-  absl::Cleanup cleanup = [&filename] { deleteVocabularyFiles(filename); };
+  auto cleanup = getFileCleanup(filename);
   auto words = wordsWithHoles();
   auto indices = indicesWithHoles();
   auto vocab = createVocabularyWithHoles(filename, words, indices);
@@ -377,14 +479,14 @@ TEST(CompressedVocabularyWithHoles, endIndexAndGetPositionOfWord) {
   // In an empty vocabulary, every word yields the empty range at index 0.
   auto emptyVocab = createVocabularyWithHoles(filename, {}, {});
   EXPECT_EQ(emptyVocab.endIndex(), 0);
-  EXPECT_EQ(emptyVocab.getPositionOfWord("alpha", ql::ranges::less{}),
+  EXPECT_EQ(emptyVocab.getPositionOfWord("alpha"sv, ql::ranges::less{}),
             (std::pair<uint64_t, uint64_t>{0, 0}));
 }
 
 // _____________________________________________________________________________
 TEST(CompressedVocabularyWithHoles, scanAll) {
   std::string filename = gtestCurrentTestName();
-  absl::Cleanup cleanup = [&filename] { deleteVocabularyFiles(filename); };
+  auto cleanup = getFileCleanup(filename);
   auto vocab =
       createVocabularyWithHoles(filename, wordsWithHoles(), indicesWithHoles());
 
@@ -395,7 +497,7 @@ TEST(CompressedVocabularyWithHoles, scanAll) {
 // _____________________________________________________________________________
 TEST(CompressedVocabularyWithHoles, serialization) {
   std::string filename = gtestCurrentTestName();
-  absl::Cleanup cleanup = [&filename] { deleteVocabularyFiles(filename); };
+  auto cleanup = getFileCleanup(filename);
   auto vocab =
       createVocabularyWithHoles(filename, wordsWithHoles(), indicesWithHoles());
 
@@ -436,9 +538,8 @@ TEST(CompressedVocabularyWithHoles, makeDiskWriterPtrThrows) {
 // _____________________________________________________________________________
 TEST(CompressedVocabularyWithHoles, addWordAfterFinishThrows) {
   std::string filename = gtestCurrentTestName();
-  absl::Cleanup cleanup = [&filename] { deleteVocabularyFiles(filename); };
-  CompressedVocabularyWithHoles::WordWriter writer{
-      absl::StrCat(filename, ".words"), absl::StrCat(filename, ".codebooks")};
+  auto cleanup = getFileCleanup(filename);
+  CompressedVocabularyWithHoles::WordWriter writer{filename};
   auto words = wordsWithHoles();
   auto indices = indicesWithHoles();
   EXPECT_EQ(writer(words.at(0), indices.at(0)), indices.at(0));
@@ -461,9 +562,8 @@ TEST(CompressedVocabularyWithHoles, addWordAfterFinishThrows) {
 // _____________________________________________________________________________
 TEST(CompressedVocabularyWithHoles, nonAscendingIndicesThrow) {
   std::string filename = gtestCurrentTestName();
-  absl::Cleanup cleanup = [&filename] { deleteVocabularyFiles(filename); };
-  CompressedVocabularyWithHoles::WordWriter writer{
-      absl::StrCat(filename, ".words"), absl::StrCat(filename, ".codebooks")};
+  auto cleanup = getFileCleanup(filename);
+  CompressedVocabularyWithHoles::WordWriter writer{filename};
   auto words = wordsWithHoles();
   auto indices = indicesWithHoles();
   // Write one word more than a single block holds, such that the check for

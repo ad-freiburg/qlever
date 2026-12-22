@@ -10,8 +10,8 @@
 
 #include "global/Id.h"
 #include "util/File.h"
-#include "util/Serializer/Serializer.h"
 #include "util/TypeTraits.h"
+#include "util/serializer/Serializer.h"
 
 class ContextListMetaData {
  public:
@@ -71,7 +71,10 @@ class TextBlockMetaData {
   ContextListMetaData _entityCl;
 
   static constexpr size_t sizeOnDisk() {
-    return 2 * sizeof(Id) + 2 * ContextListMetaData::sizeOnDisk();
+    static_assert(sizeof(_firstWordId) + sizeof(_lastWordId) ==
+                  2 * sizeof(uint64_t));
+    return sizeof(_firstWordId) + sizeof(_lastWordId) +
+           2 * ContextListMetaData::sizeOnDisk();
   }
 
   template <typename T>

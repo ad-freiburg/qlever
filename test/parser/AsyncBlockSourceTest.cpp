@@ -8,6 +8,7 @@
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
 #include <absl/cleanup/cleanup.h>
+#include <absl/strings/str_cat.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -25,10 +26,11 @@
 
 #include "../util/AsioTestHelpers.h"
 #include "../util/GTestHelpers.h"
+#include "../util/TestException.h"
 #include "parser/AsyncBlockSource.h"
 #include "util/Exception.h"
 #include "util/File.h"
-#include "util/MemorySize/MemorySize.h"
+#include "util/memorySize/MemorySize.h"
 
 namespace {
 
@@ -102,14 +104,14 @@ std::optional<size_t> findNever([[maybe_unused]] std::string_view sv) {
 
 // A `BlockingBlockSource` whose `getNextBlockImpl` results are scripted in
 // advance, one `Step` per call. A `Step` holding a `qp::ByteBlock` is
-// returned as-is; a `Step` holding a `std::string` is thrown as a
-// `std::runtime_error` with that message. This is used to exercise the
-// error-forwarding paths (`if (ep) ...` checks and the `catch` clause in
+// returned as-is; a `Step` holding a message is thrown as a `TestException`
+// with that message. This is used to exercise the error-forwarding paths
+// (`if (ep) ...` checks and the `catch` clause in
 // `BlockingBlockSource::asyncGetNextBlockImpl`) that a real `FileBlockSource`
 // cannot trigger, because reading from a file never throws in practice.
 class ScriptedBlockSource : public qp::BlockingBlockSource {
  public:
-  using Step = std::variant<qp::ByteBlock, std::string>;
+  using Step = std::variant<qp::ByteBlock, const char*>;
 
   ScriptedBlockSource(const boost::asio::any_io_executor& exec,
                       ad_utility::MemorySize blocksize, std::vector<Step> steps)
@@ -119,8 +121,8 @@ class ScriptedBlockSource : public qp::BlockingBlockSource {
   std::optional<qp::ByteBlock> getNextBlockImpl() override {
     AD_CORRECTNESS_CHECK(nextStep_ < steps_.size());
     Step& step = steps_[nextStep_++];
-    if (auto* message = std::get_if<std::string>(&step)) {
-      throw std::runtime_error{*message};
+    if (auto* message = std::get_if<const char*>(&step)) {
+      throw TestException{*message};
     }
     return std::move(std::get<qp::ByteBlock>(step));
   }
@@ -169,7 +171,8 @@ TEST(AsyncStatementBoundaryBlockSource, CutsAtBoundary) {
         pool.get_executor(),
         std::make_unique<qp::FileBlockSource>(pool.get_executor(), blocksize,
                                               filename),
-        findDigitFollowedByLetter, "a digit followed by a letter");
+        findDigitFollowedByLetter, "a digit followed by a letter", filename,
+        false);
     std::vector<qp::ByteBlock> expected{
         {'a', 'b', '1'}, {'c', 'd', 'e', '2', '3'}, {'f', 'g', 'h'}};
     auto actual = drainAllBlocks(buf);
@@ -182,10 +185,18 @@ TEST(AsyncStatementBoundaryBlockSource, CutsAtBoundary) {
         pool.get_executor(),
         std::make_unique<qp::FileBlockSource>(pool.get_executor(), blocksize,
                                               filename),
-        findXToZ, "a letter from x to z");
+        findXToZ, "a letter from x to z", filename, false);
+    // The error names the boundary that was looked for and the input that it
+    // was not found in (see issue #3288). It must not suggest disabling
+    // parallel parsing, because this input is not parsed in parallel.
     EXPECT_THAT(
         drainBlocks(buf).errorMessage_,
-        ::testing::Optional(::testing::ContainsRegex("No statement boundary")));
+        ::testing::Optional(::testing::AllOf(
+            ::testing::HasSubstr(
+                absl::StrCat("Could not split the input \"", filename, "\"")),
+            ::testing::HasSubstr("a letter from x to z"),
+            ::testing::HasSubstr("use `--parser-buffer-size`"),
+            ::testing::Not(::testing::HasSubstr("--parallel-parsing")))));
   }
   {
     // The same example but with a larger blocksize, s.t. the complete input
@@ -195,7 +206,7 @@ TEST(AsyncStatementBoundaryBlockSource, CutsAtBoundary) {
         pool.get_executor(),
         std::make_unique<qp::FileBlockSource>(pool.get_executor(), 100_B,
                                               filename),
-        findXToZ, "a letter from x to z");
+        findXToZ, "a letter from x to z", filename, false);
     std::vector<qp::ByteBlock> expected{
         {'a', 'b', '1', 'c', 'd', 'e', '2', '3', 'f', 'g', 'h'}};
     auto actual = drainAllBlocks(buf);
@@ -223,7 +234,8 @@ TEST(AsyncStatementBoundaryBlockSource, LongLookahead) {
         pool.get_executor(),
         std::make_unique<qp::FileBlockSource>(pool.get_executor(), blocksize,
                                               filename),
-        findDigitFollowedByLetter, "a digit followed by a letter");
+        findDigitFollowedByLetter, "a digit followed by a letter", filename,
+        false);
     std::vector<qp::ByteBlock> expected{{'a', 'b', 'c', 'd', 'e', 'f', '1'}};
     expected.emplace_back(2000, 'x');
     auto actual = drainAllBlocks(buf);
@@ -259,7 +271,7 @@ TEST(BlockingBlockSource, ForwardsExceptionFromGetNextBlockImpl) {
   // dispatch to the `use_future` completion token.
   ScriptedBlockSource buf(
       pool.get_executor(), 4_B,
-      {ScriptedBlockSource::Step{std::string{"boom from getNextBlockImpl"}}});
+      {ScriptedBlockSource::Step{"boom from getNextBlockImpl"}});
   EXPECT_THAT(
       drainBlocks(buf).errorMessage_,
       ::testing::Optional(::testing::HasSubstr("boom from getNextBlockImpl")));
@@ -275,9 +287,10 @@ TEST(AsyncStatementBoundaryBlockSource,
   auto inner = std::make_unique<ScriptedBlockSource>(
       pool.get_executor(), 4_B,
       std::vector<ScriptedBlockSource::Step>{
-          ScriptedBlockSource::Step{std::string{"boom from initial fetch"}}});
+          ScriptedBlockSource::Step{"boom from initial fetch"}});
   qp::AsyncStatementBoundaryBlockSource buf(
-      pool.get_executor(), std::move(inner), findXToZ, "a letter from x to z");
+      pool.get_executor(), std::move(inner), findXToZ, "a letter from x to z",
+      "testInput", false);
   EXPECT_THAT(
       drainBlocks(buf).errorMessage_,
       ::testing::Optional(::testing::HasSubstr("boom from initial fetch")));
@@ -296,9 +309,10 @@ TEST(AsyncStatementBoundaryBlockSource, ForwardsExceptionFromPeek) {
       pool.get_executor(), 4_B,
       std::vector<ScriptedBlockSource::Step>{
           ScriptedBlockSource::Step{qp::ByteBlock{'a', 'b', 'c', 'd'}},
-          ScriptedBlockSource::Step{std::string{"boom from peek"}}});
-  qp::AsyncStatementBoundaryBlockSource buf(
-      pool.get_executor(), std::move(inner), findNever, "never found");
+          ScriptedBlockSource::Step{"boom from peek"}});
+  qp::AsyncStatementBoundaryBlockSource buf(pool.get_executor(),
+                                            std::move(inner), findNever,
+                                            "never found", "testInput", false);
   EXPECT_THAT(drainBlocks(buf).errorMessage_,
               ::testing::Optional(::testing::HasSubstr("boom from peek")));
 }
@@ -317,10 +331,11 @@ TEST(AsyncStatementBoundaryBlockSource,
       std::vector<ScriptedBlockSource::Step>{
           ScriptedBlockSource::Step{qp::ByteBlock{'a', 'b', 'c', 'd'}}});
   auto findThrows = [](std::string_view) -> std::optional<size_t> {
-    throw std::runtime_error{"boom from findEndPosition"};
+    throw TestException{"boom from findEndPosition"};
   };
   qp::AsyncStatementBoundaryBlockSource buf(
-      pool.get_executor(), std::move(inner), findThrows, "throwing finder");
+      pool.get_executor(), std::move(inner), findThrows, "throwing finder",
+      "testInput", false);
   EXPECT_THAT(
       drainBlocks(buf).errorMessage_,
       ::testing::Optional(::testing::HasSubstr("boom from findEndPosition")));

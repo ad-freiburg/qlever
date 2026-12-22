@@ -10,15 +10,19 @@
 
 #include "index/LocatedTriples.h"
 
+#include <range/v3/view/enumerate.hpp>
+
 #include "backports/algorithm.h"
 #include "global/RuntimeParameters.h"
-#include "index/CompressedRelation.h"
-#include "index/ConstantsIndexBuilding.h"
+#include "index/CompressedRelationMetadata.h"
 #include "index/GraphComputation.h"
 #include "index/Permutation.h"
 #include "util/ChunkedForLoop.h"
 #include "util/Log.h"
+#include "util/Tie.h"
 #include "util/ValueIdentity.h"
+
+using ad_utility::tieElementsByIndexSequence;
 
 // ____________________________________________________________________________
 std::vector<LocatedTriple> LocatedTriple::locateTriplesInPermutation(
@@ -62,13 +66,38 @@ LocatedTriplesPerBlock::getUpdatesIfPresent(size_t blockIndex) const {
   if (it == map_.end()) {
     return boost::optional<const LocatedTriples&>{};
   }
-  return boost::optional<const LocatedTriples&>{it->second};
+  return boost::optional<const LocatedTriples&>{*it->second};
+}
+
+// ____________________________________________________________________________
+LocatedTriples& LocatedTriplesPerBlock::mutableBlock(size_t blockIndex,
+                                                     size_t numNewTriples) {
+  unconsolidatedBlocks_.insert(blockIndex);
+  // If the block is shared with a snapshot, clone it with spare capacity for
+  // the new triples (a clone without spare capacity would be copied a second
+  // time when the first new triple is inserted).
+  //
+  // NOTE: That the capacity survives the copy assignment is not guaranteed by
+  // the standard, but it is how `std::vector` behaves in libstdc++ and libc++.
+  // If it does not, the clone is merely copied a second time.
+  return map_[blockIndex].write([numNewTriples](const LocatedTriples& block) {
+    LocatedTriples clone;
+    clone.reserve(block.sizeUpperBound() + numNewTriples);
+    clone = block;
+    return clone;
+  });
 }
 
 // ____________________________________________________________________________
 void LocatedTriplesPerBlock::consolidateAllBlocks() {
-  ql::ranges::for_each(map_ | ql::views::values,
-                       [](auto& lts) { lts.consolidate(); });
+  for (size_t blockIndex : unconsolidatedBlocks_) {
+    // The block may have been removed by `erase` since it was modified.
+    auto it = map_.find(blockIndex);
+    if (it != map_.end()) {
+      it->second.write().consolidate();
+    }
+  }
+  unconsolidatedBlocks_.clear();
 }
 
 // ____________________________________________________________________________
@@ -82,25 +111,14 @@ NumAddedAndDeleted LocatedTriplesPerBlock::numTriples(size_t blockIndex) const {
   return {0, 0};
 }
 
-namespace {
-
-// This code works for `std::integer_sequence` as well as
-// `ad_utility::ValueSequence`.
-template <typename Row, template <typename T, T...> typename Tp, size_t... I>
-auto tieHelper(Row& row, Tp<size_t, I...>) {
-  return std::tie(row[I]...);
-}
-}  // namespace
-
-// Return a `std::tie` of the relevant entries of a row, according to
+// Return an `ad_utility::tie` of the relevant entries of a row, according to
 // `numIndexColumns` and `includeGraphColumn`. For example, if `numIndexColumns`
 // is `2` and `includeGraphColumn` is `true`, the function returns
-// `std::tie(row[0], row[1], row[2])`.
-CPP_template(size_t numIndexColumns, bool includeGraphColumn,
-             typename T)(requires(numIndexColumns >= 1 &&
-                                  numIndexColumns <=
-                                      3)) auto tieIdTableRow(T& row) {
-  return tieHelper(
+// `ad_utility::tie(row[0], row[1], row[2])`.
+CPP_template(size_t numIndexColumns, bool includeGraphColumn, typename T)(
+    requires(numIndexColumns >= 1 && numIndexColumns <= 3))
+auto tieIdTableRow(T& row) {
+  return tieElementsByIndexSequence(
       row, std::make_index_sequence<numIndexColumns +
                                     static_cast<size_t>(includeGraphColumn)>{});
 }
@@ -122,20 +140,18 @@ static constexpr auto tieLocatedTriplesIndices = []() {
 
 // Like `tieLocatedTriple`, but takes a `const LocatedTriple&` value instead of
 // an iterator. Needed for algorithms like `set_intersection` that pass values.
-CPP_template(size_t numIndexColumns, bool includeGraphColumn,
-             typename T)(requires(numIndexColumns >= 1 &&
-                                  numIndexColumns <=
-                                      3)) auto tieLocatedTripleValue(T& lt) {
+CPP_template(size_t numIndexColumns, bool includeGraphColumn, typename T)(
+    requires(numIndexColumns >= 1 && numIndexColumns <= 3))
+auto tieLocatedTripleValue(T& lt) {
   const auto& ids = lt.triple_.ids();
-  return tieHelper(
+  return tieElementsByIndexSequence(
       ids,
       ad_utility::toIntegerSequenceRef<
           tieLocatedTriplesIndices<numIndexColumns, includeGraphColumn>>());
 }
-CPP_template(size_t numIndexColumns, bool includeGraphColumn,
-             typename T)(requires(numIndexColumns >= 1 &&
-                                  numIndexColumns <=
-                                      3)) auto tieLocatedTriple(T& lt) {
+CPP_template(size_t numIndexColumns, bool includeGraphColumn, typename T)(
+    requires(numIndexColumns >= 1 && numIndexColumns <= 3))
+auto tieLocatedTriple(T& lt) {
   return tieLocatedTripleValue<numIndexColumns, includeGraphColumn>(*lt);
 }
 
@@ -154,16 +170,7 @@ IdTable LocatedTriplesPerBlock::mergeTriplesImpl(size_t blockIndex,
   IdTable result{block.numColumns(), block.getAllocator()};
   result.resize(block.numRows() + numInsertsAndDeletes.numAdded_);
 
-  const auto& locatedTriples = map_.at(blockIndex);
-
-  auto lessThan = [](const auto& lt, const auto& row) {
-    return tieLocatedTriple<numIndexColumns, includeGraphColumn>(lt) <
-           tieIdTableRow<numIndexColumns, includeGraphColumn>(row);
-  };
-  auto equal = [](const auto& lt, const auto& row) {
-    return tieLocatedTriple<numIndexColumns, includeGraphColumn>(lt) ==
-           tieIdTableRow<numIndexColumns, includeGraphColumn>(row);
-  };
+  const auto& locatedTriples = *map_.at(blockIndex);
 
   auto rowIt = block.begin();
   auto sortedLocatedTriples = locatedTriples.getSortedView();
@@ -192,13 +199,20 @@ IdTable LocatedTriplesPerBlock::mergeTriplesImpl(size_t blockIndex,
   };
 
   while (rowIt != block.end() && locatedTripleIt != locatedTripleEnd) {
-    if (lessThan(locatedTripleIt, *rowIt)) {
+    // Compare the located triple and the row only once (three-way instead of
+    // `<` and then `==`, always inlined, see `util/Tie.h`).
+    const auto& row = *rowIt;
+    auto order =
+        tieLocatedTriple<numIndexColumns, includeGraphColumn>(locatedTripleIt)
+            .compareThreeWay(
+                tieIdTableRow<numIndexColumns, includeGraphColumn>(row));
+    if (order < 0) {
       if (locatedTripleIt->insertOrDelete_) {
         // Insertion of a non-existent triple.
         writeLocatedTripleToResult(*locatedTripleIt);
       }
       locatedTripleIt++;
-    } else if (equal(locatedTripleIt, *rowIt)) {
+    } else if (order == 0) {
       if (!locatedTripleIt->insertOrDelete_) {
         // Deletion of an existing triple.
         rowIt++;
@@ -260,25 +274,20 @@ namespace {
 // applied).
 VacuumStatistics processBlockForVacuum(
     const IdTable& idTable, const LocatedTriples& locatedTriples,
-    const qlever::KeyOrder::Array& inverseKeys,
+    const qlever::KeyOrder& toSpoKeyOrder,
     std::vector<IdTriple<0>>& allDeletionsToRemove,
     std::vector<IdTriple<0>>& allInsertionsToRemove) {
-  auto toSpo = [&inverseKeys](auto& ids) {
-    return IdTriple<0>{[&]<size_t... I>(std::index_sequence<I...>) {
-      std::array<Id, 4> spo{};
-      ((spo[inverseKeys[I]] = std::get<I>(ids)), ...);
-      return spo;
-    }(std::make_index_sequence<4>{})};
+  auto toSpo = [&toSpoKeyOrder](const auto& ids) {
+    std::array<Id, 4> permuted{std::get<0>(ids), std::get<1>(ids),
+                               std::get<2>(ids), std::get<3>(ids)};
+    return IdTriple<0>{toSpoKeyOrder.permuteTuple(permuted)};
   };
 
   auto ltProj = [](const LocatedTriple& lt)
-      -> std::tuple<const Id&, const Id&, const Id&, const Id&> {
+      -> std::tuple<ConstIdRef, ConstIdRef, ConstIdRef, ConstIdRef> {
     return tieLocatedTripleValue<3, true>(lt);
   };
-  auto rowProj = [](const auto& row)
-      -> std::tuple<const Id&, const Id&, const Id&, const Id&> {
-    return tieIdTableRow<3, true>(row);
-  };
+  auto rowProj = [](const auto& row) { return tieIdTableRow<3, true>(row); };
 
   auto rowsAsTuple = idTable | ql::views::transform(rowProj);
   auto filteredTriples = [&](bool isInsertion) {
@@ -328,7 +337,7 @@ TriplesToVacuum LocatedTriplesPerBlock::identifyTriplesToVacuum(
       getRuntimeParameter<&RuntimeParameters::vacuumMinimumBlockSize_>();
   auto blocksToVacuum = map_ |
                         ql::views::filter([minimumBlockSize](const auto& e) {
-                          return e.second.sizeUpperBound() >= minimumBlockSize;
+                          return e.second->sizeUpperBound() >= minimumBlockSize;
                         }) |
                         ql::views::keys;
 
@@ -338,10 +347,7 @@ TriplesToVacuum LocatedTriplesPerBlock::identifyTriplesToVacuum(
 
   // The identified triples are output in `SPO` so we need to invert the
   // permutation.
-  qlever::KeyOrder::Array inverseKeys{};
-  for (uint8_t i = 0; i < 4; ++i) {
-    inverseKeys[perm.keyOrder().keys()[i]] = i;
-  }
+  auto toSpoKeyOrder = perm.keyOrder().inverse();
 
   const auto& reader = perm.reader();
   const auto& blockMetadata = perm.metaData().blockData();
@@ -356,7 +362,7 @@ TriplesToVacuum LocatedTriplesPerBlock::identifyTriplesToVacuum(
           ad_utility::makeAllocatorWithLimit<Id>(0_B);
       IdTable idTable(4, allocator);
       totalStats +=
-          processBlockForVacuum(idTable, map_.at(blockIndex), inverseKeys,
+          processBlockForVacuum(idTable, *map_.at(blockIndex), toSpoKeyOrder,
                                 allDeletionsToRemove, allInsertionsToRemove);
       continue;
     }
@@ -366,7 +372,7 @@ TriplesToVacuum LocatedTriplesPerBlock::identifyTriplesToVacuum(
         std::vector<ColumnIndex>{ADDITIONAL_COLUMN_GRAPH_ID});
 
     totalStats +=
-        processBlockForVacuum(idTable, map_.at(blockIndex), inverseKeys,
+        processBlockForVacuum(idTable, *map_.at(blockIndex), toSpoKeyOrder,
                               allDeletionsToRemove, allInsertionsToRemove);
     cancellationHandle->throwIfCancelled();
   }
@@ -379,18 +385,34 @@ TriplesToVacuum LocatedTriplesPerBlock::identifyTriplesToVacuum(
 void LocatedTriplesPerBlock::add(ql::span<const LocatedTriple> locatedTriples,
                                  ad_utility::timer::TimeTracer& tracer) {
   tracer.beginTrace("adding");
+  // Count the new triples per block, so that a block that has to be cloned
+  // gets enough capacity for them (see `mutableBlock`).
+  ad_utility::HashMap<size_t, size_t> numNewTriplesPerBlock;
   for (const auto& locatedTriple : locatedTriples) {
-    map_[locatedTriple.blockIndex_].insert(locatedTriple);
+    ++numNewTriplesPerBlock[locatedTriple.blockIndex_];
+  }
+
+  // Insert the triples. Consecutive triples often belong to the same block,
+  // so only look the block up when the block index changes.
+  LocatedTriples* block = nullptr;
+  std::optional<size_t> currentBlockIndex;
+  for (const auto& locatedTriple : locatedTriples) {
+    if (currentBlockIndex != locatedTriple.blockIndex_) {
+      currentBlockIndex = locatedTriple.blockIndex_;
+      block =
+          &mutableBlock(locatedTriple.blockIndex_,
+                        numNewTriplesPerBlock.at(locatedTriple.blockIndex_));
+    }
+    block->insert(locatedTriple);
   }
   tracer.endTrace("adding");
 }
 
 // ____________________________________________________________________________
 void LocatedTriplesPerBlock::erase(size_t blockIndex, const LocatedTriple& lt) {
-  auto blockIter = map_.find(blockIndex);
-  AD_CONTRACT_CHECK(blockIter != map_.end(), "Block ", blockIndex,
+  AD_CONTRACT_CHECK(map_.contains(blockIndex), "Block ", blockIndex,
                     " is not contained");
-  auto& block = blockIter->second;
+  auto& block = mutableBlock(blockIndex);
   block.erase(lt);
   if (block.empty()) {
     map_.erase(blockIndex);
@@ -407,10 +429,9 @@ void LocatedTriplesPerBlock::erase(ql::span<LocatedTriple> sortedTriples) {
          return lt1.blockIndex_ == lt2.blockIndex_;
        })) {
     size_t blockIndex = chunk.front().blockIndex_;
-    auto blockIter = map_.find(blockIndex);
-    AD_CONTRACT_CHECK(blockIter != map_.end(), "Block ", blockIndex,
+    AD_CONTRACT_CHECK(map_.contains(blockIndex), "Block ", blockIndex,
                       " is not contained");
-    auto& block = blockIter->second;
+    auto& block = mutableBlock(blockIndex);
     block.eraseSorted(chunk);
     if (block.empty()) {
       map_.erase(blockIndex);
@@ -421,9 +442,24 @@ void LocatedTriplesPerBlock::erase(ql::span<LocatedTriple> sortedTriples) {
 // ____________________________________________________________________________
 size_t LocatedTriplesPerBlock::numTriplesForTesting() const {
   return ::ranges::accumulate(
-      map_ | ql::views::values |
-          ql::views::transform(&LocatedTriples::sizeForTesting),
+      map_ | ql::views::values | ql::views::transform([](const auto& block) {
+        return block->sizeForTesting();
+      }),
       size_t{0});
+}
+
+// ____________________________________________________________________________
+bool LocatedTriplesPerBlock::containsLocatedTriplesInBlockRange(
+    size_t firstBlockIndex, size_t lastBlockIndex) const {
+  AD_CONTRACT_CHECK(firstBlockIndex <= lastBlockIndex);
+  if (map_.size() <= lastBlockIndex - firstBlockIndex) {
+    return ql::ranges::any_of(map_ | ql::views::keys, [&](size_t blockIndex) {
+      return blockIndex >= firstBlockIndex && blockIndex <= lastBlockIndex;
+    });
+  }
+  return ql::ranges::any_of(
+      ql::views::iota(firstBlockIndex, lastBlockIndex + 1),
+      [this](size_t blockIndex) { return map_.contains(blockIndex); });
 }
 
 // ____________________________________________________________________________
@@ -464,8 +500,11 @@ void updateGraphMetadata(CompressedBlockMetadata& blockMetadata,
 
 // ____________________________________________________________________________
 void LocatedTriplesPerBlock::updateAugmentedMetadata() {
-  // TODO<C++23> use view::enumerate
-  size_t blockIndex = 0;
+  // A permutation that is not loaded has neither original metadata nor
+  // located triples.
+  if (!originalMetadata_.has_value() && map_.empty()) {
+    return;
+  }
   // Copy to preserve originalMetadata_.
   if (!originalMetadata_.has_value()) {
     AD_LOG_WARN << "The original metadata has not been set, but updates are "
@@ -474,7 +513,8 @@ void LocatedTriplesPerBlock::updateAugmentedMetadata() {
   } else {
     augmentedMetadata_ = *originalMetadata_.value();
   }
-  for (auto& blockMetadata : augmentedMetadata_.value()) {
+  for (auto&& [blockIndex, blockMetadata] :
+       ::ranges::views::enumerate(augmentedMetadata_.value())) {
     if (auto blockUpdates = getUpdatesIfPresent(blockIndex)) {
       blockMetadata.firstTriple_ =
           std::min(blockMetadata.firstTriple_,
@@ -484,10 +524,10 @@ void LocatedTriplesPerBlock::updateAugmentedMetadata() {
                    blockUpdates->back().triple_.toPermutedTriple());
       updateGraphMetadata(blockMetadata, *blockUpdates);
     }
-    blockIndex++;
   }
   // Also account for the last block that contains the triples that are larger
   // than all the inserted triples.
+  size_t blockIndex = augmentedMetadata_->size();
   if (auto blockUpdates = getUpdatesIfPresent(blockIndex)) {
     auto firstTriple = blockUpdates->front().triple_.toPermutedTriple();
     auto lastTriple = blockUpdates->back().triple_.toPermutedTriple();
@@ -535,16 +575,20 @@ bool LocatedTriplesPerBlock::isLocatedTriple(const IdTriple<0>& triple,
 
   return ql::ranges::any_of(map_, [&blockContains](auto& indexAndBlock) {
     const auto& [index, block] = indexAndBlock;
-    return blockContains(block, index);
+    return blockContains(*block, index);
   });
 }
 
 // _____________________________________________________________________________
 std::array<std::vector<IdTriple<0>>, 2> LocatedTriplesPerBlock::computeDiff(
-    const LocatedTriplesPerBlock& oldBlocks) const {
+    const LocatedTriplesPerBlock& oldBlocks,
+    const qlever::KeyOrder& keyOrder) const {
   std::array<std::vector<IdTriple<0>>, 2> result;
-  auto addTriple = [&result](const LocatedTriple& lt) {
-    result.at(lt.insertOrDelete_ ? 0 : 1).push_back(lt.triple_);
+  // The located triples are stored in the order of the `keyOrder`, undo this
+  // to obtain triples in SPO order.
+  auto toSpo = keyOrder.inverse();
+  auto addTriple = [&result, &toSpo](const LocatedTriple& lt) {
+    result.at(lt.insertOrDelete_ ? 0 : 1).push_back(lt.triple_.permute(toSpo));
   };
 
   // Compute all `LocatedTriples` that are in the new snapshot, but not in the
@@ -555,17 +599,17 @@ std::array<std::vector<IdTriple<0>>, 2> LocatedTriplesPerBlock::computeDiff(
     auto it = oldBlocks.map_.find(blockIndex);
     const LocatedTriples empty;
     const auto& oldTriplesSortedView = it != oldBlocks.map_.end()
-                                           ? it->second.getSortedView()
+                                           ? it->second->getSortedView()
                                            : empty.getSortedView();
     // The default comparator compares the whole `LocatedTriple` with
     // `IdTriple`, `insertOrDelete_` and `blockIndex_`. When the `IdTriple`s are
     // equal the `blockIndex_` is also the same, so this does the right thing.
     ql::ranges::set_difference(
-        currentTriples.getSortedView(), oldTriplesSortedView,
+        currentTriples->getSortedView(), oldTriplesSortedView,
         ad_utility::IteratorForAssigmentOperator(addTriple));
   }
-  // Account for non-deterministic order introduced by hash map. (Or in case a
-  // permutation that is not SPO was used).
+  // Account for the non-deterministic order introduced by the hash map, and
+  // for the permutation not being SPO.
   ql::ranges::for_each(result, ql::ranges::sort);
 
   return result;

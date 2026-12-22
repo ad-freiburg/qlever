@@ -15,6 +15,7 @@
 #include <string>
 
 #include "util/Exception.h"
+#include "util/Log.h"
 #include "util/StringUtils.h"
 #include "util/Timer.h"
 
@@ -78,12 +79,13 @@ class ProgressBar {
   // outside (and be incremented there). That is because the calling code
   // typically has such a variable anyway (also for other purposes) and it
   // would be unnatural to have it originally in this class.
-  CPP_template(typename SizeT)(requires ad_utility::SimilarTo<SizeT, size_t>)
-      ProgressBar(SizeT& numStepsProcessed, std::string displayStringPrefix,
-                  size_t statisticsBatchSize = DEFAULT_PROGRESS_BAR_BATCH_SIZE,
-                  SpeedDescriptionFunction getSpeedDescription =
-                      DEFAULT_SPEED_DESCRIPTION_FUNCTION,
-                  DisplayUpdateOptions displayUpdateOptions = ReuseLine)
+  CPP_template(typename SizeT)(
+              requires ad_utility::SimilarTo<SizeT, size_t>)
+  ProgressBar(SizeT& numStepsProcessed, std::string displayStringPrefix,
+              size_t statisticsBatchSize = DEFAULT_PROGRESS_BAR_BATCH_SIZE,
+              SpeedDescriptionFunction getSpeedDescription =
+                  DEFAULT_SPEED_DESCRIPTION_FUNCTION,
+              DisplayUpdateOptions displayUpdateOptions = ReuseLine)
       : numStepsProcessed_(numStepsProcessed),
         displayStringPrefix_(std::move(displayStringPrefix)),
         statisticsBatchSize_(statisticsBatchSize),
@@ -96,16 +98,27 @@ class ProgressBar {
   // IMPORTANT: This call is (and should) return `false` most of the time, in
   // which case it is (and should be) very cheap (namely, an increment and a
   // simple check).
+  //
+  // NOTE: If the number of steps has advanced by several batches since the
+  // last update, there is only one update for all of them, and the time since
+  // the last update is evenly distributed among them for the statistics.
   bool update() {
     if (numStepsProcessed_ < updateWhenThisManyStepsProcessed_) {
       return false;
     }
+    size_t numBatches =
+        statisticsBatchSize_ == 0
+            ? 1
+            : (numStepsProcessed_ - updateWhenThisManyStepsProcessed_) /
+                      statisticsBatchSize_ +
+                  1;
     Timer::Duration newDuration = timer_.value();
-    lastBatchDuration_ = newDuration - totalDuration_;
+    lastBatchDuration_ = (newDuration - totalDuration_) /
+                         static_cast<Timer::Duration::rep>(numBatches);
     minBatchDuration_ = std::min(minBatchDuration_, lastBatchDuration_);
     maxBatchDuration_ = std::max(maxBatchDuration_, lastBatchDuration_);
     totalDuration_ = newDuration;
-    updateWhenThisManyStepsProcessed_ += statisticsBatchSize_;
+    updateWhenThisManyStepsProcessed_ += numBatches * statisticsBatchSize_;
     return true;
   }
 
@@ -192,9 +205,11 @@ class ProgressBar {
 // A class for the same general goal as `ProgressBar` above (reporting the
 // progress of a long-running computation), but with two differences:
 //
-// 1. The total number of steps is known in advance, so the progress can be
-// shown as a percentage of the total, together with the average speed; no need
-// to show the last, fastest, and slowest batch speeds like for `ProgressBar`.
+// 1. The total number of steps is typically known in advance, so the progress
+// can be shown as a percentage of the total, together with the average speed;
+// no need to show the last, fastest, and slowest batch speeds like for
+// `ProgressBar`. If the total is not known (`std::nullopt`), only the number of
+// steps and the average speed are shown.
 //
 // 2. The computation is done by several threads that concurrently report their
 // progress. The progress counter therefore lives inside this class, and the
@@ -222,7 +237,7 @@ class ProgressBar {
 // for (auto& thread : threads) {
 //   thread.join();
 // }
-// AD_LOG_INFO << progressBar.getFinalProgressString() << std::flush;
+// progressBar.logFinalProgressString();
 //
 class ConcurrentProgressBar {
  public:
@@ -247,9 +262,11 @@ class ConcurrentProgressBar {
     std::string progressString_;
   };
 
-  // Create and initialize a concurrent progress bar.
+  // Create and initialize a concurrent progress bar. A `totalSteps` of
+  // `std::nullopt` means that the total number of steps is not known in
+  // advance (see above).
   ConcurrentProgressBar(
-      std::string displayStringPrefix, size_t totalSteps,
+      std::string displayStringPrefix, std::optional<size_t> totalSteps,
       size_t statisticsBatchSize = DEFAULT_PROGRESS_BAR_BATCH_SIZE,
       SpeedDescriptionFunction getSpeedDescription =
           DEFAULT_SPEED_DESCRIPTION_FUNCTION,
@@ -314,6 +331,21 @@ class ConcurrentProgressBar {
     return getProgressStringImpl(true);
   }
 
+  // Convenience function that logs the result of `getFinalProgressString()`
+  // via `AD_LOG_INFO`.
+  //
+  // NOTE: The string is composed and assigned to a local variable first,
+  // instead of streaming the call to `getFinalProgressString()` directly into
+  // `AD_LOG_INFO`, because `getFinalProgressString()` locks `displayMutex_`.
+  // If it were evaluated as part of the `AD_LOG_INFO` expression, that lock
+  // would be acquired while the logging mutex is already held, which is the
+  // reverse of the order used by `update()` above (which holds `displayMutex_`
+  // while logging) and can lead to a lock-order inversion.
+  void logFinalProgressString() {
+    std::string finalProgressString = getFinalProgressString();
+    AD_LOG_INFO << finalProgressString << std::flush;
+  }
+
  private:
   // Compose one progress string; requires that `displayMutex_` is held. Like
   // for `ProgressBar` with `ReuseLine`, intermediate updates end with `\r`,
@@ -328,16 +360,23 @@ class ConcurrentProgressBar {
       std::lock_guard lock{countMutex_};
       numStepsProcessed = numStepsProcessed_;
     }
-    // A total of zero steps is trivially complete.
-    double percentage =
-        totalSteps_ == 0
-            ? 100.0
-            : std::min(100.0, 100.0 * static_cast<double>(numStepsProcessed) /
-                                  static_cast<double>(totalSteps_));
+    // If the total is known, also show it and the percentage. A total of zero
+    // steps is trivially complete.
+    std::string totalAndPercentage;
+    if (totalSteps_.has_value()) {
+      size_t totalSteps = totalSteps_.value();
+      double percentage =
+          totalSteps == 0
+              ? 100.0
+              : std::min(100.0, 100.0 * static_cast<double>(numStepsProcessed) /
+                                    static_cast<double>(totalSteps));
+      totalAndPercentage =
+          absl::StrCat(" of ", withThousandSeparators(totalSteps),
+                       absl::StrFormat(" (%.1f%%)", percentage));
+    }
     std::string progressString = absl::StrCat(
-        displayStringPrefix_, withThousandSeparators(numStepsProcessed), " of ",
-        withThousandSeparators(totalSteps_),
-        absl::StrFormat(" (%.1f%%)", percentage), " [average speed ",
+        displayStringPrefix_, withThousandSeparators(numStepsProcessed),
+        totalAndPercentage, " [average speed ",
         getSpeedDescription_(static_cast<double>(numStepsProcessed) /
                              std::max(Timer::toSeconds(timer_.value()), 0.001)),
         "]");
@@ -351,8 +390,8 @@ class ConcurrentProgressBar {
 
   // The first part of the display string (e.g., "Triples processed: ").
   std::string displayStringPrefix_;
-  // The total number of steps, known in advance.
-  size_t totalSteps_;
+  // The total number of steps if it is known in advance.
+  std::optional<size_t> totalSteps_;
   // Produce a progress string every this many steps.
   size_t statisticsBatchSize_;
   // Function that returns a string with a speed description (e.g., "3.4

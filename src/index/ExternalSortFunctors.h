@@ -16,16 +16,33 @@
 #include <tuple>
 #include <vector>
 
-#include "global/Id.h"
-
-#ifdef QLEVER_CHEAPER_COMPILATION
+#include "backports/span.h"
 #include "engine/idTable/CompressedExternalIdTable.h"
+#include "engine/idTable/rowMajorSort/CompareIds.h"
+#include "global/Id.h"
 #include "index/ConstantsIndexBuilding.h"
-#endif
 
 template <int i0, int i1, int i2, bool hasGraphColumn = true>
 struct SortTriple {
   using T = std::array<Id, 3>;
+  // The comparison below is a lexicographic comparison of the bits of these
+  // columns, see `ad_utility::rowMajorSort::hasRowMajorKeyColumns`.
+  //
+  // NOTE: Because of these two members, a `CompressedExternalIdTableSorter`
+  // with this comparator sorts its blocks with the much faster
+  // `rowMajorSort::sortIdTable` instead of calling the comparison below (see
+  // `BlockSorterFor`). They must therefore describe exactly the order of that
+  // comparison, which the test `ExternalSortFunctors.rowMajorKeyColumns`
+  // checks.
+  using RowMajorCompareId = ad_utility::rowMajorSort::CompareIdsByBits;
+  static constexpr auto rowMajorKeyColumns = []() {
+    if constexpr (hasGraphColumn) {
+      return std::array<size_t, 4>{i0, i1, i2, ADDITIONAL_COLUMN_GRAPH_ID};
+    } else {
+      return std::array<size_t, 3>{i0, i1, i2};
+    }
+  }();
+
   // comparison function
   template <typename T1, typename T2>
   bool operator()(const T1& a, const T2& b) const {
@@ -35,31 +52,29 @@ struct SortTriple {
       AD_EXPENSIVE_CHECK(a.size() >= ADDITIONAL_COLUMN_GRAPH_ID &&
                          b.size() >= ADDITIONAL_COLUMN_GRAPH_ID);
     }
-    constexpr auto compare = &Id::compareWithoutLocalVocab;
-    // TODO<joka921> The manual invoking is ugly, probably we could use
-    // `ql::ranges::lexicographical_compare`, but we have to carefully measure
-    // that this change doesn't slow down the index build.
-    auto c1 = std::invoke(compare, a[i0], b[i0]);
-    if (c1 != 0) {
-      return c1 < 0;
-    }
-    auto c2 = std::invoke(compare, a[i1], b[i1]);
-    if (c2 != 0) {
-      return c2 < 0;
-    }
-    auto c3 = std::invoke(compare, a[i2], b[i2]);
-    if constexpr (!hasGraphColumn) {
-      return c3 < 0;
-    } else {
-      if (c3 != 0) {
-        return c3 < 0;
+    // Compare the bits of the columns `i0`, `i1`, `i2` (and of the graph
+    // column, if any) lexicographically via small arrays. The graph column is
+    // the last tie breaker, which is necessary to handle UPDATEs correctly.
+    //
+    // NOTE: During the index build there are no `Id`s of a local vocabulary,
+    // so the bits order the `Id`s correctly, exactly like a chain of
+    // `compareWithoutLocalVocab` calls. Comparing the arrays is about as fast
+    // as such a chain with an early exit, see the note at `pickBitsOfColumns`
+    // in `CompressedRelationHelpersImpl.h`.
+    auto bits = [](const Id& id) {
+      AD_EXPENSIVE_CHECK(id.canBeComparedBitwise());
+      return id.getBits();
+    };
+    auto keys = [&bits](const auto& row) {
+      if constexpr (hasGraphColumn) {
+        return std::array<Id::T, 4>{bits(row[i0]), bits(row[i1]), bits(row[i2]),
+                                    bits(row[ADDITIONAL_COLUMN_GRAPH_ID])};
+      } else {
+        return std::array<Id::T, 3>{bits(row[i0]), bits(row[i1]),
+                                    bits(row[i2])};
       }
-      // If the triples are equal, we compare by the Graph column. This is
-      // necessary to handle UPDATEs correctly.
-      static constexpr auto g = ADDITIONAL_COLUMN_GRAPH_ID;
-      auto cGraph = std::invoke(compare, a[g], b[g]);
-      return cGraph < 0;
-    }
+    };
+    return keys(a) < keys(b);
   }
 };
 
@@ -83,12 +98,13 @@ struct SortText {
 // Uses simple `<` comparison on Ids (internal order).
 //
 // TODO: This is not as efficient as it could be, because of the runtime state
-// (the vector of column indices); see `Sort::computeResultExternal`.
+// (the vector of column indices); see `SortContext::sortExternally` in
+// `SortHelpers.cpp`.
 struct SortByColumns {
   std::vector<ColumnIndex> sortColumns_;
 
-  explicit SortByColumns(std::vector<ColumnIndex> sortColumns)
-      : sortColumns_{std::move(sortColumns)} {}
+  explicit SortByColumns(ql::span<const ColumnIndex> sortColumns)
+      : sortColumns_{sortColumns.begin(), sortColumns.end()} {}
 
   // Default constructor for template requirements.
   SortByColumns() = default;
@@ -104,7 +120,6 @@ struct SortByColumns {
   }
 };
 
-#ifdef QLEVER_CHEAPER_COMPILATION
 // Extern-template declarations for the `CompressedExternalIdTableSorter`
 // specialisations used during index building. Without these declarations every
 // `TU` that includes `IndexImpl.h` or `PatternCreator.h` would instantiate all
@@ -115,7 +130,7 @@ struct SortByColumns {
 // NOTE: If you add a new `CompressedExternalIdTableSorter` specialisation used
 // by index building, you must add a matching explicit instantiation in
 // `CompressedExternalIdTableSorterInstantiations.cpp`, otherwise the build will
-// fail at link time when `QLEVER_CHEAPER_COMPILATION` is set.
+// fail at link time.
 namespace ad_utility {
 
 extern template class CompressedExternalIdTableSorter<SortByPSONoGraphColumn,
@@ -124,6 +139,8 @@ extern template class CompressedExternalIdTableSorter<
     SortByOSP, NumColumnsIndexBuilding + 1>;
 extern template class CompressedExternalIdTableSorter<SortBySPO,
                                                       NumColumnsIndexBuilding>;
+extern template class CompressedExternalIdTableSorter<
+    SortBySPO, NumColumnsIndexBuilding + 2>;
 extern template class CompressedExternalIdTableSorter<SortByOSP,
                                                       NumColumnsIndexBuilding>;
 extern template class CompressedExternalIdTableSorter<SortByPSO,
@@ -133,6 +150,5 @@ extern template class CompressedExternalIdTableSorter<
 extern template class CompressedExternalIdTableSorter<SortText, 5>;
 
 }  // namespace ad_utility
-#endif  // QLEVER_CHEAPER_COMPILATION
 
 #endif  // QLEVER_SRC_INDEX_EXTERNALSORTFUNCTORS_H

@@ -1,6 +1,6 @@
-// Copyright 2023 - 2025 The QLever Authors, in particular:
+// Copyright 2023 - 2026 The QLever Authors, in particular:
 //
-// 2023 - 2025 Hannah Bast <bast@cs.uni-freiburg.de>, UFR
+// 2023 - 2026 Hannah Bast <bast@cs.uni-freiburg.de>, UFR
 // 2024 - 2025 Julian Mundhahs <mundhahj@tf.uni-freiburg.de>, UFR
 // 2024 - 2025 Johannes Kalmbach <kalmbach@cs.uni-freiburg.de>, UFR
 //
@@ -12,13 +12,9 @@
 
 #include "index/DeltaTriples.h"
 
-#include <absl/strings/str_cat.h>
-
 #include "Permutation.h"
 #include "backports/algorithm.h"
 #include "backports/filesystem.h"
-#include "engine/ExecuteUpdate.h"
-#include "engine/ExportQueryExecutionTrees.h"
 #include "index/ExportIds.h"
 #include "index/Index.h"
 #include "index/IndexImpl.h"
@@ -26,7 +22,8 @@
 #include "index/LocatedTriples.h"
 #include "index/TripleComponentConversions.h"
 #include "util/ChunkedForLoop.h"
-#include "util/Serializer/TripleSerializer.h"
+#include "util/FilesystemHelpers.h"
+#include "util/serializer/TripleSerializer.h"
 
 // ____________________________________________________________________________
 template <bool isInternal>
@@ -91,6 +88,8 @@ void DeltaTriples::clear() {
   };
   clearImpl(triplesSetsNormal_, locatedTriples_->getLocatedTriples<false>());
   clearImpl(triplesSetsInternal_, locatedTriples_->getLocatedTriples<true>());
+  // Update the index of the located triples to mark that they have changed.
+  locatedTriples_->index_++;
 }
 
 // ____________________________________________________________________________
@@ -135,7 +134,7 @@ nlohmann::json DeltaTriples::vacuum(
         auto cancellationHandle =
             std::make_shared<ad_utility::CancellationHandle<>>();
         // Erase located triples
-        for (auto permutation : Permutation::all<isInternal>()) {
+        for (auto permutation : index_.loadedPermutations<isInternal>()) {
           eraseTriplesInPermutation(permutation, triples, isInternal,
                                     cancellationHandle);
         }
@@ -159,7 +158,7 @@ nlohmann::json DeltaTriples::vacuum(
         [isInternal, this, &removeFromAllPermutations,
          deletions = std::move(deletions),
          insertions = std::move(insertions)]() {
-          auto& state = getState<isInternal>();
+          auto& state = getState<isInternal.value>();
           removeFromAllPermutations(deletions, state.triplesDeleted_,
                                     isInternal);
           removeFromAllPermutations(insertions, state.triplesInserted_,
@@ -201,9 +200,9 @@ void DeltaTriples::locateAndAddTriples(CancellationHandle cancellationHandle,
                                        ql::span<const IdTriple<0>> triples,
                                        bool insertOrDelete,
                                        ad_utility::timer::TimeTracer& tracer) {
-  constexpr const auto& allPermutations = Permutation::all<isInternal>();
   auto& lt = locatedTriples_->getLocatedTriples<isInternal>();
-  for (auto permutation : allPermutations) {
+  // The triples are only located in the permutations that are loaded.
+  for (auto permutation : index_.loadedPermutations<isInternal>()) {
     tracer.beginTrace(std::string{Permutation::toString(permutation)});
     tracer.beginTrace("locateTriples");
     auto& basePerm = index_.getPermutation(permutation);
@@ -230,72 +229,163 @@ DeltaTriplesCount DeltaTriples::getCounts() const {
 DeltaTriples::Triples DeltaTriples::makeInternalTriples(const Triples& triples,
                                                         bool insertion) {
   // NOTE: If this logic is ever changed, you need to also change the code
-  // in `IndexBuilderTypes.h`, the function `getIdMapLambdas` specifically,
-  // which adds the same extra triples for language tags to the internal triples
-  // on the initial index build.
+  // in `IndexBuilderTypes.h`, the function `mapTripleToIds` specifically,
+  // which adds the same extra triples for language tags and `ql:has-word` to
+  // the internal triples on the initial index build.
   Triples internalTriples;
-  // Initialize on first use.
+
+  // Initialize the predicate ids on first use (`ql:has-word` only if the index
+  // has `ql:has-word` triples).
   if (languagePredicate_.isUndefined()) {
     languagePredicate_ = toValueId(
         TripleComponent{
             ad_utility::triple_component::Iri::fromIriref(LANGUAGE_PREDICATE)},
         index_, localVocab_);
   }
+  if (index_.addHasWordTriples() && hasWordPredicate_.isUndefined()) {
+    hasWordPredicate_ = toValueId(
+        TripleComponent{
+            ad_utility::triple_component::Iri::fromIriref(HAS_WORD_PREDICATE)},
+        index_, localVocab_);
+  }
+
+  // The objects for which the `ql:langtag` and the `ql:has-word` triples have
+  // already been added (separately, because the latter depend on the
+  // predicate, see below).
   ad_utility::HashSet<Id> addedObjects;
+  ad_utility::HashSet<Id> addedHasWordObjects;
   for (const auto& triple : triples) {
     const auto& ids = triple.ids();
     Id objectId = ids.at(2);
     auto optionalLiteralOrIri =
         ql::exportIds::idToLiteralOrIri(index_, objectId, localVocab_, true);
     if (!optionalLiteralOrIri.has_value() ||
-        !optionalLiteralOrIri.value().isLiteral() ||
-        !optionalLiteralOrIri.value().hasLanguageTag()) {
+        !optionalLiteralOrIri.value().isLiteral()) {
       continue;
     }
-    const auto& predicate =
-        predicateCache_.getOrCompute(ids.at(1).getBits(), [this](Id::T bits) {
-          auto optionalPredicate = ql::exportIds::idToLiteralOrIri(
-              index_, Id::fromBits(bits), localVocab_, true);
-          AD_CORRECTNESS_CHECK(optionalPredicate.has_value());
-          AD_CORRECTNESS_CHECK(optionalPredicate.value().isIri());
-          return std::move(optionalPredicate.value().getIri());
-        });
-    auto langtag =
-        asStringViewUnsafe(optionalLiteralOrIri.value().getLanguageTag());
-    auto specialPredicate =
-        ad_utility::convertToLanguageTaggedPredicate(predicate, langtag);
+    const auto& literal = optionalLiteralOrIri.value().getLiteral();
+
+    // Return the predicate of the triple as an IRI, or `std::nullopt` if it is
+    // not an IRI (an update can bind a variable in the predicate position to
+    // any value). Cached, because there are typically few distinct predicates.
+    auto getPredicate =
+        [this,
+         &ids]() -> const std::optional<ad_utility::triple_component::Iri>& {
+      return predicateCache_.getOrCompute(
+          ids.at(1).getBits(),
+          [this](
+              Id::T bits) -> std::optional<ad_utility::triple_component::Iri> {
+            auto optionalPredicate = ql::exportIds::idToLiteralOrIri(
+                index_, Id::fromBits(bits), localVocab_, true);
+            if (!optionalPredicate.has_value() ||
+                !optionalPredicate.value().isIri()) {
+              return std::nullopt;
+            }
+            return std::move(optionalPredicate.value().getIri());
+          });
+    };
+
+    // The `ql:has-word` triples and the `ql:langtag` triple of a literal do not
+    // depend on the subject of the triple in which the literal occurs. Because
+    // we don't track the exact counts of existing objects, we just
+    // conservatively add these internal triples once per object on insertion,
+    // and never remove them.
+    //
+    // NOTE 1: This is inefficient, but harmless for queries that join these
+    // internal triples with a regular index scan. A query that uses only the
+    // `ql:has-word` triples (like `?l ql:has-word "word"`) also returns a
+    // literal that no longer occurs in any triple.
+    //
+    // NOTE 2: As in the index builder, the `ql:has-word` triples are only added
+    // if the predicate is one of the `--has-word-restrict-predicates` (or none
+    // are set). A predicate that is not an IRI is never one of them.
+    if (insertion && index_.addHasWordTriples() &&
+        index_.hasWordTriplesForPredicate([&getPredicate]() {
+          const auto& predicate = getPredicate();
+          return predicate.has_value() ? predicate->toStringRepresentation()
+                                       : std::string{};
+        }) &&
+        addedHasWordObjects.insert(objectId).second) {
+      addHasWordTriples(objectId, literal, internalTriples);
+    }
+
+    // The language filter triples are only added for a literal with a language
+    // tag and a predicate that is an IRI.
+    if (!literal.hasLanguageTag()) {
+      continue;
+    }
+    const auto& predicate = getPredicate();
+    if (!predicate.has_value()) {
+      continue;
+    }
+
+    // Extra triple `<subject> @language@<predicate> "object"@language`.
+    auto langtag = literal.getLanguageTag();
+    auto specialPredicate = predicate->withLanguageTag(langtag);
     Id specialId = toValueId(TripleComponent{std::move(specialPredicate)},
                              index_, localVocab_);
-    // Extra triple `<subject> @language@<predicate> "object"@language`.
     internalTriples.push_back(
         IdTriple<0>{std::array{ids.at(0), specialId, objectId, ids.at(3)}});
-    // If we have already added the triple for this object with its langtag we
-    // can't add it a second time.
-    if (addedObjects.contains(objectId)) {
+
+    // Extra triple `"object"@language ql:langtag <@language>` (once per object
+    // and only on insertion, see above).
+    if (!insertion || !addedObjects.insert(objectId).second) {
       continue;
     }
     Id langtagId =
         languageTagCache_.getOrCompute(langtag, [this](const std::string& tag) {
           return toValueId(
-              TripleComponent{ad_utility::convertLangtagToEntityUri(tag)},
+              TripleComponent{
+                  ad_utility::triple_component::Iri::fromLangtag(tag)},
               index_, localVocab_);
         });
-
-    // Because we don't track the exact counts of existing objects, we just
-    // conservatively add these internal triples on insertion, and never remove
-    // them. This is inefficient, but never wrong because queries that use these
-    // internal triples will always join these internal triples with a regular
-    // index scan.
-    if (insertion) {
-      // Extra triple `"object"@language ql:langtag <@language>`.
-      internalTriples.push_back(IdTriple<0>{
-          std::array{objectId, languagePredicate_, langtagId, ids.at(3)}});
-      addedObjects.emplace(objectId);
-    }
+    internalTriples.push_back(IdTriple<0>{
+        std::array{objectId, languagePredicate_, langtagId, ids.at(3)}});
   }
-  // Because of the special predicates, we need to re-sort the triples.
-  ql::ranges::sort(internalTriples);
   return internalTriples;
+}
+
+// _____________________________________________________________________________
+void DeltaTriples::addHasWordTriples(
+    Id literalId, const ad_utility::triple_component::Literal& literal,
+    Triples& internalTriples) {
+  // Add the triple `<literal> ql:has-word "word"` for each distinct word (with
+  // the same normalization as in the index builder).
+  for (const auto& [word, termFrequency] :
+       index_.computeHasWordFrequencies(literal.getContent())) {
+    Id wordId = wordCache_.getOrCompute(word, [this](const std::string& key) {
+      return toValueId(
+          TripleComponent{
+              ad_utility::triple_component::Literal::literalWithoutQuotes(key)},
+          index_, localVocab_);
+    });
+    internalTriples.push_back(IdTriple<0>{
+        std::array{literalId, hasWordPredicate_, wordId,
+                   Id::makeFromInt(static_cast<int64_t>(termFrequency))}});
+  }
+}
+
+// ____________________________________________________________________________
+template <bool insertOrDelete>
+void DeltaTriples::modifyExternalAndInternalTriples(
+    CancellationHandle cancellationHandle, Triples triples,
+    ad_utility::timer::TimeTracer& tracer) {
+  BlankNodeMap blankNodeMap;
+  rewriteLocalVocabEntriesAndBlankNodes(triples, blankNodeMap, tracer);
+  // The internal triples are made from the rewritten triples, so that they
+  // contain the same `Id`s, in particular the same new blank nodes. Their
+  // other `Id`s are already managed by the `localVocab_`.
+  tracer.beginTrace("makeInternalTriples");
+  auto internalTriples = makeInternalTriples(triples, insertOrDelete);
+  tracer.endTrace("makeInternalTriples");
+  tracer.beginTrace("externalPermutation");
+  modifyTriplesImpl<false, insertOrDelete>(cancellationHandle,
+                                           std::move(triples), tracer);
+  tracer.endTrace("externalPermutation");
+  tracer.beginTrace("internalPermutation");
+  modifyTriplesImpl<true, insertOrDelete>(std::move(cancellationHandle),
+                                          std::move(internalTriples), tracer);
+  tracer.endTrace("internalPermutation");
 }
 
 // ____________________________________________________________________________
@@ -303,17 +393,8 @@ template <DeltaTriples::Consolidate consolidate>
 void DeltaTriples::insertTriples(CancellationHandle cancellationHandle,
                                  Triples triples,
                                  ad_utility::timer::TimeTracer& tracer) {
-  tracer.beginTrace("makeInternalTriples");
-  auto internalTriples = makeInternalTriples(triples, true);
-  tracer.endTrace("makeInternalTriples");
-  tracer.beginTrace("externalPermutation");
-  modifyTriplesImpl<false, true>(cancellationHandle, std::move(triples),
-                                 tracer);
-  tracer.endTrace("externalPermutation");
-  tracer.beginTrace("internalPermutation");
-  modifyTriplesImpl<true, true>(std::move(cancellationHandle),
-                                std::move(internalTriples), tracer);
-  tracer.endTrace("internalPermutation");
+  modifyExternalAndInternalTriples<true>(std::move(cancellationHandle),
+                                         std::move(triples), tracer);
   // Update the index of the located triples to mark that they have changed.
   locatedTriples_->index_++;
   consolidateIfRequested<consolidate>(tracer);
@@ -328,17 +409,8 @@ template <DeltaTriples::Consolidate consolidate>
 void DeltaTriples::deleteTriples(CancellationHandle cancellationHandle,
                                  Triples triples,
                                  ad_utility::timer::TimeTracer& tracer) {
-  tracer.beginTrace("makeInternalTriples");
-  auto internalTriples = makeInternalTriples(triples, false);
-  tracer.endTrace("makeInternalTriples");
-  tracer.beginTrace("externalPermutation");
-  modifyTriplesImpl<false, false>(cancellationHandle, std::move(triples),
-                                  tracer);
-  tracer.endTrace("externalPermutation");
-  tracer.beginTrace("internalPermutation");
-  modifyTriplesImpl<true, false>(std::move(cancellationHandle),
-                                 std::move(internalTriples), tracer);
-  tracer.endTrace("internalPermutation");
+  modifyExternalAndInternalTriples<false>(std::move(cancellationHandle),
+                                          std::move(triples), tracer);
   // Update the index of the located triples to mark that they have changed.
   locatedTriples_->index_++;
   consolidateIfRequested<consolidate>(tracer);
@@ -353,6 +425,8 @@ template <DeltaTriples::Consolidate consolidate>
 void DeltaTriples::insertInternalTriplesForTesting(
     CancellationHandle cancellationHandle, Triples triples,
     ad_utility::timer::TimeTracer& tracer) {
+  BlankNodeMap blankNodeMap;
+  rewriteLocalVocabEntriesAndBlankNodes(triples, blankNodeMap, tracer);
   modifyTriplesImpl<true, true>(std::move(cancellationHandle),
                                 std::move(triples), tracer);
   consolidateIfRequested<consolidate>(tracer);
@@ -369,6 +443,8 @@ template <DeltaTriples::Consolidate consolidate>
 void DeltaTriples::deleteInternalTriplesForTesting(
     CancellationHandle cancellationHandle, Triples triples,
     ad_utility::timer::TimeTracer& tracer) {
+  BlankNodeMap blankNodeMap;
+  rewriteLocalVocabEntriesAndBlankNodes(triples, blankNodeMap, tracer);
   modifyTriplesImpl<true, false>(std::move(cancellationHandle),
                                  std::move(triples), tracer);
   consolidateIfRequested<consolidate>(tracer);
@@ -381,11 +457,10 @@ DeltaTriples::deleteInternalTriplesForTesting<DeltaTriples::Consolidate::No>(
     CancellationHandle, Triples, ad_utility::timer::TimeTracer&);
 
 // ____________________________________________________________________________
-void DeltaTriples::rewriteLocalVocabEntriesAndBlankNodes(Triples& triples) {
-  // Remember which original blank node (from the parsing of an insert
-  // operation) is mapped to which blank node managed by the `localVocab_` of
-  // this class.
-  ad_utility::HashMap<Id, Id> blankNodeMap;
+void DeltaTriples::rewriteLocalVocabEntriesAndBlankNodes(
+    Triples& triples, BlankNodeMap& blankNodeMap,
+    ad_utility::timer::TimeTracer& tracer) {
+  tracer.beginTrace("rewriteLocalVocabEntries");
   // For the given original blank node `id`, check if it has already been
   // mapped. If not, map it to a new blank node managed by the `localVocab_`
   // of this class. Either way, return the (already existing or newly created)
@@ -436,6 +511,7 @@ void DeltaTriples::rewriteLocalVocabEntriesAndBlankNodes(Triples& triples) {
     ql::ranges::for_each(triple.ids(), convertId);
     ql::ranges::for_each(triple.payload(), convertId);
   });
+  tracer.endTrace("rewriteLocalVocabEntries");
 }
 
 // ____________________________________________________________________________
@@ -454,12 +530,6 @@ void DeltaTriples::modifyTriplesImpl(CancellationHandle cancellationHandle,
       return std::tie(state.triplesDeleted_, state.triplesInserted_);
     }
   }();
-  tracer.beginTrace("rewriteLocalVocabEntries");
-  rewriteLocalVocabEntriesAndBlankNodes(triples);
-  tracer.endTrace("rewriteLocalVocabEntries");
-  AD_EXPENSIVE_CHECK(ql::ranges::is_sorted(triples));
-  AD_EXPENSIVE_CHECK(std::unique(triples.begin(), triples.end()) ==
-                     triples.end());
   tracer.beginTrace("removeExistingTriples");
   ql::erase_if(triples, [&targetMap](const IdTriple<0>& triple) {
     return targetMap.contains(triple);
@@ -509,7 +579,12 @@ DeltaTriples::DeltaTriples(const Index& index)
     : DeltaTriples(index.getImpl()) {}
 
 // ____________________________________________________________________________
-DeltaTriples::DeltaTriples(const IndexImpl& index) : index_{index} {}
+DeltaTriples::DeltaTriples(const IndexImpl& index)
+    : index_{index},
+      // The delta triples are part of the state of the index, not of a query,
+      // so they must not count toward the memory limit of the queries (which
+      // the allocator of the index typically is).
+      localVocab_{ad_utility::makeUnlimitedAllocator<Id>()} {}
 
 // ____________________________________________________________________________
 DeltaTriplesManager::DeltaTriplesManager(const IndexImpl& index)
@@ -667,13 +742,14 @@ void DeltaTriples::writeToDisk() const {
                }) |
            ql::views::join;
   };
-  ql::filesystem::path tempPath = filenameForPersisting_.value();
-  tempPath += ".tmp";
-  ad_utility::serializeIds(
-      tempPath, localVocab_,
-      std::array{toRange(triplesSetsNormal_.triplesDeleted_),
-                 toRange(triplesSetsNormal_.triplesInserted_)});
-  ql::filesystem::rename(tempPath, filenameForPersisting_.value());
+  qlever::util::writeFileAtomically(
+      filenameForPersisting_.value(),
+      [this, &toRange](const ql::filesystem::path& temporaryPath) {
+        ad_utility::serializeIds(
+            temporaryPath, localVocab_,
+            std::array{toRange(triplesSetsNormal_.triplesDeleted_),
+                       toRange(triplesSetsNormal_.triplesInserted_)});
+      });
 }
 
 // _____________________________________________________________________________
@@ -683,7 +759,8 @@ void DeltaTriples::readFromDisk() {
   }
   AD_CONTRACT_CHECK(localVocab_.empty());
   auto [vocab, idRanges] = ad_utility::deserializeIds(
-      filenameForPersisting_.value(), index_.getLocalVocabContext());
+      filenameForPersisting_.value(), index_.getLocalVocabContext(),
+      localVocab_.allocator());
   if (idRanges.empty()) {
     return;
   }
@@ -698,10 +775,9 @@ void DeltaTriples::readFromDisk() {
       triples.emplace_back(
           std::array{ids[i], ids[i + 1], ids[i + 2], ids[i + 3]});
     }
-    // `insertTriples` and `deleteTriples` require the triples to be sorted.
-    // `writeToDisk` serializes the triples in the order returned by the
-    // HashMap, which is not necessarily sorted. Sort the triples when reading
-    // them from disk.
+    // Sort the triples (`writeToDisk` writes them in the order of a hash set).
+    // This is not needed for correctness, but locating and adding sorted
+    // triples is significantly faster.
     ql::ranges::sort(triples);
     return triples;
   };
@@ -753,7 +829,7 @@ DeltaTriples::copyLocalVocab() const {
   std::vector<LocalVocabIndex> entries = ::ranges::to_vector(
       localVocab_.primaryWordSet() |
       ql::views::transform(
-          [](const LocalVocabEntry& entry) { return &entry; }));
+          [](const LocalVocabEntryView& entry) { return &entry; }));
   return std::make_pair(std::move(entries),
                         localVocab_.getOwnedLocalBlankNodeBlocks());
 }
@@ -761,22 +837,29 @@ DeltaTriples::copyLocalVocab() const {
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
 // _____________________________________________________________________________
 void DeltaTriples::addFromSnapshotDiff(
-    const LocatedTriplesState& oldState, const LocatedTriplesState& newState,
+    const IndexImpl& oldIndex, const LocatedTriplesState& oldState,
+    const LocatedTriplesState& newState,
     const qlever::indexRebuilder::IndexRebuildMapping& idMapping,
     CancellationHandle cancellationHandle,
     ad_utility::timer::TimeTracer& tracer) {
   tracer.beginTrace("computeLocatedTriplesDiff");
-  auto difference = computeLocatedTriplesDiff(oldState, newState);
+  auto difference = computeLocatedTriplesDiff(oldIndex, oldState, newState);
   difference.remapIds([this, &idMapping](Id& id) {
     remapId(idMapping, id, localVocab_, index_);
   });
   tracer.endTrace("computeLocatedTriplesDiff");
   tracer.beginTrace("insertDiffedTriples");
-  auto addTriples = [this, &cancellationHandle, &difference, &tracer](
-                        auto isInternal, auto insertOrDelete) {
-    modifyTriplesImpl<isInternal, insertOrDelete>(
-        cancellationHandle,
-        std::move(difference.triples<isInternal, insertOrDelete>()), tracer);
+  // Unlike in `insertTriples`, the internal triples are not made from the
+  // external triples here, but come from the old index, where they already
+  // contain the same blank nodes as the external triples. To keep it that way,
+  // all four sets of triples are rewritten with the same map.
+  BlankNodeMap blankNodeMap;
+  auto addTriples = [this, &cancellationHandle, &difference, &blankNodeMap,
+                     &tracer](auto isInternal, auto insertOrDelete) {
+    auto& triples = difference.triples<isInternal, insertOrDelete>();
+    rewriteLocalVocabEntriesAndBlankNodes(triples, blankNodeMap, tracer);
+    modifyTriplesImpl<isInternal, insertOrDelete>(cancellationHandle,
+                                                  std::move(triples), tracer);
   };
   using namespace ad_utility::use_value_identity;
   addTriples(vi<false>, vi<true>);
@@ -791,8 +874,12 @@ void DeltaTriples::addFromSnapshotDiff(
   tracer.beginTrace("consolidate");
   consolidateAll();
   tracer.endTrace("consolidate");
-  // Update the index of the located triples to mark that they have changed.
-  locatedTriples_->index_++;
+  // Continue the index of `newState` (the snapshot of the old index), so that
+  // the query cache never confuses results that were computed for the old
+  // index with results for this one. This instance belongs to a freshly
+  // rebuilt index, so its own index has never been increased beyond that.
+  AD_CORRECTNESS_CHECK(newState.index_ >= locatedTriples_->index_);
+  locatedTriples_->index_ = newState.index_ + 1;
 }
 
 // _____________________________________________________________________________
@@ -815,12 +902,12 @@ void DeltaTriples::remapId(
       // first seen by updates after the rebuild snapshot was taken). It still
       // points to an entry that is anchored to the OLD index; in particular,
       // its lazily cached position refers to the old vocabulary. Insert a
-      // *re-anchored* copy (anchored to the new index, with an empty position
-      // cache) into the local vocab and rewrite the id, so that no entry of the
-      // new index references the old index, which is destroyed after the swap.
+      // *re-anchored* view of it (anchored to the new index, with an empty
+      // position cache) into the local vocab, which copies its characters, and
+      // rewrite the id, so that no entry of the new index references the old
+      // index, which is destroyed after the swap.
       id = Id::makeFromLocalVocabIndex(localVocab.getIndexAndAddIfNotContained(
-          LocalVocabEntry{id.getLocalVocabIndex()->asLiteralOrIri(),
-                          index.getLocalVocabContext()}));
+          id.getLocalVocabIndex()->reanchoredTo(index.getLocalVocabContext())));
     }
   } else if (type == Datatype::BlankNodeIndex) {
     auto value = qlever::indexRebuilder::tryRemapBlankNodeId(
@@ -868,17 +955,23 @@ DeltaTriples::Triples& DeltaTriples::LocatedTriplesDiff::triples() {
 
 // _____________________________________________________________________________
 DeltaTriples::LocatedTriplesDiff DeltaTriples::computeLocatedTriplesDiff(
-    const LocatedTriplesState& oldState, const LocatedTriplesState& newState) {
-  auto computeDifference = [&oldState, &newState](
-                               auto isInternal, Permutation::Enum permutation) {
+    const IndexImpl& oldIndex, const LocatedTriplesState& oldState,
+    const LocatedTriplesState& newState) {
+  // The located triples are only maintained for the loaded permutations (see
+  // `locateAndAddTriples`).
+  static constexpr auto permutation = Permutation::PSO;
+  AD_CORRECTNESS_CHECK(oldIndex.hasPermutation(permutation),
+                       "The located triples of an index rebuild are read from "
+                       "the PSO permutation, which is not loaded");
+  auto computeDifference = [&oldState, &newState](auto isInternal) {
     return newState.getLocatedTriplesForPermutation<isInternal>(permutation)
         .computeDiff(
-            oldState.getLocatedTriplesForPermutation<isInternal>(permutation));
+            oldState.getLocatedTriplesForPermutation<isInternal>(permutation),
+            Permutation::toKeyOrder(permutation));
   };
-  auto [insertions, deletions] =
-      computeDifference(std::bool_constant<false>{}, Permutation::SPO);
+  auto [insertions, deletions] = computeDifference(std::bool_constant<false>{});
   auto [internalInsertions, internalDeletions] =
-      computeDifference(std::bool_constant<true>{}, Permutation::PSO);
+      computeDifference(std::bool_constant<true>{});
   return LocatedTriplesDiff{std::move(insertions), std::move(deletions),
                             std::move(internalInsertions),
                             std::move(internalDeletions)};

@@ -8,20 +8,22 @@
 #include <algorithm>
 #include <optional>
 
+#include "global/Constants.h"
 #include "util/Log.h"
 #include "util/Parameters.h"
+#include "util/Synchronized.h"
 
 // A set of parameters that can be accessed with a runtime and a compile time
 // interface. They are currently managed using a synchronized singleton for the
 // complete QLever instance.
 struct RuntimeParameters {
   using Bool = ad_utility::detail::parameterShortNames::Bool;
-  using Double = ad_utility::detail::parameterShortNames::Double;
   template <typename DurationTp>
   using Duration =
       ad_utility::detail::parameterShortNames::DurationParameter<DurationTp>;
   using MemorySizeParameter =
       ad_utility::detail::parameterShortNames::MemorySizeParameter;
+  using Double = ad_utility::detail::parameterShortNames::Double;
   using SizeT = ad_utility::detail::parameterShortNames::SizeT;
   using String = ad_utility::detail::parameterShortNames::String;
   using SpaceSeparatedStrings =
@@ -45,48 +47,61 @@ struct RuntimeParameters {
   // between otherwise equal queries.
   Bool stripColumns_{false, "strip-columns"};
 
-  // If the time estimate for a sort operation is larger by more than this
-  // factor than the remaining time, then the sort is canceled with a
-  // timeout exception.
-  Double sortEstimateCancellationFactor_{3.0,
-                                         "sort-estimate-cancellation-factor"};
   SizeT cacheMaxNumEntries_{1000, "cache-max-num-entries"};
+
+  // The total amount of memory that may be used for query processing and
+  // caching (the `--memory-for-queries` option of `qlever-server`, called
+  // `MEMORY_FOR_QUERIES` in a Qleverfile). Increasing it at runtime always
+  // succeeds. Decreasing it requires the freed part to be currently unused,
+  // otherwise the change is rejected.
+  MemorySizeParameter memoryForQueries_{DEFAULT_MEM_FOR_QUERIES,
+                                        "memory-for-queries"};
 
   MemorySizeParameter cacheMaxSize_{ad_utility::MemorySize::gigabytes(30),
                                     "cache-max-size"};
   MemorySizeParameter cacheMaxSizeSingleEntry_{
       ad_utility::MemorySize::gigabytes(5), "cache-max-size-single-entry"};
-  SizeT lazyIndexScanQueueSize_{20, "lazy-index-scan-queue-size"};
-  // The number of threads that read and decompress the blocks of a lazy index
-  // scan. Each lazy scan of a query has its own pool of this many threads.
-  // The value must be at least `1` (enforced by a parameter constraint).
-  // The default of `2` is enough for typical queries, where the operation
-  // that consumes the blocks processes them on a single thread and can barely
-  // keep up with the decompression even for `1` thread.
-  SizeT lazyIndexScanNumThreads_{2, "lazy-index-scan-num-threads"};
-  // The number of threads used to read and decompress blocks when scanning
-  // permutations during a runtime index rebuild (see `IndexRebuilder`), both
-  // for the main scan of the old permutations and for the statistics
-  // recomputation. Lowering it reduces the rebuild's CPU usage without
-  // affecting query scans. The default of 1 keeps a rebuild on a live server
-  // from starving concurrent queries of CPU, at nearly no cost in wall time:
-  // the bottleneck of each permutation pipeline is its single sequential
-  // remap thread, so additional scan threads mostly add contention (measured
-  // on Wikidata on an otherwise idle 16-core server, where the wall time was
-  // the same for 1, 2, and 4 threads). A value of 0 falls back to
-  // `lazy-index-scan-num-threads`, the same value as for query scans.
-  SizeT rebuildIndexScanNumThreads_{1, "rebuild-index-scan-num-threads"};
-  // The number of threads per permutation that compress and write blocks
-  // during a runtime index rebuild. Like the scan parameter above, this
-  // exists so that a rebuild on a live server leaves as much CPU as possible
-  // to concurrent queries: the default of 1 reduces the CPU work of the
-  // permutation phase by ~20% at nearly no cost in wall time (same
-  // measurement setup as above). A value of 0 falls back to
-  // `permutation-writer-num-threads`, which is also used when building an
-  // index from scratch and when writing materialized views, and which this
-  // parameter deliberately leaves untouched.
-  SizeT rebuildPermutationWriterNumThreads_{
-      1, "rebuild-permutation-writer-num-threads"};
+  // The number of blocks that a lazy index scan reads and decompresses on the
+  // global thread pool ahead of its consumer. The value must be at least `1`
+  // (enforced by a parameter constraint). The default of `20` keeps the
+  // prefetch depth that the scans had with threads of their own (2 threads
+  // plus a queue of 20 blocks). Smaller values measurably slow down queries
+  // with prefiltered joins on large relations, because their consumer
+  // processes the blocks in bursts.
+  SizeT lazyIndexScanNumBlocksInFlight_{20,
+                                        "lazy-index-scan-num-blocks-in-flight"};
+  // The maximum number of tasks that a single query runs at the same time on
+  // the global thread pool (for example, reading and decompressing the blocks
+  // of its lazy index scans). This keeps a single expensive query from
+  // occupying all the threads of the pool. The value must be at least `1`
+  // (enforced by a parameter constraint).
+  SizeT maxNumThreadsPerQuery_{6, "max-num-threads-per-query"};
+  // The maximum number of tasks that a runtime index rebuild (see
+  // `IndexRebuilder`) runs at the same time on the global thread pool. A value
+  // of 0 means "no limit".
+  //
+  // NOTE 1: The limit applies to the rebuild as a whole and not to its
+  // individual scans and writers: the reading and decompressing of the blocks
+  // of the old permutations (also for the recomputation of the statistics) and
+  // the compressing and writing of the blocks of the new ones share it, so
+  // each of them may use as many threads as are currently free within it. Not
+  // covered are the threads that remap the triples of each permutation (they
+  // are not on the pool) and the sorting of the twin relations of large
+  // relations (see `PermutationWriter`), which uses the pool directly.
+  //
+  // NOTE 2: This is the analogue of `max-num-threads-per-query` for the
+  // rebuild. When the pool is idle, the rebuild uses this many of its threads,
+  // and when the pool is busy, it shares them with the queries.
+  SizeT rebuildIndexMaxNumThreads_{0, "rebuild-index-max-num-threads"};
+  // The share (in percent) of the threads of the executor of the `Qlever`
+  // instance that the background work gets when the foreground work (all the
+  // rest, in particular the queries) competes for the threads. The foreground
+  // work gets the rest. When there is no competition, either of them may use
+  // all the threads. Currently, the only background work is a runtime index
+  // rebuild (see also `rebuild-index-max-num-threads`), but more may be added
+  // in the future. Must be strictly between 0 and 100, fractions like `12.5`
+  // are allowed.
+  Double backgroundThreadSharePercent_{25.0, "background-thread-share-percent"};
   // The maximum number of permutation pairs (PSO+POS, SPO+SOP, OPS+OSP, and
   // the internal PSO+POS) that a runtime index rebuild processes in
   // parallel. Each pair costs several CPU cores, several GB/s of memory
@@ -148,6 +163,13 @@ struct RuntimeParameters {
   // false,
   // the result will be `NaN` or `infinity` respectively.
   Bool divisionByZeroIsUndef_{true, "division-by-zero-is-undef"};
+
+  // If set to `true`, an invalid WKT literal that is given inline in the query
+  // (directly or via `VALUES`) as an argument of a GeoSPARQL function is an
+  // error during query parsing. If set to `false`, the function call is an
+  // expression error (the result is undefined), as specified by GeoSPARQL 1.1.
+  Bool throwOnInvalidWkt_{false, "throw-on-invalid-wkt"};
+
   // If set to `true`, the contained `FILTER` expressions in the query
   // try to set and apply a corresponding `PrefilterExpression` (see
   // `PrefilterExpressionIndex.h`) on its variable-related `IndexScan`
@@ -160,18 +182,18 @@ struct RuntimeParameters {
   Bool enablePrefilterOnIndexScans_{true, "enable-prefilter-on-index-scans"};
   // The maximum number of threads to be used by the spatial join algorithms.
   SizeT spatialJoinMaxNumThreads_{8, "spatial-join-max-num-threads"};
-  // The maximum number of threads for the parallel counting loops of the
-  // pattern trick (see `CountAvailablePredicates`). The value `0` means the
-  // number of logical cores of the machine. The default of `3` captures most
-  // of the speedup, with quickly diminishing returns for more threads.
-  SizeT patternTrickNumThreads_{3, "pattern-trick-num-threads"};
-  // The number of threads for the parallel sort of intermediate results
-  // (`Sort` and `ORDER BY`, see `IdTableUtils`). Values below `1` are treated
-  // as `1`. Only effective when QLever was built with the CMake option
-  // `USE_PARALLEL`, which sets the macro `_PARALLEL_SORT`. The
-  // default of `3` captures most of the speedup, with quickly diminishing
-  // returns for more threads.
-  SizeT parallelSortNumThreads_{3, "parallel-sort-num-threads"};
+  // The maximum number of tasks of the parallel counting loops of the pattern
+  // trick (see `CountAvailablePredicates`) that run at the same time. They run
+  // on the query's executor, so `max-num-threads-per-query` still bounds the
+  // threads. The value `0` means the number of logical cores of the machine.
+  // The default of `3` captures most of the speedup, with quickly diminishing
+  // returns for more tasks.
+  SizeT patternTrickNumTasksInFlight_{3, "pattern-trick-num-tasks-in-flight"};
+  // A hint for how many tasks of the in-memory sort of intermediate results
+  // (see `IdTableUtils::sort`) run at the same time. They run on the query's
+  // executor, so `max-num-threads-per-query` still bounds the threads. Must be
+  // strictly positive; `1` means that the sort runs sequentially.
+  SizeT sortNumTasksInFlight_{3, "sort-num-tasks-in-flight"};
   // The maximum size of the `prefilterBox` for
   // `LibspatialjoinAlgorithm::parse()`.
   SizeT spatialJoinPrefilterMaxSize_{2'500, "spatial-join-prefilter-max-size"};
@@ -182,6 +204,20 @@ struct RuntimeParameters {
   // Push joins into both children of unions if this leads to a cheaper
   // cost-estimate.
   Bool enableDistributiveUnion_{true, "enable-distributive-union"};
+  // If set, the FILTERs of an OPTIONAL that are the condition of the left join
+  // (see `isPartOfOptionalJoinCondition`) are evaluated by the `OptionalJoin`
+  // on the joined rows, as the SPARQL standard requires. Otherwise, they are
+  // evaluated on the content of the OPTIONAL alone, with a warning.
+  //
+  // NOTE 1: This is experimental and therefore disabled by default. With a
+  // condition, the `OptionalJoin` is only lazy if it has a single join column
+  // without UNDEF, otherwise it is computed fully materialized.
+  //
+  // NOTE 2: Also if this is set, the condition of an OPTIONAL that shares no
+  // variable with the patterns before it, and a FILTER of the condition that is
+  // computed by a `SpatialJoin`, are evaluated on the content of the OPTIONAL
+  // alone, with a warning (see `ConditionInGroupReason`).
+  Bool optionalJoinConditionEnabled_{false, "optional-join-condition-enabled"};
 
   // If set, the query `SELECT * { GRAPH ?g { ?s ?p ?o } }` will return
   // triples from the default graph, otherwise it will follow the
@@ -189,9 +225,9 @@ struct RuntimeParameters {
   Bool treatDefaultGraphAsNamedGraph_{false,
                                       "treat-default-graph-as-named-graph"};
 
-  // If set, each `sparql-results+json` results will include a top-level "meta"
-  // field with information about query execution time and result size.
-  Bool sparqlResultsJsonWithTime_{true, "sparql-results-json-with-time"};
+  // If set, each `sparql-results+json` result includes a top-level "meta" field
+  // with the query execution time, the result size, and the warnings.
+  Bool sparqlResultsJsonWithMeta_{true, "sparql-results-json-with-meta"};
 
   // Memory limit for sorting rows during the writing of materialized views.
   MemorySizeParameter materializedViewWriterMemory_{
@@ -209,6 +245,17 @@ struct RuntimeParameters {
   Bool enableMaterializedViewQueryRewrite_{
       true, "enable-materialized-view-query-rewrite"};
 
+  // When matching materialized views using pattern-based query rewriting, the
+  // maximum number of candidate assignments tried by the backtracking
+  // algorithm. `0` disables pattern-based rewriting.
+  SizeT materializedViewPatternMatchNumAssignments_{
+      100'000, "materialized-view-pattern-match-num-assignments"};
+
+  // When matching materialized views using pattern-based query rewriting, the
+  // maximum number of replacement plans collected.
+  SizeT materializedViewPatternMatchNumReplacementPlans_{
+      500, "materialized-view-pattern-match-num-replacement-plans"};
+
   // A list of IRI prefixes that are allowed as `SERVICE` endpoints. If empty
   // (the default), all IRIs are allowed. If non-empty, `SERVICE` requests to
   // IRIs that do not start with any of the given prefixes are rejected.
@@ -221,12 +268,18 @@ struct RuntimeParameters {
   // particular the computation of cache keys) when caching is not required.
   Bool disableCaching_{false, "disable-caching"};
 
-  // Configure the amount of threads to compress and write blocks per
-  // permutation. A value of 0 indicates that the number of threads should be
-  // determined automatically based on the number of available hardware threads.
-  // Even though this influences the logic of regular index building,
-  // `qlever-index`doesn't expose a CLI flag to set this parameter.
-  SizeT permutationWriterNumThreads_{2, "permutation-writer-num-threads"};
+  // The maximal number of blocks per permutation that are queued for or
+  // currently being compressed and written (see
+  // `CompressedRelationWriter::makeBlockWriteQueue`). Each of them is held in
+  // memory until it has been written. How many of them are compressed at the
+  // same time is not determined by this parameter, but by the executor on
+  // which they are written (for the runtime index rebuild, see
+  // `rebuild-index-max-num-threads`). The value must be at least `1`
+  // (enforced by a parameter constraint). Even though this influences the
+  // logic of regular index building, `qlever-index` doesn't expose a CLI flag
+  // to set this parameter, but derives it from its `--num-threads` option.
+  SizeT permutationWriterNumBlocksInFlight_{
+      4, "permutation-writer-num-blocks-in-flight"};
 
   // Only blocks of this size or larger will be considered for vacuuming.
   SizeT vacuumMinimumBlockSize_{100, "vacuum-minimum-block-size"};
@@ -244,9 +297,25 @@ struct RuntimeParameters {
   DeduplicationModeParameter constructDeduplication_{
       DeduplicationMode{DeduplicationMode::None{}}, "construct-deduplication"};
 
+  // If set to `true`, a `SERVICE` requests the result in QLever's binary format
+  // (see `engine/binaryExport/BinaryExport.h`), which is much more efficient
+  // than JSON. Only QLever endpoints that support the same version of the
+  // format respond in that format, all others respond with JSON as before.
+  Bool binaryServiceEnabled_{true, "binary-service-enabled"};
+
+  // The maximum size of a single batch of strings (and of a single string) of
+  // a `SERVICE` result in QLever's binary format. The exporting instance sends
+  // batches with about 16 MB of strings, plus the strings of at most one row
+  // that can be larger (like the WKT literal of a large polygon, which can take
+  // up tens of megabytes). The limit protects against allocating huge amounts
+  // of memory for an invalid or malicious response.
+  MemorySizeParameter serviceMaxBinaryBatchSize_{
+      ad_utility::MemorySize::megabytes(256), "service-max-binary-batch-size"};
+
   // ___________________________________________________________________________
   // IMPORTANT NOTE: IF YOU ADD PARAMETERS ABOVE, ALSO REGISTER THEM IN THE
   // CONSTRUCTOR, S.T. THEY CAN ALSO BE ACCESSED VIA THE RUNTIME INTERFACE.
+  // (With C++26 reflection, the constructor checks this.)
   // ___________________________________________________________________________
 
   std::map<std::string, ad_utility::ParameterBase*, std::less<>> runtimeMap_;

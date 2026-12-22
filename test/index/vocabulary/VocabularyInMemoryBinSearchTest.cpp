@@ -9,10 +9,11 @@
 #include "backports/algorithm.h"
 #include "index/vocabulary/VocabularyInMemoryBinSearch.h"
 #include "util/Forward.h"
-#include "util/Serializer/ByteBufferSerializer.h"
+#include "util/serializer/ByteBufferSerializer.h"
 
 namespace {
 using namespace vocabulary_test;
+using namespace std::string_view_literals;
 
 // A common suffix for all files to reduce the probability of colliding file
 // names, when other tests are run in parallel.
@@ -28,9 +29,11 @@ class VocabularyCreator {
  public:
   explicit VocabularyCreator(std::string filename)
       : vocabFilename_{filename + suffix} {
-    ad_utility::deleteFile(vocabFilename_, false);
+    deleteVocabularyFiles<VocabularyInMemoryBinSearch>(vocabFilename_);
   }
-  ~VocabularyCreator() { ad_utility::deleteFile(vocabFilename_); }
+  ~VocabularyCreator() {
+    deleteVocabularyFiles<VocabularyInMemoryBinSearch>(vocabFilename_);
+  }
 
   // Create and return a `VocabularyInMemoryBinSearch` from words and ids.
   // `words` and `ids` must have the same size. If `ids` is `nullopt`, then
@@ -175,11 +178,10 @@ VocabularyInMemoryBinSearch createVocabularyWithIndices(
   return vocabulary;
 }
 
-// Delete the two files (words and indices) that a `WordWriter` for the given
-// `filename` creates. Do not warn about files that were never created.
-void deleteVocabularyFiles(const std::string& filename) {
-  ad_utility::deleteFile(filename, false);
-  ad_utility::deleteFile(filename + ".ids", false);
+// An `absl::Cleanup` that deletes all the files that a
+// `VocabularyInMemoryBinSearch` with the given base `filename` consists of.
+auto getFileCleanup(const std::string& filename) {
+  return makeVocabFileCleanup<VocabularyInMemoryBinSearch>(filename);
 }
 
 // Check that the two vocabularies contain exactly the same words with exactly
@@ -207,7 +209,7 @@ std::vector<std::pair<uint64_t, std::string>> expectedIndicesAndWords() {
 // _____________________________________________________________________________
 TEST(VocabularyInMemoryBinSearch, positionOfIndexAndAccessOperator) {
   std::string filename = gtestCurrentTestName();
-  absl::Cleanup cleanup = [&filename] { deleteVocabularyFiles(filename); };
+  auto cleanup = getFileCleanup(filename);
   auto vocab =
       createVocabularyWithIndices(filename, wordsWithHoles, indicesWithHoles);
 
@@ -236,7 +238,7 @@ TEST(VocabularyInMemoryBinSearch, positionOfIndexAndAccessOperator) {
 // _____________________________________________________________________________
 TEST(VocabularyInMemoryBinSearch, endIndexAndGetPositionOfWord) {
   std::string filename = gtestCurrentTestName();
-  absl::Cleanup cleanup = [&filename] { deleteVocabularyFiles(filename); };
+  auto cleanup = getFileCleanup(filename);
   auto vocab =
       createVocabularyWithIndices(filename, wordsWithHoles, indicesWithHoles);
 
@@ -247,14 +249,14 @@ TEST(VocabularyInMemoryBinSearch, endIndexAndGetPositionOfWord) {
   // In an empty vocabulary, every word yields the empty range at index 0.
   auto emptyVocab = createVocabularyWithIndices(filename, {}, {});
   EXPECT_EQ(emptyVocab.endIndex(), 0);
-  EXPECT_EQ(emptyVocab.getPositionOfWord("alpha", ql::ranges::less{}),
+  EXPECT_EQ(emptyVocab.getPositionOfWord("alpha"sv, ql::ranges::less{}),
             (std::pair<uint64_t, uint64_t>{0, 0}));
 }
 
 // _____________________________________________________________________________
 TEST(VocabularyInMemoryBinSearch, scanAll) {
   std::string filename = gtestCurrentTestName();
-  absl::Cleanup cleanup = [&filename] { deleteVocabularyFiles(filename); };
+  auto cleanup = getFileCleanup(filename);
   auto vocab =
       createVocabularyWithIndices(filename, wordsWithHoles, indicesWithHoles);
 
@@ -270,7 +272,7 @@ TEST(VocabularyInMemoryBinSearch, scanAll) {
 // _____________________________________________________________________________
 TEST(VocabularyInMemoryBinSearch, lookupBatch) {
   std::string filename = gtestCurrentTestName();
-  absl::Cleanup cleanup = [&filename] { deleteVocabularyFiles(filename); };
+  auto cleanup = getFileCleanup(filename);
   auto vocab =
       createVocabularyWithIndices(filename, wordsWithHoles, indicesWithHoles);
 
@@ -295,12 +297,22 @@ TEST(VocabularyInMemoryBinSearch, lookupBatch) {
   EXPECT_EQ((*result)[1],
             ad_utility::vocabulary::placeholderForMissingVocabIndex(5));
   EXPECT_EQ((*result)[2], "gamma");
+  // The contained words are views into the vocabulary (no copy).
+  EXPECT_EQ((*result)[0].data(), vocab[0].value().data());
+
+  // The result shares the ownership of the words, so it stays valid after the
+  // vocabulary is closed; the empty batch is rejected.
+  vocab.close();
+  EXPECT_EQ((*result)[0], "alpha");
+  EXPECT_EQ((*result)[2], "gamma");
+  AD_EXPECT_THROW_WITH_MESSAGE(vocab.lookupBatch(ql::span<const size_t>{}),
+                               ::testing::HasSubstr("!indices.empty()"));
 }
 
 // _____________________________________________________________________________
 TEST(VocabularyInMemoryBinSearch, genericSerialization) {
   std::string filename = gtestCurrentTestName();
-  absl::Cleanup cleanup = [&filename] { deleteVocabularyFiles(filename); };
+  auto cleanup = getFileCleanup(filename);
   auto vocab =
       createVocabularyWithIndices(filename, wordsWithHoles, indicesWithHoles);
 
@@ -323,7 +335,7 @@ TEST(VocabularyInMemoryBinSearch, genericSerialization) {
 // _____________________________________________________________________________
 TEST(VocabularyInMemoryBinSearch, zeroCopyDeserialization) {
   std::string filename = gtestCurrentTestName();
-  absl::Cleanup cleanup = [&filename] { deleteVocabularyFiles(filename); };
+  auto cleanup = getFileCleanup(filename);
   auto vocab =
       createVocabularyWithIndices(filename, wordsWithHoles, indicesWithHoles);
 
@@ -336,7 +348,7 @@ TEST(VocabularyInMemoryBinSearch, zeroCopyDeserialization) {
   auto view =
       VocabularyInMemoryBinSearch::fromZeroCopyDeserializer(readSerializer);
   expectVocabulariesAreEqual(vocab, view);
-  EXPECT_EQ(view[3], std::optional{std::string_view{"beta"}});
+  EXPECT_EQ(view[3], std::optional{"beta"sv});
   EXPECT_EQ(view[5], std::nullopt);
 }
 

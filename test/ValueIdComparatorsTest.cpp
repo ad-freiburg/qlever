@@ -57,7 +57,8 @@ TEST_F(ValueIdComparators, GetRangeForDatatype) {
                                   Datatype::LocalVocabIndex,
                                   Datatype::TextRecordIndex,
                                   Datatype::WordVocabIndex,
-                                  Datatype::SecondaryVocabIndex};
+                                  Datatype::SecondaryVocabIndex,
+                                  Datatype::TripleTermIndex};
   auto ids = makeRandomIds();
   std::sort(ids.begin(), ids.end(), compareByBits);
   for (auto datatype : datatypes) {
@@ -219,54 +220,6 @@ TEST_F(ValueIdComparators, Undefined) {
   }
 }
 
-// Similar to `testGetRanges` (see above) but tests the comparison to a range of
-// `ValueId`s that are considered equal.
-template <typename It, typename IsMatchingDatatype>
-auto testGetRangesForEqualIds(It begin, It end, ValueId idBegin, ValueId idEnd,
-                              IsMatchingDatatype isMatchingDatatype) {
-  // Perform the testing for a single `Comparison`
-  auto testImpl = [&](auto comparison) {
-    if (comparison == Comparison::NE &&
-        idBegin.getDatatype() == Datatype::VocabIndex) {
-      EXPECT_TRUE(true);
-    }
-    using enum ComparisonResult;
-    auto ranges = getRangesForEqualIds(begin, end, idBegin, idEnd, comparison);
-    auto it = begin;
-    for (auto [rangeBegin, rangeEnd] : ranges) {
-      while (it != rangeBegin) {
-        // TODO<joka921> Correctly determine, which of these cases we want.
-        ASSERT_THAT(compareWithEqualIds(*it, idBegin, idEnd, comparison),
-                    ::testing::AnyOf(False, Undef))
-            << *it << " " << idBegin << ' ' << idEnd << ' '
-            << static_cast<int>(comparison.value);
-        ++it;
-      }
-      while (it != rangeEnd) {
-        // The "not equal" relation also yields true for different datatypes.
-        ASSERT_TRUE(isMatchingDatatype(*it) || comparison == Comparison::NE);
-        ASSERT_EQ(compareWithEqualIds(*it, idBegin, idEnd, comparison), True)
-            << *it << ' ' << idBegin << ' ' << idEnd;
-        ++it;
-      }
-    }
-    while (it != end) {
-      // TODO<joka921> Correctly determine, which of these cases we want.
-      ASSERT_THAT(compareWithEqualIds(*it, idBegin, idEnd, comparison),
-                  ::testing::AnyOf(False, Undef));
-      ++it;
-    }
-  };
-
-  using ad_utility::use_value_identity::vi;
-  testImpl(vi<Comparison::LT>);
-  testImpl(vi<Comparison::LE>);
-  testImpl(vi<Comparison::EQ>);
-  testImpl(vi<Comparison::NE>);
-  testImpl(vi<Comparison::GE>);
-  testImpl(vi<Comparison::GT>);
-}
-
 // Test that `getRangesFromId` works correctly for `ValueId`s of the unsigned
 // index types (`VocabIndex`, `TextRecordIndex`, `LocalVocabIndex`,
 // `WordVocabIndex`).
@@ -301,59 +254,131 @@ TEST_F(ValueIdComparators, IndexTypes) {
     };
 
     for (size_t i = 0; i < 200; ++i) {
-      auto begin = beginOfDatatype + getRandomIndex();
-      auto end = beginOfDatatype + getRandomIndex();
-      if (*begin > *end) {
-        std::swap(begin, end);
-      }
-      testGetRangesForId(ids.begin(), ids.end(), *begin, isTypeMatching,
+      auto id = *(beginOfDatatype + getRandomIndex());
+      testGetRangesForId(ids.begin(), ids.end(), id, isTypeMatching,
                          applyComparator);
-      if (*begin == *end) {
-        continue;
-      }
-      testGetRangesForEqualIds(ids.begin(), ids.end(), *begin, *end,
-                               isTypeMatching);
     }
   };
 
   // TODO<joka921> The tests for local vocab and VocabIndex now have to be more
   // complex....
   using ad_utility::use_value_identity::vi;
-  testImpl(vi<Datatype::VocabIndex>, &getVocabIndex);
-  testImpl(vi<Datatype::TextRecordIndex>, &getTextRecordIndex);
-  testImpl(vi<Datatype::LocalVocabIndex>, &getLocalVocabIndex);
-  testImpl(vi<Datatype::WordVocabIndex>, &getWordVocabIndex);
+  testImpl(vi<Datatype::VocabIndex>, &getVocabIndex<>);
+  testImpl(vi<Datatype::TextRecordIndex>, &getTextRecordIndex<>);
+  testImpl(vi<Datatype::LocalVocabIndex>, &getLocalVocabIndex<>);
+  testImpl(vi<Datatype::WordVocabIndex>, &getWordVocabIndex<>);
+  testImpl(vi<Datatype::TripleTermIndex>, &getTripleTermIndex<>);
+}
+
+// Test that `getRangesForId` works correctly for booleans, in particular for
+// those that are written as "0" and "1" and are sorted after `false` and
+// `true` (see issue #4052).
+TEST_F(ValueIdComparators, Bool) {
+  // Random IDs of all datatypes, plus three copies of each of the four
+  // booleans `false`, `true`, "0", and "1".
+  auto f = ValueId::makeFromBool(false);
+  auto t = ValueId::makeFromBool(true);
+  auto zero = ValueId::makeBoolFromZeroOrOne(false);
+  auto one = ValueId::makeBoolFromZeroOrOne(true);
+  std::array bools{f, t, zero, one};
+  auto ids = makeRandomIds();
+  for (size_t i = 0; i < 3; ++i) {
+    ql::ranges::copy(bools, std::back_inserter(ids));
+  }
+  ql::ranges::sort(ids, compareByBits);
+
+  // For each of the four booleans and each comparison, the ranges contain
+  // exactly the booleans for which the comparison of the values is true.
+  auto isTypeMatching = [](ValueId id) {
+    return id.getDatatype() == Datatype::Bool;
+  };
+  auto applyComparator = [](auto comparator, ValueId a, ValueId b) {
+    return comparator(a.getBool(), b.getBool());
+  };
+  for (auto id : bools) {
+    testGetRangesForId(ids.begin(), ids.end(), id, isTypeMatching,
+                       applyComparator);
+  }
+
+  // The examples from issue #4052: `= true` and `> false` both yield `true`
+  // and "1", but not "0".
+  std::vector sorted{f, t, zero, one};
+  using Ranges = std::vector<std::pair<std::vector<ValueId>::iterator,
+                                       std::vector<ValueId>::iterator>>;
+  auto it = sorted.begin();
+  EXPECT_EQ(getRangesForId(sorted.begin(), sorted.end(), t, Comparison::EQ),
+            (Ranges{{it + 1, it + 2}, {it + 3, it + 4}}));
+  EXPECT_EQ(getRangesForId(sorted.begin(), sorted.end(), f, Comparison::GT),
+            (Ranges{{it + 1, it + 2}, {it + 3, it + 4}}));
+}
+
+// Test `getRangesForId` on doubles that contain `NaN`s. A positive `NaN` is
+// sorted between the positive and the negative numbers, a negative `NaN` after
+// all negative numbers.
+TEST_F(ValueIdComparators, DoublesWithNaN) {
+  auto d = &ValueId::makeFromDouble;
+  auto nan = d(std::numeric_limits<double>::quiet_NaN());
+  auto negNan = d(-std::numeric_limits<double>::quiet_NaN());
+  ASSERT_TRUE(nan.isNaN());
+  ASSERT_TRUE(negNan.isNaN());
+
+  // Sorted sequences of doubles with a positive `NaN`, a negative `NaN`, or
+  // both. Each one is searched for several values with all six comparisons,
+  // with and without empty ranges.
+  using Ids = std::vector<ValueId>;
+  Ids all{d(0.0), d(1.0), d(2.0), nan, d(-0.0), d(-1.0), d(-2.0), negNan};
+  for (const Ids& ids :
+       {Ids{nan}, Ids{negNan}, Ids{d(0.0), d(1.0), nan},
+        Ids{nan, d(-0.0), d(-1.0)}, Ids{d(-1.0), negNan, negNan}, all}) {
+    ASSERT_TRUE(ql::ranges::is_sorted(ids, compareByBits));
+    for (auto value : {d(0.0), d(-0.0), ValueId::makeFromInt(0), d(1.0),
+                       d(-1.0), d(1.5), d(-1.5), ValueId::makeFromInt(-1)}) {
+      for (auto comparison : {Comparison::LT, Comparison::LE, Comparison::EQ,
+                              Comparison::NE, Comparison::GE, Comparison::GT}) {
+        for (bool removeEmptyRanges : {true, false}) {
+          auto ranges = getRangesForId(ids.begin(), ids.end(), value,
+                                       comparison, removeEmptyRanges);
+          // The ranges are valid, sorted, and contain exactly the numbers that
+          // fulfill the comparison.
+          Ids contained;
+          auto previousEnd = ids.begin();
+          for (auto [begin, end] : ranges) {
+            ASSERT_LE(previousEnd, begin);
+            ASSERT_LE(begin, end);
+            previousEnd = end;
+            contained.insert(contained.end(), begin, end);
+          }
+          Ids expected;
+          ql::ranges::copy_if(ids, std::back_inserter(expected),
+                              [&](ValueId id) {
+                                return compareIds(id, value, comparison) ==
+                                       ComparisonResult::True;
+                              });
+          EXPECT_EQ(contained, expected)
+              << value << " " << static_cast<int>(comparison) << " "
+              << ids.size();
+        }
+      }
+    }
+  }
 }
 
 // _______________________________________________________________________
 TEST_F(ValueIdComparators, undefinedWithItself) {
   auto u = ValueId::makeUndefined();
   using enum ComparisonResult;
-  using enum ComparisonForIncompatibleTypes;
   ASSERT_EQ(compareIds(u, u, Comparison::LT), Undef);
   ASSERT_EQ(compareIds(u, u, Comparison::LE), Undef);
   ASSERT_EQ(compareIds(u, u, Comparison::EQ), Undef);
   ASSERT_EQ(compareIds(u, u, Comparison::NE), Undef);
   ASSERT_EQ(compareIds(u, u, Comparison::GT), Undef);
   ASSERT_EQ(compareIds(u, u, Comparison::GE), Undef);
-
-  ASSERT_EQ(compareIds<CompareByType>(u, u, Comparison::LT), False);
-  ASSERT_EQ(compareIds<CompareByType>(u, u, Comparison::LE), True);
-  ASSERT_EQ(compareIds<CompareByType>(u, u, Comparison::EQ), True);
-  ASSERT_EQ(compareIds<CompareByType>(u, u, Comparison::NE), False);
-  ASSERT_EQ(compareIds<CompareByType>(u, u, Comparison::GT), False);
-  ASSERT_EQ(compareIds<CompareByType>(u, u, Comparison::GE), True);
 }
 
 // _______________________________________________________________________
 TEST_F(ValueIdComparators, contractViolations) {
   auto u = ValueId::makeUndefined();
-  auto I = ad_utility::testing::IntId;
   // Invalid value for the `Comparison` enum.
-  ASSERT_ANY_THROW((compareIds(u, u, static_cast<Comparison>(542))));
-  ASSERT_ANY_THROW(
-      (compareWithEqualIds(u, u, u, static_cast<Comparison>(542))));
-
-  // The third argument must be >= the second.
-  ASSERT_ANY_THROW((compareWithEqualIds(I(3), I(25), I(12), Comparison::LE)));
+  ASSERT_ANY_THROW((
+      compareIds(u, u, static_cast<Comparison>(qlever::enumSize<Comparison>))));
 }

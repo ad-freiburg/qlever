@@ -10,6 +10,9 @@
 #ifndef QLEVER_NO_UNICODE
 #include <unicode/bytestream.h>
 #include <unicode/casemap.h>
+#include <unicode/normalizer2.h>
+#include <unicode/uchar.h>
+#include <unicode/unistr.h>
 #endif
 
 #include <cctype>
@@ -17,7 +20,6 @@
 
 #include "backports/StartsWithAndEndsWith.h"
 #include "global/Constants.h"
-#include "util/Algorithm.h"
 #include "util/Exception.h"
 #include "util/Forward.h"
 #include "util/StringUtilsImpl.h"
@@ -88,11 +90,7 @@ void utf8EncodeCodepoint(uint32_t codepoint, std::string& output) {
   // not valid Unicode scalar values (larger than U+10FFFF, or in the surrogate
   // range U+D800..U+DFFF, which is reserved for UTF-16 and must never appear
   // in valid UTF-8) are replaced by U+FFFD (the replacement character).
-  static constexpr uint32_t maxValidCodepoint = 0x10FFFF;
-  static constexpr uint32_t firstSurrogate = 0xD800;
-  static constexpr uint32_t lastSurrogate = 0xDFFF;
-  if (codepoint > maxValidCodepoint ||
-      (codepoint >= firstSurrogate && codepoint <= lastSurrogate)) {
+  if (!isUnicodeScalarValue(codepoint)) {
     codepoint = 0xFFFD;
   }
   // A UTF-8 continuation byte has the two-bit header `10` followed by the next
@@ -124,40 +122,86 @@ void utf8EncodeCodepoint(uint32_t codepoint, std::string& output) {
 }
 
 // ___________________________________________________________________________
+bool isUtf8ContinuationByte(unsigned char c) { return (c & 0xC0) == 0x80; }
+
+// ___________________________________________________________________________
+size_t numBytesOfUtf8Character(unsigned char lead) {
+  return lead < 0x80             ? 1
+         : (lead & 0xE0) == 0xC0 ? 2
+         : (lead & 0xF0) == 0xE0 ? 3
+         : (lead & 0xF8) == 0xF0 ? 4
+                                 : 0;
+}
+
+// ___________________________________________________________________________
+std::string_view removeTrailingIncompleteUtf8Character(std::string_view str) {
+  // The last character starts at the last byte that is not a continuation byte,
+  // and that lead byte announces the total number of bytes of the character.
+  auto reversed = ql::views::reverse(str);
+  auto lastLeadByte = ql::ranges::find_if_not(reversed, isUtf8ContinuationByte);
+  if (lastLeadByte == reversed.end()) {
+    // There is no lead byte at all (in particular `str` is empty), so there is
+    // nothing that could be removed. This has to be handled separately, because
+    // the dereferencing below would read the byte in front of `str`.
+    return str;
+  }
+  // The number of bytes of the last (possibly incomplete) character that are
+  // present in `str`, including its lead byte.
+  size_t numBytesPresent =
+      static_cast<size_t>(lastLeadByte - reversed.begin()) + 1;
+  auto lead = static_cast<unsigned char>(*lastLeadByte);
+  // Keep `str` if its last character is complete, otherwise remove that
+  // character (`numBytesOfUtf8Character` returns 0 for an invalid lead byte,
+  // which is hence removed as well).
+  return numBytesPresent == numBytesOfUtf8Character(lead)
+             ? str
+             : str.substr(0, str.size() - numBytesPresent);
+}
+
+// ___________________________________________________________________________
+std::optional<std::pair<uint32_t, size_t>> decodeUtf8Codepoint(
+    std::string_view s) {
+  if (s.empty()) {
+    return std::nullopt;
+  }
+  auto lead = static_cast<unsigned char>(s.front());
+  // The length of the sequence and the payload bits of the lead byte.
+  size_t sequenceLength = numBytesOfUtf8Character(lead);
+  if (sequenceLength == 0 || sequenceLength > s.size()) {
+    return std::nullopt;
+  }
+  static constexpr uint32_t leadMask[] = {0, 0x7F, 0x1F, 0x0F, 0x07};
+  uint32_t codepoint = lead & leadMask[sequenceLength];
+  for (size_t j = 1; j < sequenceLength; ++j) {
+    auto continuation = static_cast<unsigned char>(s[j]);
+    if (!isUtf8ContinuationByte(continuation)) {
+      return std::nullopt;
+    }
+    codepoint = (codepoint << 6) | (continuation & 0x3F);
+  }
+  static constexpr uint32_t minimumBySequenceLength[] = {0, 0, 0x80, 0x800,
+                                                         0x10000};
+  if (codepoint < minimumBySequenceLength[sequenceLength] ||
+      !isUnicodeScalarValue(codepoint)) {
+    return std::nullopt;
+  }
+  return std::pair{codepoint, sequenceLength};
+}
+
+// ___________________________________________________________________________
 std::pair<size_t, std::string_view> getUTF8Prefix(std::string_view sv,
                                                   size_t prefixLength) {
   // Counting codepoints only requires the byte structure of UTF-8 and no
-  // Unicode tables, so this implementation is ICU-free. Malformed UTF-8
-  // (invalid lead or continuation bytes, overlong encodings, surrogates,
-  // values beyond U+10FFFF) is rejected exactly like by ICU's `U8_NEXT`.
+  // Unicode tables, so this implementation is ICU-free.
   size_t numCodepoints = 0;
   size_t i = 0;
   while (i < sv.size() && numCodepoints < prefixLength) {
-    auto lead = static_cast<unsigned char>(sv[i]);
-    // The length of the sequence and the payload bits of the lead byte.
-    size_t sequenceLength = lead < 0x80             ? 1
-                            : (lead & 0xE0) == 0xC0 ? 2
-                            : (lead & 0xF0) == 0xE0 ? 3
-                            : (lead & 0xF8) == 0xF0 ? 4
-                                                    : 0;
-    static constexpr uint32_t leadMask[] = {0, 0x7F, 0x1F, 0x0F, 0x07};
-    bool valid = sequenceLength > 0 && i + sequenceLength <= sv.size();
-    uint32_t codepoint = valid ? lead & leadMask[sequenceLength] : 0;
-    for (size_t j = 1; valid && j < sequenceLength; ++j) {
-      auto continuation = static_cast<unsigned char>(sv[i + j]);
-      valid = (continuation & 0xC0) == 0x80;
-      codepoint = (codepoint << 6) | (continuation & 0x3F);
-    }
-    static constexpr uint32_t minimumBySequenceLength[] = {0, 0, 0x80, 0x800,
-                                                           0x10000};
-    valid = valid && codepoint >= minimumBySequenceLength[sequenceLength] &&
-            codepoint <= 0x10FFFF &&
-            !(codepoint >= 0xD800 && codepoint <= 0xDFFF);
-    if (!valid) {
+    auto decoded = decodeUtf8Codepoint(sv.substr(i));
+    if (!decoded.has_value()) {
       throw std::runtime_error(
           "Illegal UTF sequence in ad_utility::getUTF8Prefix");
     }
-    i += sequenceLength;
+    i += decoded.value().second;
     ++numCodepoints;
   }
   return {numCodepoints, sv.substr(0, i)};
@@ -235,6 +279,59 @@ std::string utf8ToUpper(std::string_view s, const char* localeName) {
 // Explicit instantiations for both configurations.
 template std::string utf8ToUpper<true>(std::string_view, const char*);
 template std::string utf8ToUpper<false>(std::string_view, const char*);
+
+// ____________________________________________________________________________
+template <bool useICU>
+std::string removeAccentsUtf8(std::string_view s) {
+  if constexpr (useICU) {
+    // Only use ICU if `s` contains non-ASCII characters (pure ASCII has no
+    // accents and is returned unchanged below).
+    if (!ql::ranges::all_of(s, [](unsigned char c) { return c < 0x80; })) {
+      QLEVER_UNICODE_ONLY("removeAccentsUtf8", {
+        // Get the NFD and NFC normalizers (singletons owned by ICU, so this is
+        // cheap) and throw if an ICU call fails.
+        auto raise = [](UErrorCode err) {
+          if (U_FAILURE(err)) {
+            throw std::runtime_error(u_errorName(err));
+          }
+        };
+        UErrorCode err = U_ZERO_ERROR;
+        const icu::Normalizer2* nfd = icu::Normalizer2::getNFDInstance(err);
+        raise(err);
+        const icu::Normalizer2* nfc = icu::Normalizer2::getNFCInstance(err);
+        raise(err);
+
+        // Decompose `s`, so that each accent becomes a separate nonspacing
+        // mark, and drop these marks.
+        icu::UnicodeString decomposed =
+            nfd->normalize(icu::UnicodeString::fromUTF8(icu::StringPiece{
+                               s.data(), static_cast<int32_t>(s.size())}),
+                           err);
+        raise(err);
+        icu::UnicodeString stripped;
+        for (int32_t i = 0; i < decomposed.length();) {
+          UChar32 c = decomposed.char32At(i);
+          if (u_charType(c) != U_NON_SPACING_MARK) {
+            stripped.append(c);
+          }
+          i += U16_LENGTH(c);
+        }
+
+        // Recompose the remaining characters (otherwise, e.g. Hangul syllables
+        // would stay decomposed into their jamo) and convert back to UTF-8.
+        icu::UnicodeString recomposed = nfc->normalize(stripped, err);
+        raise(err);
+        std::string result;
+        recomposed.toUTF8String(result);
+        return result;
+      });
+    }
+  }
+  return std::string(s);
+}
+// Explicit instantiations for both configurations.
+template std::string removeAccentsUtf8<true>(std::string_view);
+template std::string removeAccentsUtf8<false>(std::string_view);
 
 // ____________________________________________________________________________
 std::string_view getUTF8Substring(const std::string_view str, size_t start,

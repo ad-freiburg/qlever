@@ -18,14 +18,11 @@
 
 #include "backports/algorithm.h"
 #include "backports/concepts.h"
+#include "backports/span.h"
 #include "util/Exception.h"
 #include "util/HashMap.h"
-
-#ifdef QLEVER_HAS_IO_URING
-#include <liburing.h>
-#endif
-
-#include "backports/span.h"
+#include "util/LibUringHeaders.h"
+#include "util/Log.h"
 
 namespace ad_utility {
 

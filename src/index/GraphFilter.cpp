@@ -4,8 +4,6 @@
 
 #include "index/GraphFilter.h"
 
-#include "util/graph/Graph.h"
-
 namespace qlever::index {
 
 //______________________________________________________________________________
@@ -48,6 +46,12 @@ bool GraphFilter<T>::isGraphAllowed(T graph) const {
 template <typename T>
 bool GraphFilter<T>::areAllGraphsAllowed() const {
   return std::holds_alternative<AllTag>(filter_);
+}
+
+//______________________________________________________________________________
+template <typename T>
+const ad_utility::HashSet<T>* GraphFilter<T>::whitelistIfPresent() const {
+  return std::get_if<ad_utility::HashSet<T>>(&filter_);
 }
 
 //______________________________________________________________________________

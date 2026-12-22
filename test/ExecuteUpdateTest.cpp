@@ -15,7 +15,14 @@
 #include "util/GTestHelpers.h"
 #include "util/IdTableHelpers.h"
 #include "util/IndexTestHelpers.h"
+#include "util/LocalVocabEntryTestHelpers.h"
 #include "util/ParsedQueryTestHelpers.h"
+#include "util/VariableToColumnMapTestHelpers.h"
+
+using ad_utility::testing::iriLocalVocabEntry;
+using ad_utility::testing::localVocabEntry;
+
+static constexpr auto executor = &ad_utility::testing::singleThreadExecutor;
 
 namespace {
 using namespace deltaTriplesTestHelpers;
@@ -48,7 +55,8 @@ TEST(ExecuteUpdate, executeUpdate) {
             std::make_shared<ad_utility::CancellationHandle<>>();
         const std::vector<DatasetClause> datasets = {};
         ad_utility::BlankNodeManager bnm;
-        auto pqs = SparqlParser::parseUpdate(&bnm, encodedIriManager(), update);
+        auto pqs = SparqlParser::parseUpdate(&bnm, encodedIriManager(),
+                                             qec.getAllocator(), update);
         index.deltaTriplesManager().modify<void>(
             [&index, &sharedHandle, &pqs, &qec](DeltaTriples& deltaTriples) {
               qec.setLocatedTriplesForEvaluation(
@@ -59,7 +67,7 @@ TEST(ExecuteUpdate, executeUpdate) {
                 deltaTriples.updateAugmentedMetadata();
                 QueryPlanner qp{&qec, sharedHandle};
                 const auto qet = qp.createExecutionTree(pq);
-                ExecuteUpdate::executeUpdate(index, pq, qet, deltaTriples,
+                ExecuteUpdate::executeUpdate(index, pq, *qet, deltaTriples,
                                              sharedHandle);
               }
             });
@@ -81,8 +89,8 @@ TEST(ExecuteUpdate, executeUpdate) {
         QueryExecutionContext qec(index, &cache,
                                   ad_utility::testing::makeAllocator(
                                       ad_utility::MemorySize::megabytes(100)),
-                                  SortPerformanceEstimator{}, &namedResultCache,
-                                  materializedViewsManager);
+                                  &namedResultCache, materializedViewsManager,
+                                  executor());
         expectExecuteUpdateHelper(update, qec, *index);
         index->deltaTriplesManager().modify<void>(
             [&deltaTriplesMatcher](DeltaTriples& deltaTriples) {
@@ -103,8 +111,8 @@ TEST(ExecuteUpdate, executeUpdate) {
         QueryExecutionContext qec(index, &cache,
                                   ad_utility::testing::makeAllocator(
                                       ad_utility::MemorySize::megabytes(100)),
-                                  SortPerformanceEstimator{}, &namedResultCache,
-                                  materializedViewsManager);
+                                  &namedResultCache, materializedViewsManager,
+                                  executor());
         AD_EXPECT_THROW_WITH_MESSAGE(
             expectExecuteUpdateHelper(update, qec, *index), messageMatcher);
       };
@@ -123,6 +131,34 @@ TEST(ExecuteUpdate, executeUpdate) {
         };
     // Now the actual tests.
     expectExecuteUpdate("INSERT DATA { <s> <p> <o> . }", NumTriples(1, 0, 1));
+    // Triples with a literal as subject or predicate are not valid RDF and are
+    // not inserted, the rest of the update is unaffected (see
+    // https://github.com/ad-freiburg/qlever/issues/4136). Deleting such triples
+    // is fine. The two internal triples in the last case are for the language
+    // tag of `"zz"@en`.
+    expectExecuteUpdate("INSERT DATA { \"b\"@en <q> <o> }",
+                        NumTriples(0, 0, 0));
+    expectExecuteUpdate("INSERT DATA { 42 <q> <o> . <s> <p> <o> }",
+                        NumTriples(1, 0, 1));
+    expectExecuteUpdate("INSERT { ?l <q> <o> } WHERE { <z> <label> ?l }",
+                        NumTriples(0, 0, 0));
+    expectExecuteUpdate("INSERT { <z> ?l <o> } WHERE { <z> <label> ?l }",
+                        NumTriples(0, 0, 0));
+    // The same for a graph that is not an IRI.
+    expectExecuteUpdate(
+        "INSERT { GRAPH ?l { <z> <q> <o> } } WHERE { <z> <label> ?l }",
+        NumTriples(0, 0, 0));
+    expectExecuteUpdate(
+        "INSERT { GRAPH ?g { <z> <q> \"x\"@en } } "
+        "WHERE { BIND(BNODE() AS ?g) }",
+        NumTriples(0, 0, 0));
+    expectExecuteUpdate(
+        "INSERT { GRAPH ?g { <z> <q> <o> } } WHERE { BIND(<g> AS ?g) }",
+        NumTriples(1, 0, 1));
+    expectExecuteUpdate(
+        "DELETE { ?l <label> <o> } INSERT { ?l <q> <o> . <z> <q> ?l } "
+        "WHERE { <z> <label> ?l }",
+        NumTriples(1, 1, 2, 2, 0));
     expectExecuteUpdate("DELETE DATA { <z> <label> \"zz\"@en }",
                         NumTriples(0, 1, 1, 0, 1));
     expectExecuteUpdate(
@@ -236,7 +272,8 @@ TEST(ExecuteUpdate, computeGraphUpdateQuads) {
     auto& index = qec->getIndex();
     DeltaTriples deltaTriples{index};
     ad_utility::BlankNodeManager bnm;
-    auto pqs = SparqlParser::parseUpdate(&bnm, encodedIriManager(), update);
+    auto pqs = SparqlParser::parseUpdate(&bnm, encodedIriManager(),
+                                         qec->getAllocator(), update);
     std::vector<std::pair<ExecuteUpdate::IdTriplesAndLocalVocab,
                           ExecuteUpdate::IdTriplesAndLocalVocab>>
         results;
@@ -244,11 +281,11 @@ TEST(ExecuteUpdate, computeGraphUpdateQuads) {
       QueryPlanner qp{qec, sharedHandle};
       const auto qet = qp.createExecutionTree(pq);
       UpdateMetadata metadata;
-      auto result = qet.getResult(false);
+      auto result = qet->getResult(false);
       results.push_back(ExecuteUpdate::computeGraphUpdateQuads(
-          index, pq, *result, qet.getVariableColumns(), sharedHandle,
+          index, pq, *result, qet->getVariableColumns(), sharedHandle,
           metadata));
-      ExecuteUpdate::executeUpdate(index, pq, qet, deltaTriples, sharedHandle);
+      ExecuteUpdate::executeUpdate(index, pq, *qet, deltaTriples, sharedHandle);
     }
     return results;
   };
@@ -298,11 +335,11 @@ TEST(ExecuteUpdate, computeGraphUpdateQuads) {
     auto Id = ad_utility::testing::makeGetId(qec->getIndex());
     defaultGraphId = Id(std::string{DEFAULT_GRAPH_IRI});
 
-    LocalVocab localVocab;
+    LocalVocab localVocab{ad_utility::testing::makeAllocator()};
     auto LVI = [&localVocab, qec](std::string_view iri) {
       return Id::makeFromLocalVocabIndex(
           localVocab.getIndexAndAddIfNotContained(
-              LocalVocabEntry::fromIriref(iri, qec->getLocalVocabContext())));
+              iriLocalVocabEntry(iri, qec->getLocalVocabContext())));
     };
 
     expectComputeGraphUpdateQuads(
@@ -328,6 +365,15 @@ TEST(ExecuteUpdate, computeGraphUpdateQuads) {
         {ElementsAreArray({IdTriple(Id("<x>"), Id("<is-a>"), Id("<y>")),
                            IdTriple(Id("<y>"), Id("<is-a>"), Id("<x>"))})},
         {IsEmpty()});
+    // Triples that are not valid RDF (here: literal subject or predicate) are
+    // not inserted, but they are deleted, e.g. if an older version of QLever
+    // has inserted them.
+    expectComputeGraphUpdateQuads(
+        "DELETE { ?l <label> <z> } INSERT { ?l <label> <z> . <z> ?l <z> } "
+        "WHERE { <z> <label> ?l }",
+        {IsEmpty()},
+        {ElementsAreArray(
+            {IdTriple(Id("\"zz\"@en"), Id("<label>"), Id("<z>"))})});
     auto allTriplesWith = [&Id,
                            &IdTriple](std::optional<::Id> g = std::nullopt) {
       return std::vector{IdTriple(Id("<x>"), Id("<label>"), Id("\"alpha\""), g),
@@ -449,7 +495,7 @@ TEST(ExecuteUpdate, transformTriplesTemplate) {
                 const ad_utility::triple_component::LiteralOrIri& literalOrIri)
                 -> MatcherType {
               const auto lviOpt = localVocab.getIndexOrNullopt(
-                  LocalVocabEntry{literalOrIri, index.getLocalVocabContext()});
+                  localVocabEntry(literalOrIri, index.getLocalVocabContext()));
               if (!lviOpt) {
                 return AlwaysFalse(
                     absl::StrCat(literalOrIri.toStringRepresentation(),
@@ -497,48 +543,51 @@ TEST(ExecuteUpdate, transformTriplesTemplate) {
                                                     std::move(triples)),
             messageMatcher);
       };
+  const auto emptyMap = makeVariableToColumnMap();
   // Transforming an empty vector of template results in no `TransformedTriple`s
   // and leaves the `LocalVocab` empty.
-  expectTransformTriplesTemplate({}, {}, {});
+  expectTransformTriplesTemplate(emptyMap, {}, {});
   // Resolve a `SparqlTripleSimpleWithGraph` without variables.
   expectTransformTriplesTemplate(
-      {},
+      emptyMap,
       {SparqlTripleSimpleWithGraph{Literal("\"foo\""), Iri("<bar>"),
                                    Literal("\"foo\""), Graph{}}},
       {{Id("\"foo\""), Id("<bar>"), Id("\"foo\""), defaultGraphId}});
   // Literals in the template that are not in the index are added to the
   // `LocalVocab`.
   expectTransformTriplesTemplate(
-      {},
+      emptyMap,
       {SparqlTripleSimpleWithGraph{Literal("\"foo\""), Iri("<bar>"),
                                    Literal("\"foo\""), Graph{Iri("<baz>")}}},
       {{Id("\"foo\""), Id("<bar>"), Id("\"foo\""), LocalVocab(Iri("<baz>"))}});
   // A variable in the template (`?f`) is not mapped in the
   // `VariableToColumnMap`.
   expectTransformTriplesTemplateFails(
-      {},
+      emptyMap,
       {SparqlTripleSimpleWithGraph{Literal("\"foo\""), Iri("<bar>"),
                                    Variable("?f"), Graph{}}},
       HasSubstr("Assertion `variableColumns.contains(tc.getVariable())` "
                 "failed."));
   expectTransformTriplesTemplateFails(
-      {},
+      emptyMap,
       {SparqlTripleSimpleWithGraph{Literal("\"foo\""), Iri("<bar>"),
                                    Literal("\"foo\""), Graph{Variable("?f")}}},
       HasSubstr("Assertion `variableColumns.contains(var)` failed."));
   // Variables in the template are mapped to their column index.
   expectTransformTriplesTemplate(
-      {{Variable("?f"), {0, ColumnIndexAndTypeInfo::PossiblyUndefined}}},
+      makeVariableToColumnMap(
+          {{Variable("?f"), {0, ColumnIndexAndTypeInfo::PossiblyUndefined}}}),
       {SparqlTripleSimpleWithGraph{Literal("\"foo\""), Iri("<bar>"),
                                    Variable("?f"), Graph{}}},
       {{Id("\"foo\""), Id("<bar>"), uint64_t{0}, defaultGraphId}});
   expectTransformTriplesTemplate(
-      {{Variable("?f"), {0, ColumnIndexAndTypeInfo::PossiblyUndefined}}},
+      makeVariableToColumnMap(
+          {{Variable("?f"), {0, ColumnIndexAndTypeInfo::PossiblyUndefined}}}),
       {SparqlTripleSimpleWithGraph{Literal("\"foo\""), Iri("<bar>"),
                                    Literal("\"foo\""), Graph{Variable("?f")}}},
       {{Id("\"foo\""), Id("<bar>"), Id("\"foo\""), uint64_t{0}}});
   expectTransformTriplesTemplate(
-      {},
+      emptyMap,
       {SparqlTripleSimpleWithGraph{Iri("<http://example.org/123>"),
                                    Iri("<http://qlever.dev/1>"),
                                    Literal("\"baz\""), Graph{}}},

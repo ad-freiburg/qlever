@@ -9,10 +9,8 @@
 
 #include <absl/strings/str_cat.h>
 
-#include <boost/url/url.hpp>
 #include <string>
 
-#include "global/Constants.h"
 #include "util/AsioHelpers.h"
 #include "util/TypeIdentity.h"
 #include "util/http/HttpUtils.h"
@@ -118,6 +116,8 @@ HttpClientImpl<StreamType>::HttpClientImpl(std::string_view host,
     stream_ = std::make_unique<StreamType>(ioContext_);
     auto const results = resolver.resolve(connectHost, connectPort);
     stream_->connect(results);
+    // Disable Nagle's algorithm to avoid delays for small writes.
+    stream_->socket().set_option(tcp::no_delay{true});
     // No tunnel needed: a plain HTTP request is relayed by the proxy based on
     // the absolute form of its request target, see `absoluteFormTarget`. The
     // proxy credentials, however, have to go on every relayed request, see
@@ -143,6 +143,8 @@ HttpClientImpl<StreamType>::HttpClientImpl(std::string_view host,
     }
     auto const results = resolver.resolve(connectHost, connectPort);
     boost::asio::connect(stream_->next_layer(), results.begin(), results.end());
+    // Disable Nagle's algorithm to avoid delays for small writes.
+    stream_->next_layer().set_option(tcp::no_delay{true});
     if (proxy.has_value()) {
       establishProxyTunnel(stream_->next_layer(), proxy.value(), host, port);
     }
@@ -292,6 +294,10 @@ HttpClientImpl<StreamType>::sendWebSocketHandshake(const http::verb& method,
 template class HttpClientImpl<beast::tcp_stream>;
 template class HttpClientImpl<ssl::stream<tcp::socket>>;
 
+// The implementation below cannot work with Emscripten, which has no raw TCP
+// sockets. There, the function is implemented via the `fetch` API of the
+// surrounding JavaScript environment, see `HttpClientEmscripten.cpp`.
+#ifndef __EMSCRIPTEN__
 // ____________________________________________________________________________
 HttpOrHttpsResponse sendHttpOrHttpsRequest(
     const ad_utility::httpUtils::Url& url,
@@ -388,4 +394,5 @@ HttpOrHttpsResponse sendHttpOrHttpsRequestWithProxy(
                                         "> exceeded maximum redirect limit of ",
                                         maxRedirects));
 }
+#endif  // __EMSCRIPTEN__
 #endif

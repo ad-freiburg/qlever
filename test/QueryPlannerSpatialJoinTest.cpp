@@ -4,18 +4,24 @@
 //
 // UFR = University of Freiburg, Chair of Algorithms and Data Structures
 
+#include <absl/strings/match.h>
 #include <absl/strings/str_cat.h>
+#include <absl/strings/str_replace.h>
 #include <gmock/gmock.h>
 
 #include "./printers/PayloadVariablePrinters.h"
 #include "QueryPlannerTestHelpers.h"
-#include "engine/SpatialJoin.h"
 #include "engine/SpatialJoinConfig.h"
+#include "engine/operation/Distinct.h"
+#include "engine/operation/ExistsJoin.h"
+#include "engine/operation/SpatialJoin.h"
 #include "global/Constants.h"
 #include "parser/MagicServiceQuery.h"
 #include "parser/PayloadVariables.h"
 #include "parser/SpatialQuery.h"
 #include "rdfTypes/GeoSparqlHelpers.h"
+#include "util/ColumnStrippingTestHelpers.h"
+#include "util/IdTableHelpers.h"
 #include "util/TripleComponentTestHelpers.h"
 
 namespace h = queryPlannerTestHelpers;
@@ -73,9 +79,11 @@ TEST(QueryPlanner, SpatialJoinService) {
       "spatialSearch:right ?b ;"
       "spatialSearch:maxDistance 100 . "
       "{ ?a <p> ?b } }}",
-      h::spatialJoin(100, -1, V{"?y"}, V{"?b"}, std::nullopt, emptyPayload,
-                     BBox, std::nullopt, std::nullopt, scan("?x", "<p>", "?y"),
-                     scan("?a", "<p>", "?b")));
+      h::QetWithWarnings(
+          {"`<boundingBox>` is deprecated"},
+          h::spatialJoin(100, -1, V{"?y"}, V{"?b"}, std::nullopt, emptyPayload,
+                         BBox, std::nullopt, std::nullopt,
+                         scan("?x", "<p>", "?y"), scan("?a", "<p>", "?b"))));
 
   h::expect(
       "PREFIX spatialSearch: <https://qlever.cs.uni-freiburg.de/spatialSearch/>"
@@ -258,6 +266,7 @@ TEST(QueryPlanner, SpatialJoinService) {
       "spatialSearch:right ?b ;"
       "spatialSearch:maxDistance 100 ;"
       "spatialSearch:numNearestNeighbors 2 ;"
+      "spatialSearch:distanceUnit <http://qudt.org/vocab/unit/KiloM> ;"
       "spatialSearch:bindDistance ?dist ."
       "{ ?a <p> ?b } }}",
       h::spatialJoin(100, 2, V{"?y"}, V{"?b"}, V{"?dist"}, emptyPayload, S2,
@@ -310,6 +319,7 @@ TEST(QueryPlanner, SpatialJoinServicePayloadVars) {
       "SERVICE spatialSearch: {"
       "_:config spatialSearch:algorithm spatialSearch:s2 ;"
       "spatialSearch:right ?b ;"
+      "spatialSearch:distanceUnit <http://qudt.org/vocab/unit/KiloM> ;"
       "spatialSearch:bindDistance ?dist ;"
       "spatialSearch:numNearestNeighbors 5 . "
       "_:config spatialSearch:left ?y ."
@@ -326,6 +336,7 @@ TEST(QueryPlanner, SpatialJoinServicePayloadVars) {
       "SERVICE spatialSearch: {"
       "_:config spatialSearch:algorithm spatialSearch:s2 ;"
       "spatialSearch:right ?b ;"
+      "spatialSearch:distanceUnit <http://qudt.org/vocab/unit/KiloM> ;"
       "spatialSearch:bindDistance ?dist ;"
       "spatialSearch:numNearestNeighbors 5 . "
       "_:config spatialSearch:left ?y ."
@@ -346,6 +357,7 @@ TEST(QueryPlanner, SpatialJoinServicePayloadVars) {
       "SERVICE spatialSearch: {"
       "_:config spatialSearch:algorithm spatialSearch:s2 ;"
       "spatialSearch:right ?b ;"
+      "spatialSearch:distanceUnit <http://qudt.org/vocab/unit/KiloM> ;"
       "spatialSearch:bindDistance ?dist ;"
       "spatialSearch:numNearestNeighbors 5 . "
       "_:config spatialSearch:left ?y ."
@@ -365,6 +377,7 @@ TEST(QueryPlanner, SpatialJoinServicePayloadVars) {
       "SERVICE spatialSearch: {"
       "_:config spatialSearch:algorithm spatialSearch:s2 ;"
       "spatialSearch:right ?b ;"
+      "spatialSearch:distanceUnit <http://qudt.org/vocab/unit/KiloM> ;"
       "spatialSearch:bindDistance ?dist ;"
       "spatialSearch:numNearestNeighbors 5 . "
       "_:config spatialSearch:left ?y ."
@@ -381,6 +394,7 @@ TEST(QueryPlanner, SpatialJoinServicePayloadVars) {
       "SERVICE spatialSearch: {"
       "_:config spatialSearch:algorithm spatialSearch:s2 ;"
       "spatialSearch:right ?b ;"
+      "spatialSearch:distanceUnit <http://qudt.org/vocab/unit/KiloM> ;"
       "spatialSearch:bindDistance ?dist ;"
       "spatialSearch:numNearestNeighbors 5 . "
       "_:config spatialSearch:left ?y ."
@@ -399,6 +413,7 @@ TEST(QueryPlanner, SpatialJoinServicePayloadVars) {
       "SERVICE spatialSearch: {"
       "_:config spatialSearch:algorithm spatialSearch:s2 ;"
       "spatialSearch:right ?b ;"
+      "spatialSearch:distanceUnit <http://qudt.org/vocab/unit/KiloM> ;"
       "spatialSearch:bindDistance ?dist ;"
       "spatialSearch:numNearestNeighbors 5 . "
       "_:config spatialSearch:left ?y ."
@@ -411,8 +426,9 @@ TEST(QueryPlanner, SpatialJoinServicePayloadVars) {
           h::Join(scan("?a", "<p>", "?a2"), scan("?a2", "<p>", "?b"))));
 }
 
-// _____________________________________________________________________________
-TEST(QueryPlanner, SpatialJoinServiceMaxDistOutside) {
+// Test that the right variable of a spatial search may be declared outside the
+// `SERVICE`, unless the search is a nearest neighbors search.
+TEST(QueryPlanner, SpatialJoinServiceRightVarOutside) {
   auto scan = h::IndexScanFromStrings;
   using V = Variable;
   auto S2 = SpatialJoinAlgorithm::S2_GEOMETRY;
@@ -453,6 +469,24 @@ TEST(QueryPlanner, SpatialJoinServiceMaxDistOutside) {
       h::spatialJoin(1, -1, V{"?y"}, V{"?b"}, std::nullopt,
                      PayloadVariables::all(), S2, std::nullopt, std::nullopt,
                      scan("?x", "<p>", "?y"), scan("?a", "<p>", "?b")));
+
+  // A `libspatialjoin` search without `maxDistance` may also have its right
+  // variable outside the `SERVICE` (this used to fail, see #3981).
+  h::expect(
+      "PREFIX spatialSearch: <https://qlever.cs.uni-freiburg.de/spatialSearch/>"
+      "SELECT * WHERE {"
+      "?a <p> ?b ."
+      "?x <p> ?y ."
+      "SERVICE spatialSearch: {"
+      "_:config spatialSearch:algorithm spatialSearch:libspatialjoin ;"
+      "spatialSearch:joinType spatialSearch:contains ;"
+      "spatialSearch:left ?y ;"
+      "spatialSearch:right ?b . "
+      " } }",
+      h::spatialJoin(
+          -1, -1, V{"?y"}, V{"?b"}, std::nullopt, PayloadVariables::all(),
+          SpatialJoinAlgorithm::LIBSPATIALJOIN, SpatialJoinType::CONTAINS,
+          std::nullopt, scan("?x", "<p>", "?y"), scan("?a", "<p>", "?b")));
 
   // Nearest neighbors search requires the right child to be defined inside the
   // service
@@ -541,6 +575,7 @@ TEST(QueryPlanner, SpatialJoinMultipleServiceSharedLeft) {
       "    spatialSearch:left ?y ;"
       "    spatialSearch:right ?b ;"
       "    spatialSearch:numNearestNeighbors 5 ; "
+      "    spatialSearch:distanceUnit <http://qudt.org/vocab/unit/KiloM> ;"
       "    spatialSearch:bindDistance ?db ."
       "  { ?ab <p1> ?b } "
       "}"
@@ -551,6 +586,7 @@ TEST(QueryPlanner, SpatialJoinMultipleServiceSharedLeft) {
       "    spatialSearch:numNearestNeighbors 5 ; "
       "    spatialSearch:maxDistance 500 ; "
       "    spatialSearch:payload ?ac ; "
+      "    spatialSearch:distanceUnit <http://qudt.org/vocab/unit/KiloM> ;"
       "    spatialSearch:bindDistance ?dc ."
       "  { ?ac <p2> ?c }"
       " }"
@@ -732,7 +768,38 @@ TEST(QueryPlanner, SpatialJoinIncorrectConfigValues) {
                 " { ?a <p> ?b . }"
                 "}}",
                 ::testing::_),
-      ::testing::ContainsRegex("`<numNearestNeighbors>` expects an integer"));
+      ::testing::ContainsRegex(
+          "`<numNearestNeighbors>` expects a positive integer"));
+  // Zero and negative limits are rejected (zero used to crash the `s2`
+  // algorithm, which pops an empty result queue for `max_results == 0`).
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      h::expect("PREFIX spatialSearch: "
+                "<https://qlever.cs.uni-freiburg.de/spatialSearch/>"
+                "SELECT * WHERE {"
+                "?x <p> ?y ."
+                "SERVICE spatialSearch: {"
+                "_:config spatialSearch:right ?b ;"
+                "spatialSearch:left ?y ;"
+                "spatialSearch:numNearestNeighbors 0 ."
+                " { ?a <p> ?b . }"
+                "}}",
+                ::testing::_),
+      ::testing::ContainsRegex(
+          "`<numNearestNeighbors>` expects a positive integer"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      h::expect("PREFIX spatialSearch: "
+                "<https://qlever.cs.uni-freiburg.de/spatialSearch/>"
+                "SELECT * WHERE {"
+                "?x <p> ?y ."
+                "SERVICE spatialSearch: {"
+                "_:config spatialSearch:right ?b ;"
+                "spatialSearch:left ?y ;"
+                "spatialSearch:numNearestNeighbors -1 ."
+                " { ?a <p> ?b . }"
+                "}}",
+                ::testing::_),
+      ::testing::ContainsRegex(
+          "`<numNearestNeighbors>` expects a positive integer"));
   AD_EXPECT_THROW_WITH_MESSAGE(
       h::expect("PREFIX spatialSearch: "
                 "<https://qlever.cs.uni-freiburg.de/spatialSearch/>"
@@ -1085,6 +1152,69 @@ TEST(QueryPlanner, SpatialJoinIncorrectConfigValues) {
                            "literal with exactly 9 characters"));
 }
 
+// Test that the parameter `<distanceUnit>` of the spatial search `SERVICE` sets
+// the unit of the `SpatialJoin`, the default unit per algorithm, and the errors
+// for a unit without a distance variable and for a unit that is not a length.
+TEST(QueryPlanner, SpatialJoinServiceDistanceUnit) {
+  auto query = [](std::string_view algorithm, std::string_view config) {
+    return absl::StrCat(
+        "PREFIX spatialSearch: "
+        "<https://qlever.cs.uni-freiburg.de/spatialSearch/> "
+        "SELECT * WHERE { ?x <p> ?y . SERVICE spatialSearch: { "
+        "_:config spatialSearch:left ?y ; spatialSearch:right ?b ; "
+        "spatialSearch:maxDistance 500 ; spatialSearch:algorithm ",
+        algorithm, " ; ", config, " . { ?a <p> ?b } } }");
+  };
+  auto s2 = "spatialSearch:s2";
+  auto libspatialjoin =
+      "spatialSearch:libspatialjoin ; spatialSearch:joinType "
+      "spatialSearch:within-dist";
+  auto bind = "spatialSearch:bindDistance ?dist";
+  auto unit = [](std::string_view unitIri) {
+    return absl::StrCat("spatialSearch:distanceUnit <", unitIri, ">");
+  };
+  auto hasUnit = [](std::optional<UnitOfMeasurement> expected) {
+    return h::RootOperation<SpatialJoin>(
+        AD_PROPERTY(SpatialJoin, onlyForTestingGetConfig,
+                    AD_FIELD(SpatialJoinConfiguration, distanceUnit_,
+                             ::testing::Eq(expected))));
+  };
+  using enum UnitOfMeasurement;
+
+  // The unit is taken from the `<distanceUnit>` parameter.
+  h::expect(query(s2, absl::StrCat(bind, " ; ", unit(UNIT_MILE_IRI))),
+            hasUnit(MILES));
+  h::expect(query(libspatialjoin,
+                  absl::StrCat(bind, " ; ", unit(UNIT_KILOMETER_IRI))),
+            hasUnit(KILOMETERS));
+
+  // `libspatialjoin` defaults to meters, all other algorithms to kilometers.
+  h::expect(query(libspatialjoin, bind), hasUnit(METERS));
+  h::expect(query(s2, bind), hasUnit(KILOMETERS));
+
+  // Without a distance variable, there is no unit.
+  h::expect(query(s2, "spatialSearch:numNearestNeighbors 5"),
+            hasUnit(std::nullopt));
+
+  // A unit requires a distance variable.
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      h::expect(query(s2, unit(UNIT_METER_IRI)), ::testing::_),
+      ::testing::HasSubstr("`<distanceUnit>` requires the parameter "
+                           "`<bindDistance>`"));
+
+  // The unit must be the IRI of a unit of length.
+  for (std::string_view invalidUnit :
+       {"spatialSearch:distanceUnit <http://qudt.org/vocab/unit/M2>",
+        "spatialSearch:distanceUnit <http://example.com/unit>",
+        "spatialSearch:distanceUnit \"M\""}) {
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        h::expect(query(s2, absl::StrCat(bind, " ; ", invalidUnit)),
+                  ::testing::_),
+        ::testing::HasSubstr("`<distanceUnit>` expects the IRI of a unit of "
+                             "length"));
+  }
+}
+
 // _____________________________________________________________________________
 TEST(QueryPlanner, SpatialJoinS2PointPolylineAndCachedIndex) {
   using V = Variable;
@@ -1127,7 +1257,7 @@ TEST(QueryPlanner, SpatialJoinS2PointPolylineAndCachedIndex) {
     auto qec = ad_utility::testing::getQec(kb);
     qec->pinResultWithName() = {"dummy", std::nullopt};
     auto plan = h::parseAndPlan(pinned, qec);
-    [[maybe_unused]] auto pinResult = plan.getResult();
+    [[maybe_unused]] auto pinResult = plan->getResult();
 
     AD_EXPECT_THROW_WITH_MESSAGE(
         h::expect(testQuery, ::testing::_, qec),
@@ -1139,7 +1269,7 @@ TEST(QueryPlanner, SpatialJoinS2PointPolylineAndCachedIndex) {
     auto qec = ad_utility::testing::getQec(kb);
     qec->pinResultWithName() = {"dummy", V{"?o"}};
     auto plan = h::parseAndPlan(pinned, qec);
-    [[maybe_unused]] auto pinResult = plan.getResult();
+    [[maybe_unused]] auto pinResult = plan->getResult();
 
     h::expect(
         "PREFIX qlss: <https://qlever.cs.uni-freiburg.de/spatialSearch/>"
@@ -1184,7 +1314,7 @@ TEST(QueryPlanner, SpatialJoinS2PointPolylineAndCachedIndex) {
     auto qec = ad_utility::testing::getQec(kb);
     qec->pinResultWithName() = {"dummy", V{"?o"}};
     auto plan = h::parseAndPlan(pinned, qec);
-    [[maybe_unused]] auto pinResult = plan.getResult();
+    [[maybe_unused]] auto pinResult = plan->getResult();
 
     AD_EXPECT_THROW_WITH_MESSAGE(
         h::expect(
@@ -1224,6 +1354,35 @@ TEST(QueryPlanner, SpatialJoinFromGeofDistanceFilter) {
                                      PayloadVariables::all(), algo, type,
                                      std::nullopt, scan("?x", "<p>", "?y"),
                                      scan("?a", "<p>", "?b")));
+
+  // Comparison with `<` (the maximum distance of the `SpatialJoin` is the
+  // largest `double` below 500)
+  h::expect(
+      "PREFIX geof: <http://www.opengis.net/def/function/geosparql/> "
+      "SELECT * WHERE {"
+      "?a <p> ?b ."
+      "?x <p> ?y ."
+      "FILTER(geof:distance(?y, ?b) < 0.5)"
+      " }",
+      h::spatialJoinFilterSubstitute(500, -1, V{"?y"}, V{"?b"}, std::nullopt,
+                                     PayloadVariables::all(), algo, type,
+                                     std::nullopt, scan("?x", "<p>", "?y"),
+                                     scan("?a", "<p>", "?b")));
+
+  // A distance conjunct of a FILTER with `&&` (the other conjunct is applied
+  // as a FILTER on top)
+  h::expect(
+      "PREFIX geof: <http://www.opengis.net/def/function/geosparql/> "
+      "SELECT * WHERE {"
+      "?a <p> ?b ."
+      "?x <p> ?y ."
+      "FILTER(?x != ?a && geof:distance(?y, ?b) <= 0.5)"
+      " }",
+      h::Filter("?x != ?a",
+                h::spatialJoinFilterSubstitute(
+                    500, -1, V{"?y"}, V{"?b"}, std::nullopt,
+                    PayloadVariables::all(), algo, type, std::nullopt,
+                    scan("?x", "<p>", "?y"), scan("?a", "<p>", "?b"))));
 
   // Metric distance function
   h::expect(
@@ -1392,6 +1551,334 @@ TEST(QueryPlanner, SpatialJoinFromGeofDistanceFilter) {
                   "1", Variable{"?unrelated"})));
 }
 
+// Test that a `BIND` of the distance between the join variables of a
+// `SpatialJoin` that computes exact distances is replaced by the distance
+// variable of the `SpatialJoin`, with the unit of the `BIND` expression, and
+// that any other `BIND` is kept.
+TEST(QueryPlanner, SpatialJoinDistanceVariableFromBind) {
+  auto scan = h::IndexScanFromStrings;
+  using V = Variable;
+  auto query = [](std::string_view filter, std::string_view bind) {
+    return absl::StrCat(
+        "PREFIX geof: <http://www.opengis.net/def/function/geosparql/> "
+        "SELECT * WHERE { ?a <p> ?b . ?x <p> ?y . FILTER(",
+        filter, ") BIND(", bind, " AS ?d) }");
+  };
+  // Match the `SpatialJoin` from the `FILTER` with the given distance variable
+  // and unit of the distance column.
+  auto sj = [&](std::optional<V> distanceVariable,
+                std::optional<UnitOfMeasurement> unit = std::nullopt) {
+    return ::testing::AllOf(
+        h::spatialJoinFilterSubstitute(
+            500, -1, V{"?y"}, V{"?b"}, std::move(distanceVariable),
+            PayloadVariables::all(), SpatialJoinAlgorithm::LIBSPATIALJOIN,
+            SpatialJoinType::WITHIN_DIST, std::nullopt, scan("?x", "<p>", "?y"),
+            scan("?a", "<p>", "?b")),
+        h::RootOperation<SpatialJoin>(
+            AD_PROPERTY(SpatialJoin, onlyForTestingGetConfig,
+                        AD_FIELD(SpatialJoinConfiguration, distanceUnit_,
+                                 ::testing::Eq(unit)))));
+  };
+  std::string_view filter = "geof:distance(?y, ?b) <= 0.5";
+
+  // The `BIND` is replaced by the distance variable of the `SpatialJoin`, with
+  // the unit of the `BIND` expression, and the arguments in any order.
+  h::expect(query(filter, "geof:distance(?y, ?b)"),
+            sj(V{"?d"}, UnitOfMeasurement::KILOMETERS));
+  h::expect(query(filter, "geof:distance(?b, ?y)"),
+            sj(V{"?d"}, UnitOfMeasurement::KILOMETERS));
+  h::expect(query(filter, "geof:metricDistance(?y, ?b)"),
+            sj(V{"?d"}, UnitOfMeasurement::METERS));
+  h::expect(query("geof:metricDistance(?y, ?b) <= 500",
+                  "geof:distance(?y, ?b, <http://qudt.org/vocab/unit/MI>)"),
+            sj(V{"?d"}, UnitOfMeasurement::MILES));
+
+  // The `BIND` is not replaced if its expression is not the distance between
+  // the join variables in a known unit of length.
+  auto notReplaced = [&](std::string_view bind) {
+    h::expect(query(filter, bind), h::Bind(sj(std::nullopt), bind, V{"?d"}));
+  };
+  notReplaced("geof:distance(?y, ?a)");
+  notReplaced("geof:distance(?y, ?y)");
+  notReplaced("geof:distance(?y, ?b, ?a)");
+  notReplaced("geof:distance(?y, ?b, <http://qudt.org/vocab/unit/M2>)");
+  notReplaced("geof:distance(?y, \"POINT(1 2)\")");
+  notReplaced("STR(?y)");
+  notReplaced("geof:distance(?y, ?b) + 0");
+  notReplaced("geof:distance(\"POINT(1 2)\", ?b)");
+  notReplaced("geof:distance(?b, ?a)");
+
+  // The `BIND` is not replaced if the `SpatialJoin` does not compute the
+  // distances.
+  h::expect(
+      query("geof:sfIntersects(?y, ?b)", "geof:distance(?y, ?b)"),
+      h::Bind(
+          h::spatialJoinFilterSubstitute(
+              -1, -1, V{"?y"}, V{"?b"}, std::nullopt, PayloadVariables::all(),
+              SpatialJoinAlgorithm::LIBSPATIALJOIN, SpatialJoinType::INTERSECTS,
+              std::nullopt, scan("?x", "<p>", "?y"), scan("?a", "<p>", "?b")),
+          "geof:distance(?y, ?b)", V{"?d"}));
+
+  // Only the first `BIND` is replaced, because the `SpatialJoin` then already
+  // has a distance variable.
+  h::expect(
+      "PREFIX geof: <http://www.opengis.net/def/function/geosparql/> "
+      "SELECT * WHERE { ?a <p> ?b . ?x <p> ?y . "
+      "FILTER(geof:distance(?y, ?b) <= 0.5) "
+      "BIND(geof:distance(?y, ?b) AS ?d) "
+      "BIND(geof:distance(?y, ?b) AS ?e) }",
+      h::Bind(sj(V{"?d"}, UnitOfMeasurement::KILOMETERS),
+              "geof:distance(?y, ?b)", V{"?e"}));
+
+  // The `BIND` is not replaced for algorithms other than `libspatialjoin`.
+  h::expect(
+      "PREFIX geof: <http://www.opengis.net/def/function/geosparql/> "
+      "PREFIX spatialSearch: <https://qlever.cs.uni-freiburg.de/spatialSearch/>"
+      "SELECT * WHERE { ?x <p> ?y . "
+      "SERVICE spatialSearch: {"
+      "_:config spatialSearch:algorithm spatialSearch:s2 ;"
+      "spatialSearch:left ?y ;"
+      "spatialSearch:right ?b ;"
+      "spatialSearch:maxDistance 100 ."
+      "{ ?a <p> ?b } } BIND(geof:distance(?y, ?b) AS ?d) }",
+      h::Bind(h::spatialJoin(
+                  100, -1, V{"?y"}, V{"?b"}, std::nullopt, PayloadVariables{},
+                  SpatialJoinAlgorithm::S2_GEOMETRY, std::nullopt, std::nullopt,
+                  scan("?x", "<p>", "?y"), scan("?a", "<p>", "?b")),
+              "geof:distance(?y, ?b)", V{"?d"}));
+}
+
+// Test that the distances bound by the `SpatialJoin` are equal to the distances
+// computed by the `BIND` expression, for all supported units.
+TEST(QueryPlanner, SpatialJoinDistanceVariableFromBindResult) {
+  std::string kg;
+  auto addPoint = [&kg](std::string_view subject, std::string_view predicate,
+                        std::string_view point) {
+    absl::StrAppend(&kg, subject, " ", predicate, " \"POINT(", point, ")\"^^<",
+                    GEO_WKT_LITERAL, "> .\n");
+  };
+  addPoint("<a1>", "<p>", "7.83505 48.01267");
+  addPoint("<a2>", "<p>", "7.85298 47.99557");
+  addPoint("<a3>", "<p>", "7.80000 48.10000");
+  addPoint("<b1>", "<q>", "7.84000 48.00000");
+  addPoint("<b2>", "<q>", "7.90000 47.98000");
+  addPoint("<b3>", "<q>", "8.40000 48.00000");
+  auto qec = ad_utility::testing::getQec(kg);
+
+  // Compute the result of the query with the given `BIND` expression, which is
+  // expected to be replaced by the distance variable of the `SpatialJoin` iff
+  // `expectReplaced` is true.
+  auto compute = [&](std::string_view bind, bool expectReplaced) {
+    qec->clearCacheUnpinnedOnly();
+    auto qet = h::parseAndPlan(
+        absl::StrCat(
+            "PREFIX geof: <http://www.opengis.net/def/function/geosparql/> "
+            "SELECT ?a ?b ?d WHERE { ?a <p> ?x . ?b <q> ?y . "
+            "FILTER(geof:distance(?x, ?y) <= 10) BIND(",
+            bind, " AS ?d) } ORDER BY ?a ?b"),
+        qec);
+    EXPECT_EQ(absl::StrContains(qet->getCacheKey(), "withDistanceVariable"),
+              expectReplaced);
+    return qet->getResult()->idTableView().clone();
+  };
+
+  for (std::string_view bind :
+       {"geof:distance(?x, ?y)", "geof:distance(?y, ?x)",
+        "geof:metricDistance(?x, ?y)",
+        "geof:distance(?x, ?y, <http://qudt.org/vocab/unit/MI>)"}) {
+    auto trace = generateLocationTrace(AD_CURRENT_SOURCE_LOC(), bind);
+    // Adding `0` prevents the replacement, but doesn't change the values.
+    auto expected = compute(absl::StrCat(bind, " + 0"), false);
+    auto actual = compute(bind, true);
+    // `<a3>` and `<b3>` are too far away from the others.
+    ASSERT_EQ(expected.numRows(), 4);
+    ASSERT_EQ(actual.numRows(), expected.numRows());
+    for (size_t row = 0; row < expected.numRows(); ++row) {
+      EXPECT_EQ(actual(row, 0), expected(row, 0));
+      EXPECT_EQ(actual(row, 1), expected(row, 1));
+      auto expectedDist = expected(row, 2).getDouble();
+      EXPECT_NEAR(actual(row, 2).getDouble(), expectedDist,
+                  1e-6 * expectedDist);
+    }
+  }
+}
+
+// Test that the children of a `SpatialJoin` share no variable other than via
+// the spatial condition, because the `SpatialJoin` would not check that the
+// values of such a variable are equal.
+TEST(QueryPlanner, SpatialJoinChildrenShareNoVariable) {
+  // A region `<f1>` that contains 50 points `<r...> <p> ...` and 50 points
+  // `<t...> <q> ...`, of which only `<t0>` is close to the `<r...>`. A second
+  // region `<f2>` contains `<t0>` and the `<r...>` as well. Further points
+  // `<u...> <q> ...` in no region make it cheap to join `?f <contains> ?t` and
+  // `?t <q> ?tg` before the `SpatialJoin`.
+  std::string kg = "<f1> <name> \"x\" . <f2> <name> \"y\" . ";
+  auto addPoint = [&kg](std::string_view region, std::string_view subject,
+                        std::string_view predicate, std::string_view point) {
+    if (!region.empty()) {
+      absl::StrAppend(&kg, region, " <contains> ", subject, " .\n");
+    }
+    absl::StrAppend(&kg, subject, " ", predicate, " \"POINT(", point, ")\"^^<",
+                    GEO_WKT_LITERAL, "> .\n");
+  };
+  for (size_t i = 0; i < 50; ++i) {
+    addPoint("<f1>", absl::StrCat("<r", i, ">"), "<p>", "7.835 48.012");
+    absl::StrAppend(&kg, "<f2> <contains> <r", i, "> .\n");
+    addPoint("<f1>", absl::StrCat("<t", i, ">"), "<q>",
+             i == 0 ? "7.84 48.0" : "9.0 50.0");
+  }
+  absl::StrAppend(&kg, "<f2> <contains> <t0> .\n");
+  for (size_t i = 0; i < 200; ++i) {
+    addPoint("", absl::StrCat("<u", i, ">"), "<q>", "8.0 40.0");
+  }
+  auto qec = ad_utility::testing::getQec(kg);
+
+  // Each `<r...>` is paired with `<t0>` once (not once more for `<f2>`).
+  auto qet = h::parseAndPlan(
+      "PREFIX geof: <http://www.opengis.net/def/function/geosparql/> "
+      "SELECT ?f ?r ?t WHERE { ?f <name> \"x\" . ?f <contains> ?r . "
+      "?f <contains> ?t . ?r <p> ?rg . ?t <q> ?tg . "
+      "FILTER(geof:distance(?rg, ?tg) <= 10) }",
+      qec);
+  EXPECT_EQ(qet->getResult()->idTableView().numRows(), 50);
+}
+
+// Test that the geometric relations that cannot connect two plans (because
+// their variables are already bound together, for example in a cycle) are
+// evaluated as a semi-join with a `SpatialJoin` of the distinct values of
+// their variables (their regular filter is not implemented), and only those.
+TEST(QueryPlanner, SpatialJoinCycleAsSemiJoin) {
+  using column_stripping_test_helpers::countOperations;
+
+  // A region `<f1>` that contains the smaller region `<r1>` and the point
+  // `<t3>`, and a region `<f2>` that contains nothing. `<r1>` contains the
+  // point `<t1>`, the point `<t2>` is outside of all regions.
+  std::string kg;
+  auto add = [&kg](std::string_view subject, std::string_view predicate,
+                   std::string_view wkt) {
+    absl::StrAppend(&kg, subject, " ", predicate, " \"", wkt, "\"^^<",
+                    GEO_WKT_LITERAL, "> .\n");
+  };
+  add("<f1>", "<g>",
+      "POLYGON((7.8 47.9, 7.85 47.9, 7.85 48.1, 7.8 48.1, 7.8 47.9))");
+  add("<f2>", "<g>", "POLYGON((0 0, 1 0, 1 1, 0 1, 0 0))");
+  add("<r1>", "<p>",
+      "POLYGON((7.83 47.99, 7.845 47.99, 7.845 48.02, 7.83 48.02, "
+      "7.83 47.99))");
+  add("<t1>", "<q>", "POINT(7.84 48.0)");
+  add("<t2>", "<q>", "POINT(7.86 48.0)");
+  add("<t3>", "<q>", "POINT(7.81 48.05)");
+  auto qec = ad_utility::testing::getQec(kg);
+  auto id = ad_utility::testing::makeGetId(qec->getIndex());
+
+  // Plan the query with the triples and filters in `body`, which selects and
+  // is ordered by the `variables`, with the dynamic programming planner or
+  // with the greedy planner.
+  auto plan = [qec](std::string_view body,
+                    const std::vector<std::string>& variables,
+                    bool greedy = false) {
+    auto budget =
+        setRuntimeParameterForTest<&RuntimeParameters::queryPlanningBudget_>(
+            greedy ? 0 : 1500);
+    qec->clearCacheUnpinnedOnly();
+    auto selected = absl::StrJoin(variables, " ");
+    return h::parseAndPlan(
+        absl::StrCat(
+            "PREFIX geof: <http://www.opengis.net/def/function/geosparql/> "
+            "SELECT ",
+            selected, " WHERE { ?f <g> ?fg . ?r <p> ?rg . ", body,
+            " } ORDER BY ", selected),
+        qec);
+  };
+  // Return the columns of the result of `qet` for the `variables`.
+  auto columns = [](const std::shared_ptr<QueryExecutionTree>& qet,
+                    const std::vector<std::string>& variables) {
+    std::vector<ColumnIndex> indices;
+    for (const auto& variable : variables) {
+      indices.push_back(qet->getVariableColumn(Variable{variable}));
+    }
+    return IdTable{
+        qet->getResult()->idTableView().asColumnSubsetView(indices).clone()};
+  };
+
+  // A triangle: `<t1>` is the only point in `<r1>` in `<f1>`, with both
+  // planners. The `SpatialJoin` of the semi-join gets the distinct values of
+  // each of its two variables.
+  std::vector<std::string> frt{"?f", "?r", "?t"};
+  for (bool greedy : {false, true}) {
+    auto qet = plan(
+        "?t <q> ?tg . FILTER geof:sfContains(?fg, ?rg) "
+        "FILTER geof:sfContains(?fg, ?tg) FILTER geof:sfContains(?rg, ?tg)",
+        frt, greedy);
+    EXPECT_EQ(countOperations<ExistsJoin>(*qet), 1);
+    EXPECT_EQ(countOperations<Distinct>(*qet), 2);
+    EXPECT_THAT(columns(qet, frt), matchesIdTableFromVector(
+                                       {{id("<f1>"), id("<r1>"), id("<t1>")}}));
+  }
+
+  // Two geometric relations between the same two variables: one is a
+  // semi-join.
+  auto parallel = plan(
+      "FILTER geof:sfIntersects(?fg, ?rg) FILTER geof:sfContains(?fg, ?rg)",
+      {"?f", "?r"});
+  EXPECT_EQ(countOperations<ExistsJoin>(*parallel), 1);
+  EXPECT_EQ(countOperations<Distinct>(*parallel), 2);
+  EXPECT_THAT(columns(parallel, {"?f", "?r"}),
+              matchesIdTableFromVector({{id("<f1>"), id("<r1>")}}));
+
+  // Three geometric relations between the same two variables: two are
+  // semi-joins, and both take their columns from the plan below the
+  // semi-joins (with one `SpatialJoin`), so there are 1 + 2 * 3 of them.
+  auto three = plan(
+      "FILTER geof:sfIntersects(?fg, ?rg) FILTER geof:sfContains(?fg, ?rg) "
+      "FILTER geof:sfCovers(?fg, ?rg)",
+      {"?f", "?r"});
+  EXPECT_EQ(countOperations<ExistsJoin>(*three), 2);
+  EXPECT_EQ(countOperations<SpatialJoin>(*three), 7);
+  EXPECT_THAT(columns(three, {"?f", "?r"}),
+              matchesIdTableFromVector({{id("<f1>"), id("<r1>")}}));
+
+  // A clique of four variables: three of the six relations are semi-joins
+  // with different pairs of variables (so there is a `Sort` between them),
+  // and all three take their columns from the plan below the semi-joins (with
+  // three `SpatialJoin`s), so there are 3 + 3 * 7 of them.
+  std::vector<std::string> fhrt{"?f", "?h", "?r", "?t"};
+  auto clique = plan(
+      "?h <g> ?hg . ?t <q> ?tg . FILTER geof:sfIntersects(?fg, ?hg) "
+      "FILTER geof:sfContains(?fg, ?rg) FILTER geof:sfContains(?fg, ?tg) "
+      "FILTER geof:sfContains(?hg, ?rg) FILTER geof:sfContains(?hg, ?tg) "
+      "FILTER geof:sfContains(?rg, ?tg)",
+      fhrt);
+  EXPECT_EQ(countOperations<ExistsJoin>(*clique), 3);
+  EXPECT_EQ(countOperations<SpatialJoin>(*clique), 24);
+  EXPECT_THAT(columns(clique, fhrt),
+              matchesIdTableFromVector(
+                  {{id("<f1>"), id("<f1>"), id("<r1>"), id("<t1>")}}));
+
+  // A plan that is not deterministic (here because of `RAND()`): no
+  // semi-join, because its clones could have other rows, so the regular
+  // filter fails.
+  auto random = h::parseAndPlan(
+      "PREFIX geof: <http://www.opengis.net/def/function/geosparql/> "
+      "SELECT * WHERE { { SELECT ?fg ?rg (RAND() AS ?x) WHERE { "
+      "?f <g> ?fg . ?r <p> ?rg . FILTER geof:sfIntersects(?fg, ?rg) } } "
+      "FILTER geof:sfContains(?fg, ?rg) }",
+      qec);
+  EXPECT_EQ(countOperations<ExistsJoin>(*random), 0);
+  AD_EXPECT_THROW_WITH_MESSAGE(random->getResult(),
+                               ::testing::HasSubstr("only implemented"));
+
+  // Two relations with the same region but without a cycle: no semi-join.
+  auto chain = plan(
+      "?t <q> ?tg . FILTER geof:sfContains(?fg, ?rg) "
+      "FILTER geof:sfContains(?fg, ?tg)",
+      frt);
+  EXPECT_EQ(countOperations<ExistsJoin>(*chain), 0);
+  EXPECT_THAT(columns(chain, frt),
+              matchesIdTableFromVector({{id("<f1>"), id("<r1>"), id("<t1>")},
+                                        {id("<f1>"), id("<r1>"), id("<t3>")}}));
+}
+
 // _____________________________________________________________________________
 TEST(QueryPlanner, FilterIsNotRewritten) {
   auto scan = h::IndexScanFromStrings;
@@ -1531,9 +2018,8 @@ TEST(QueryPlanner, SpatialJoinFromGeofRelationFilter) {
                       scan("?a", "<p>", "?b"))));
   }
 
-  // Two geo relation filters on the same variables: The second one may not be
-  // substituted by a spatial join as this spatial join would be incomplete
-  // (that is: have only one child).
+  // Two geo relation filters on the same variables: The second one is a
+  // semi-join with its substitute.
   h::expect(
       "PREFIX geof: <http://www.opengis.net/def/function/geosparql/> "
       "SELECT * WHERE {"
@@ -1543,15 +2029,19 @@ TEST(QueryPlanner, SpatialJoinFromGeofRelationFilter) {
       "FILTER geof:sfContains(?n, ?b) .  }",
       ::testing::AnyOf(
           h::Filter("geof:sfCovers(?n, ?b)",
-                    h::spatialJoinFilterSubstitute(
-                        -1, -1, V{"?n"}, V{"?b"}, std::nullopt,
-                        PayloadVariables::all(), algo, CONTAINS, std::nullopt,
-                        scan("?m", "<p>", "?n"), scan("?a", "<p>", "?b"))),
+                    h::ExistsJoin(h::Sort(h::spatialJoinFilterSubstitute(
+                                      -1, -1, V{"?n"}, V{"?b"}, std::nullopt,
+                                      PayloadVariables::all(), algo, CONTAINS,
+                                      std::nullopt, scan("?m", "<p>", "?n"),
+                                      scan("?a", "<p>", "?b"))),
+                                  ::testing::_)),
           h::Filter("geof:sfContains(?n, ?b)",
-                    h::spatialJoinFilterSubstitute(
-                        -1, -1, V{"?n"}, V{"?b"}, std::nullopt,
-                        PayloadVariables::all(), algo, COVERS, std::nullopt,
-                        scan("?m", "<p>", "?n"), scan("?a", "<p>", "?b")))));
+                    h::ExistsJoin(
+                        h::Sort(h::spatialJoinFilterSubstitute(
+                            -1, -1, V{"?n"}, V{"?b"}, std::nullopt,
+                            PayloadVariables::all(), algo, COVERS, std::nullopt,
+                            scan("?m", "<p>", "?n"), scan("?a", "<p>", "?b"))),
+                        ::testing::_))));
 
   // Combination of geo relation filter and geo distance filter
   h::expect(
@@ -1609,8 +2099,8 @@ TEST(QueryPlanner, SpatialJoinFromFilterWithFixedValue) {
   };
   std::string point =
       "\"POINT(1 1)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>";
-  auto valuesPoint = valuesForLiteral(
-      absl::StrCat("G:", GeoPoint{1, 1}.toStringRepresentation()));
+  auto valuesPoint =
+      valuesForLiteral(toCacheKey(TripleComponent{GeoPoint{1, 1}}));
   std::string line =
       "\"LINESTRING(0 0, 1 1)\""
       "^^<http://www.opengis.net/ont/geosparql#wktLiteral>";
@@ -1734,13 +2224,129 @@ TEST(QueryPlanner, FilterWithoutForcedSubstituteInSingleSeedComponent) {
       h::Filter("geof:sfIntersects(?b, ?nowhere)", scan("?a", "<p>", "?b")),
       qec);
 
-  // Both variables of the filter are bound by the same single triple.
+  // Both variables of the filter are bound by the same single triple: the
+  // filter is a semi-join with the substitute.
   h::expect(
       "PREFIX geof: <http://www.opengis.net/def/function/geosparql/> "
       "SELECT * WHERE {"
       "?a <p> ?b ."
       "FILTER(geof:sfIntersects(?b, ?a)) }",
-      h::Filter("geof:sfIntersects(?b, ?a)", scan("?a", "<p>", "?b")), qec);
+      h::Filter("geof:sfIntersects(?b, ?a)",
+                h::ExistsJoin(scan("?a", "<p>", "?b"), ::testing::_)),
+      qec);
+
+  // The same for a `geof:distance` filter, which is evaluated regularly.
+  h::expect(
+      "PREFIX geof: <http://www.opengis.net/def/function/geosparql/> "
+      "SELECT * WHERE {"
+      "?a <p> ?b ."
+      "FILTER(geof:distance(?b, ?a) <= 5) }",
+      h::Filter("geof:distance(?b, ?a) <= 5", scan("?a", "<p>", "?b")), qec);
+}
+
+// Test that an enforced filter substitute with a fixed side is applied after
+// a join that makes its other side small, and not to the seed directly.
+TEST(QueryPlanner, ForcedSubstituteAfterSelectiveJoin) {
+  auto scan = h::IndexScanFromStrings;
+  using enum SpatialJoinType::Enum;
+
+  // Many geometries `<p>` and a single entity `<x1>` with `<q> <o>`.
+  std::string kb = "<x1> <q> <o> .\n";
+  for (size_t i = 1; i <= 100; ++i) {
+    absl::StrAppend(
+        &kb, "<x", i, "> <p> \"POINT(", i, " ", i,
+        ")\"^^<http://www.opengis.net/ont/geosparql#wktLiteral> .\n");
+  }
+  auto* qec = ad_utility::testing::getQec(kb);
+  Var internalVar{
+      absl::StrCat(QLEVER_INTERNAL_VARIABLE_QUERY_PLANNER_PREFIX, 0)};
+  auto valuesPoint = h::ValuesClause(
+      absl::StrCat("VALUES (", internalVar.name(), ") { (",
+                   toCacheKey(TripleComponent{GeoPoint{1, 1}}), ") }"));
+
+  std::string query =
+      "PREFIX geof: <http://www.opengis.net/def/function/geosparql/> "
+      "SELECT * WHERE {"
+      "?a <q> <o> ."
+      "?a <p> ?b ."
+      "FILTER(geof:sfIntersects(?b, \"POINT(1 1)\"^^"
+      "<http://www.opengis.net/ont/geosparql#wktLiteral>)) }";
+
+  // The `SpatialJoin` with the constant point is above the join of the
+  // geometries with the single entity.
+  h::expectDynamicProgramming(
+      query,
+      h::spatialJoinFilterSubstitute(
+          -1, -1, Var{"?b"}, internalVar, std::nullopt, PayloadVariables::all(),
+          SpatialJoinAlgorithm::LIBSPATIALJOIN, INTERSECTS, std::nullopt,
+          h::Join(scan("?a", "<q>", "<o>"), scan("?a", "<p>", "?b")),
+          valuesPoint),
+      qec);
+
+  // The greedy planner still applies the `SpatialJoin` to the scan of the
+  // geometries and joins the single entity afterwards.
+  h::expectGreedy(
+      query,
+      h::Join(
+          scan("?a", "<q>", "<o>"),
+          h::Sort(h::spatialJoinFilterSubstitute(
+              -1, -1, Var{"?b"}, internalVar, std::nullopt,
+              PayloadVariables::all(), SpatialJoinAlgorithm::LIBSPATIALJOIN,
+              INTERSECTS, std::nullopt, scan("?a", "<p>", "?b"), valuesPoint))),
+      qec);
+}
+
+// Test that the greedy planner substitutes a filter with a `SpatialJoin` when
+// both of its sides are joins of two triples (see #4015).
+TEST(QueryPlanner, SpatialJoinFromFilterBetweenJoinsGreedy) {
+  auto scan = h::IndexScanFromStrings;
+  using enum SpatialJoinType::Enum;
+
+  // A geometry `<g0>` of `<r>` and many geometries `<gi>` of entities `<wi>`.
+  std::string kb =
+      "<r> <geom> <g0> . <g0> <wkt> \"POLYGON((0 0,2 0,2 2,0 0))\""
+      "^^<http://www.opengis.net/ont/geosparql#wktLiteral> .\n";
+  for (size_t i = 1; i <= 60; ++i) {
+    absl::StrAppend(
+        &kb, "<w", i, "> <geom> <g", i, "> . <g", i, "> <wkt> \"POINT(", i, " ",
+        i, ")\"^^<http://www.opengis.net/ont/geosparql#wktLiteral> .\n");
+  }
+  auto* qec = ad_utility::testing::getQec(kb);
+
+  // The greedy planner joins the two triples of `<r>`, then the `SpatialJoin`
+  // with the geometries of the other side, and then the remaining triple.
+  h::expectGreedy(
+      "PREFIX geof: <http://www.opengis.net/def/function/geosparql/> "
+      "SELECT * WHERE {"
+      "<r> <geom> ?ga . ?ga <wkt> ?a ."
+      "?w <geom> ?gw . ?gw <wkt> ?b ."
+      "FILTER(geof:sfIntersects(?a, ?b)) }",
+      h::Join(
+          h::Sort(h::spatialJoinFilterSubstitute(
+              -1, -1, Var{"?a"}, Var{"?b"}, std::nullopt,
+              PayloadVariables::all(), SpatialJoinAlgorithm::LIBSPATIALJOIN,
+              INTERSECTS, std::nullopt,
+              h::Join(scan("<r>", "<geom>", "?ga"), scan("?ga", "<wkt>", "?a")),
+              scan("?gw", "<wkt>", "?b"))),
+          scan("?w", "<geom>", "?gw")),
+      qec);
+}
+
+// Test that both planners substitute a filter with a `SpatialJoin` when one
+// side of the filter is possibly undefined, here bound in an `OPTIONAL` that
+// shares no variable with the rest.
+TEST(QueryPlanner, SpatialJoinFromFilterWithPossiblyUndefinedSide) {
+  auto scan = h::IndexScanFromStrings;
+  using enum SpatialJoinType::Enum;
+  h::expect(
+      "PREFIX geof: <http://www.opengis.net/def/function/geosparql/> "
+      "SELECT * WHERE { ?x <wkt> ?a . OPTIONAL { ?y <wkt> ?b } "
+      "FILTER(geof:sfIntersects(?a, ?b)) }",
+      h::spatialJoinFilterSubstitute(
+          -1, -1, Var{"?a"}, Var{"?b"}, std::nullopt, PayloadVariables::all(),
+          SpatialJoinAlgorithm::LIBSPATIALJOIN, INTERSECTS, std::nullopt,
+          scan("?x", "<wkt>", "?a"),
+          h::NeutralOptional(scan("?y", "<wkt>", "?b"))));
 }
 
 // _____________________________________________________________________________
@@ -1876,6 +2482,23 @@ TEST(QueryPlanner, SpatialJoinLegacyPredicateSupport) {
                                          "?y <nearest-neighbors:0:-1> ?b }",
                                          ::testing::_),
                                ::testing::ContainsRegex("unknown triple"));
+
+  // A limit of zero matches the regex but is rejected like for the `SERVICE`
+  // syntax, also when it stems from a number too large for `size_t`.
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      h::expect("SELECT ?x ?y WHERE {"
+                "?x <p> ?y."
+                "?a <p> ?b."
+                "?y <nearest-neighbors:0> ?b }",
+                ::testing::_),
+      ::testing::ContainsRegex("must be a positive integer"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      h::expect("SELECT ?x ?y WHERE {"
+                "?x <p> ?y."
+                "?a <p> ?b."
+                "?y <nearest-neighbors:99999999999999999999> ?b }",
+                ::testing::_),
+      ::testing::ContainsRegex("must be a positive integer"));
 
   EXPECT_ANY_THROW(
       h::expect("SELECT ?x ?y WHERE {"
@@ -2017,4 +2640,50 @@ TEST(QueryPlanner, SpatialJoinLegacyMaxDistanceParsing) {
 
   // suffix after >
   testMaxDistance("<max-distance-in-metersjklö:1000>dfgh", 1000, true);
+}
+
+// Test that an inline WKT literal that is invalid in the strict parsing mode
+// matches nothing in a spatial join and makes the other geo functions evaluate
+// to UNDEF.
+TEST(QueryPlanner, InvalidInlineWktIsUndef) {
+  auto qec = ad_utility::testing::getQec(
+      "<a> <p> \"POLYGON((0 0, 2 0, 2 2, 0 2, 0 0))\""
+      "^^<http://www.opengis.net/ont/geosparql#wktLiteral> .");
+  // Run `SELECT * { ?a <p> ?b <body> }` and return the result and the column of
+  // `?x` (if any).
+  auto run = [&qec](std::string_view body) {
+    auto plan = h::parseAndPlan(
+        absl::StrCat("PREFIX geof: "
+                     "<http://www.opengis.net/def/function/geosparql/> "
+                     "PREFIX geo: <http://www.opengis.net/ont/geosparql#> "
+                     "SELECT * { ?a <p> ?b ",
+                     body, " }"),
+        qec);
+    auto col = plan->getVariableColumnOrNullopt(Var{"?x"});
+    return std::pair{plan->getResult(), col};
+  };
+  std::string valid = "\"LINESTRING(1 1, 3 3)\"^^geo:wktLiteral";
+  // In lenient parsing mode, this would be the same line as `valid`.
+  std::string invalid = "\"LINESTRING(1 1, 3 3, 4 a)\"^^geo:wktLiteral";
+
+  // `FILTER` (rewritten to a `SpatialJoin` with a `VALUES` clause).
+  for (auto filter : {"FILTER geof:sfIntersects(?b, {})",
+                      "VALUES ?g { {} } FILTER geof:sfIntersects(?b, ?g)"}) {
+    auto withWkt = [&filter](const std::string& wkt) {
+      return absl::StrReplaceAll(filter, {{"{}", wkt}});
+    };
+    EXPECT_EQ(run(withWkt(valid)).first->idTableView().size(), 1);
+    EXPECT_EQ(run(withWkt(invalid)).first->idTableView().size(), 0);
+  }
+
+  // Expressions evaluate to UNDEF.
+  for (auto expr : {"geof:metricLength({})", "geof:envelope({})",
+                    "geof:distance(?b, {})"}) {
+    auto bind = absl::StrCat(
+        "BIND(", absl::StrReplaceAll(expr, {{"{}", invalid}}), " AS ?x)");
+    auto [result, col] = run(bind);
+    ASSERT_EQ(result->idTableView().size(), 1);
+    ASSERT_TRUE(col.has_value());
+    EXPECT_TRUE(result->idTableView()(0, col.value()).isUndefined()) << expr;
+  }
 }

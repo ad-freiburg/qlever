@@ -12,11 +12,15 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "./util/GTestHelpers.h"
 #include "./util/IndexTestHelpers.h"
+#include "./util/LocalVocabTestHelpers.h"
 #include "backports/algorithm.h"
 #include "engine/ExecuteUpdate.h"
 #include "engine/ExportQueryExecutionTrees.h"
@@ -30,9 +34,18 @@
 #include "index/LocalVocabEntry.h"
 #include "index/TripleComponentConversions.h"
 #include "index/vocabulary/SecondaryVocabulary.h"
-#include "parser/LiteralOrIri.h"
 #include "parser/SparqlParser.h"
 #include "parser/TripleComponent.h"
+#include "rdfTypes/LiteralOrIri.h"
+#include "util/CompactStringVector.h"
+#include "util/LocalVocabEntryTestHelpers.h"
+#include "util/serializer/ByteBufferSerializer.h"
+
+using ad_utility::testing::makeLocalVocab;
+
+using ad_utility::testing::iriLocalVocabEntry;
+
+static constexpr auto executor = &ad_utility::testing::singleThreadExecutor;
 
 namespace {
 
@@ -52,23 +65,37 @@ using ::testing::HasSubstr;
 using ::testing::Optional;
 using ::testing::UnorderedElementsAre;
 
-// The words of the secondary vocabulary that the tests below use. In the order
-// of the main vocabulary (see `makeIndexWithSecondaryVocab`), `"a"` is sorted
-// before all of its words, `<b>` between `<a>` and `<c>`, and `<d>` between
-// `<c>` and `<p>`.
-//
-// NOTE: A `SecondaryVocabulary` requires its words to be sorted with respect
-// to `std::string`'s comparison, whereas the actual implementation will use the
-// collation of the vocabulary of the main index (see `SecondaryVocabulary`).
-// These words are deliberately chosen such that the two orders agree: their
-// content is a single ASCII letter, for which the collation is the byte order,
-// and `"` (the first byte of a literal) sorts before `<` (the first byte of an
-// IRI) in both.
+// The words of the secondary vocabulary that the tests below use, sorted, so
+// that they can be appended as a single segment; their global indices are
+// their positions in this vector (see `SecondaryVocabulary`). In the semantic
+// order of the main vocabulary (see `makeIndexWithSecondaryVocab`), `"a"` is
+// sorted before all of its words, `<b>` between `<a>` and `<c>`, and `<d>`
+// between `<c>` and `<p>`.
 const std::vector<std::string> secondaryVocabWords{"\"a\"", "<b>", "<d>"};
 
 // The `Id` of the word of the secondary vocabulary at the given index.
 Id secondaryVocabId(uint64_t index) {
   return Id::makeFromSecondaryVocabIndex(SecondaryVocabIndex::make(index));
+}
+
+// Check that each of `words` is stored in `vocab` at the index equal to its
+// position in `words`, and that `vocab.getId` finds it again at that same
+// index.
+void expectWordsAndIdsMatch(const SecondaryVocabulary& vocab,
+                            const std::vector<std::string>& words) {
+  for (size_t i = 0; i < words.size(); ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_EQ(vocab[SecondaryVocabIndex::make(i)], words.at(i));
+    EXPECT_EQ(vocab.getId(words.at(i)), SecondaryVocabIndex::make(i));
+  }
+}
+
+// Build a `CompactVectorOfStrings<char>` holding `words`, suitable for
+// `SecondaryVocabulary::appendSegment`.
+CompactVectorOfStrings<char> makeSegment(std::vector<std::string> words) {
+  CompactVectorOfStrings<char> segment;
+  segment.build(words);
+  return segment;
 }
 
 // An index whose main vocabulary holds `<a>`, `<c>`, `<p>`, and `<s>`, and
@@ -90,14 +117,12 @@ class SecondaryVocabIndexTest : public ::testing::Test {
 
   // A `LocalVocabEntry` for the given IRI, in the context of this index.
   LocalVocabEntry entry(std::string_view iriref) const {
-    return LocalVocabEntry::fromIriref(iriref, context_);
+    return iriLocalVocabEntry(iriref, context_);
   }
 
-  // The `Id` that refers to the given entry. NOTE: The entry has to outlive the
-  // returned `Id`, which only stores a pointer to it.
-  static Id idOf(const LocalVocabEntry& entry) {
-    return Id::makeFromLocalVocabIndex(&entry);
-  }
+  // The `Id` that refers to (a copy of) the given entry.
+  decltype(ad_utility::testing::makeGetLocalVocabId()) idOf =
+      ad_utility::testing::makeGetLocalVocabId();
 };
 
 // _____________________________________________________________________________
@@ -105,19 +130,14 @@ TEST(SecondaryVocabulary, wordsAndLookup) {
   SecondaryVocabulary vocab{secondaryVocabWords};
   EXPECT_EQ(vocab.numWords(), secondaryVocabWords.size());
   // Each word is stored at its index and is found again by that index.
-  for (size_t i = 0; i < secondaryVocabWords.size(); ++i) {
-    SCOPED_TRACE(i);
-    EXPECT_EQ(vocab[SecondaryVocabIndex::make(i)], secondaryVocabWords.at(i));
-    EXPECT_EQ(vocab.getId(secondaryVocabWords.at(i)),
-              SecondaryVocabIndex::make(i));
-  }
+  expectWordsAndIdsMatch(vocab, secondaryVocabWords);
   // Words that are not contained, before, between, and after the contained
   // ones.
   EXPECT_EQ(vocab.getId("\"A\""), std::nullopt);
   EXPECT_EQ(vocab.getId("<c>"), std::nullopt);
   EXPECT_EQ(vocab.getId("<e>"), std::nullopt);
   AD_EXPECT_THROW_WITH_MESSAGE(vocab[SecondaryVocabIndex::make(3)],
-                               HasSubstr("index.get() < words_.size()"));
+                               HasSubstr("globalIndex < numWords()"));
 
   // A default-constructed vocabulary is empty, which is how an index without a
   // secondary vocabulary behaves.
@@ -128,27 +148,295 @@ TEST(SecondaryVocabulary, wordsAndLookup) {
 
 // _____________________________________________________________________________
 TEST(SecondaryVocabulary, wordsHaveToBeSortedAndDistinct) {
-  // The words are looked up by binary search, so unsorted or duplicate words
-  // are a programming error.
-  AD_EXPECT_THROW_WITH_MESSAGE((SecondaryVocabulary{{"<d>", "<b>"}}),
-                               HasSubstr("have to be sorted"));
-  AD_EXPECT_THROW_WITH_MESSAGE((SecondaryVocabulary{{"<b>", "<b>"}}),
-                               HasSubstr("have to be distinct"));
+  // The words of a segment get their global indices in the order in which
+  // they are stored, which has to be the sorted order.
+  SecondaryVocabulary vocab{std::vector<std::string>{"<b>", "<d>"}};
+  EXPECT_EQ(vocab[SecondaryVocabIndex::make(0)], "<b>");
+  EXPECT_EQ(vocab[SecondaryVocabIndex::make(1)], "<d>");
+
+  // Unsorted or duplicate words are a programming error.
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      (SecondaryVocabulary{std::vector<std::string>{"<d>", "<b>"}}),
+      HasSubstr("have to be sorted and pairwise"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      (SecondaryVocabulary{std::vector<std::string>{"<b>", "<b>"}}),
+      HasSubstr("have to be sorted and pairwise"));
 }
 
 // _____________________________________________________________________________
-// The semantic comparison of the words needs the comparator of the vocabulary
-// of the main index, which a freshly constructed vocabulary does not have yet
-// (`IndexImpl::setSecondaryVocabForTesting` attaches it, see the test below).
-TEST(SecondaryVocabulary, semanticComparisonNeedsTheMainVocabComparator) {
+TEST(SecondaryVocabulary, appendSegmentKeepsExistingIndicesStable) {
   SecondaryVocabulary vocab{secondaryVocabWords};
-  auto message =
-      HasSubstr("comparator of the vocabulary of the main index has been set");
+  ASSERT_EQ(vocab.numWords(), 3);
+  ASSERT_EQ(vocab.numSegments(), 1);
+
+  vocab.appendSegment(makeSegment({"<f>", "<g>"}));
+
+  EXPECT_EQ(vocab.numWords(), 5);
+  EXPECT_EQ(vocab.numSegments(), 2);
+
+  // The indices of the words that were already contained stay unchanged.
+  expectWordsAndIdsMatch(vocab, secondaryVocabWords);
+  // The words of the new segment continue the global index, and `getId` and
+  // `operator[]` work across the segment boundary.
+  EXPECT_EQ(vocab[SecondaryVocabIndex::make(3)], "<f>");
+  EXPECT_EQ(vocab[SecondaryVocabIndex::make(4)], "<g>");
+  EXPECT_EQ(vocab.getId("<f>"), SecondaryVocabIndex::make(3));
+  EXPECT_EQ(vocab.getId("<g>"), SecondaryVocabIndex::make(4));
+}
+
+// _____________________________________________________________________________
+TEST(SecondaryVocabulary, appendSegmentRejectsWordAlreadyContained) {
+  SecondaryVocabulary vocab{secondaryVocabWords};
+  AD_EXPECT_THROW_WITH_MESSAGE(vocab.appendSegment(makeSegment({"<b>", "<f>"})),
+                               HasSubstr("the word <b> is already contained"));
+  // The rejected segment must not have been appended.
+  EXPECT_EQ(vocab.numWords(), secondaryVocabWords.size());
+  EXPECT_EQ(vocab.numSegments(), 1);
+  expectWordsAndIdsMatch(vocab, secondaryVocabWords);
+}
+
+// _____________________________________________________________________________
+TEST(SecondaryVocabulary, appendSegmentRejectsUnsortedOrDuplicateWords) {
+  SecondaryVocabulary vocab{};
   AD_EXPECT_THROW_WITH_MESSAGE(
-      vocab.compareWordTo(SecondaryVocabIndex::make(0), "<a>"), message);
-  AD_EXPECT_THROW_WITH_MESSAGE(vocab.compareWords(SecondaryVocabIndex::make(0),
-                                                  SecondaryVocabIndex::make(1)),
-                               message);
+      vocab.appendSegment(makeSegment({"<f>", "<g>", "<e>"})),
+      HasSubstr("have to be sorted and pairwise"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      vocab.appendSegment(makeSegment({"<f>", "<f>", "<g>"})),
+      HasSubstr("have to be sorted and pairwise"));
+  EXPECT_EQ(vocab.numWords(), 0);
+  EXPECT_EQ(vocab.numSegments(), 0);
+}
+
+// _____________________________________________________________________________
+TEST(SecondaryVocabulary, appendSegmentMergesIntoTheSortedIndices) {
+  // The words of the appended segments are interleaved with the ones that are
+  // already contained, in front of them, and behind them, so that the merge
+  // has to move existing entries in all of those ways.
+  SecondaryVocabulary vocab{std::vector<std::string>{"<b>", "<d>"}};
+  vocab.appendSegment(makeSegment({"<a>", "<c>", "<e>"}));
+  vocab.appendSegment(makeSegment({"<f>"}));
+  vocab.appendSegment(makeSegment({"<A>"}));
+
+  // The global indices are the ones from the order in which the words were
+  // appended, not the lexicographic ones.
+  const std::vector<std::string> wordsInGlobalOrder{"<b>", "<d>", "<a>", "<c>",
+                                                    "<e>", "<f>", "<A>"};
+  EXPECT_EQ(vocab.numWords(), wordsInGlobalOrder.size());
+  EXPECT_EQ(vocab.numSegments(), 4);
+  expectWordsAndIdsMatch(vocab, wordsInGlobalOrder);
+
+  // Words that are not contained, in front of, between, and behind the
+  // contained ones.
+  EXPECT_EQ(vocab.getId("<0>"), std::nullopt);
+  EXPECT_EQ(vocab.getId("<c1>"), std::nullopt);
+  EXPECT_EQ(vocab.getId("<g>"), std::nullopt);
+}
+
+// _____________________________________________________________________________
+TEST(SecondaryVocabulary, appendEmptySegmentIsNoOp) {
+  // An empty segment appended to an empty vocabulary.
+  SecondaryVocabulary emptyVocab{};
+  emptyVocab.appendSegment(makeSegment({}));
+  EXPECT_EQ(emptyVocab.numWords(), 0);
+  EXPECT_EQ(emptyVocab.numSegments(), 0);
+  EXPECT_EQ(emptyVocab.getId("<b>"), std::nullopt);
+
+  // The same holds for the constructor.
+  SecondaryVocabulary constructedEmpty{std::vector<std::string>{}};
+  EXPECT_EQ(constructedEmpty.numWords(), 0);
+  EXPECT_EQ(constructedEmpty.numSegments(), 0);
+
+  // An empty segment appended to a nonempty vocabulary, followed by a nonempty
+  // one, whose global indices directly follow the ones of the first segment.
+  SecondaryVocabulary vocab{secondaryVocabWords};
+  vocab.appendSegment(makeSegment({}));
+  EXPECT_EQ(vocab.numWords(), secondaryVocabWords.size());
+  EXPECT_EQ(vocab.numSegments(), 1);
+  expectWordsAndIdsMatch(vocab, secondaryVocabWords);
+
+  vocab.appendSegment(makeSegment({"<f>"}));
+  EXPECT_EQ(vocab.numWords(), 4);
+  EXPECT_EQ(vocab.numSegments(), 2);
+  EXPECT_EQ(vocab[SecondaryVocabIndex::make(3)], "<f>");
+  EXPECT_EQ(vocab.getId("<f>"), SecondaryVocabIndex::make(3));
+}
+
+// _____________________________________________________________________________
+TEST(SecondaryVocabulary, appendZeroCopySegment) {
+  SecondaryVocabulary vocab{secondaryVocabWords};
+
+  auto segment = makeSegment({"<f>", "<g>"});
+  ad_utility::serialization::AlignedByteBufferWriteSerializer writeSerializer;
+  writeSerializer << segment;
+  ad_utility::serialization::AlignedByteBufferReadSerializer readSerializer{
+      std::move(writeSerializer).data()};
+  auto zeroCopySegment =
+      CompactVectorOfStrings<char>::fromZeroCopyDeserializer(readSerializer);
+
+  vocab.appendSegment(std::move(zeroCopySegment));
+  EXPECT_EQ(vocab.numWords(), 5);
+  EXPECT_EQ(vocab.numSegments(), 2);
+  EXPECT_EQ(vocab[SecondaryVocabIndex::make(3)], "<f>");
+  EXPECT_EQ(vocab[SecondaryVocabIndex::make(4)], "<g>");
+  EXPECT_EQ(vocab.getId("<g>"), SecondaryVocabIndex::make(4));
+}
+
+// _____________________________________________________________________________
+TEST(SecondaryVocabulary, clone) {
+  // A vocabulary with two segments, the second of which is a zero-copy view
+  // into the buffer of a serializer.
+  ad_utility::serialization::AlignedByteBufferWriteSerializer writeSerializer;
+  writeSerializer << makeSegment({"<a>", "<f>"});
+  std::optional<ad_utility::serialization::AlignedByteBufferReadSerializer>
+      readSerializer{std::in_place, std::move(writeSerializer).data()};
+  SecondaryVocabulary vocab{secondaryVocabWords};
+  vocab.appendSegment(
+      CompactVectorOfStrings<char>::fromZeroCopyDeserializer(*readSerializer));
+
+  auto clone = vocab.clone();
+  // The clone owns its segments, so it stays valid when the buffer of the
+  // zero-copy segment of the original is gone.
+  readSerializer.reset();
+  const std::vector<std::string> wordsInGlobalOrder{"\"a\"", "<b>", "<d>",
+                                                    "<a>", "<f>"};
+  EXPECT_EQ(clone.numWords(), 5);
+  EXPECT_EQ(clone.numSegments(), 2);
+  expectWordsAndIdsMatch(clone, wordsInGlobalOrder);
+
+  // The clone can be extended independently of the original.
+  clone.appendSegment(makeSegment({"<g>"}));
+  EXPECT_EQ(clone.getId("<g>"), SecondaryVocabIndex::make(5));
+  EXPECT_EQ(vocab.numWords(), 5);
+  EXPECT_EQ(vocab.numSegments(), 2);
+}
+
+// _____________________________________________________________________________
+TEST(SecondaryVocabulary, serialization) {
+  SecondaryVocabulary vocab{secondaryVocabWords};
+  vocab.appendSegment(makeSegment({"<a>", "<f>"}));
+  const std::vector<std::string> wordsInGlobalOrder{"\"a\"", "<b>", "<d>",
+                                                    "<a>", "<f>"};
+
+  // Read back via a serializer that supports zero-copy deserialization, in
+  // which case the segments and the index arrays are views into its buffer,
+  // and via one that does not, in which case they are owned. The segments and
+  // hence the global indices of all words are the same in both cases.
+  auto check = [&wordsInGlobalOrder](auto& readSerializer) {
+    SecondaryVocabulary readVocab;
+    readSerializer >> readVocab;
+    EXPECT_EQ(readVocab.numSegments(), 2);
+    expectWordsAndIdsMatch(readVocab, wordsInGlobalOrder);
+
+    // A vocabulary that was read via zero-copy deserialization is read-only
+    // (apart from empty segments, which are ignored), but its `clone()` can be
+    // extended. A vocabulary that was read into owned storage can be extended
+    // directly. In both cases, the global indices of the previous words stay
+    // unchanged.
+    using Serializer = std::decay_t<decltype(readSerializer)>;
+    auto extendable = [&readVocab]() {
+      if constexpr (ad_utility::serialization::ZeroCopyReadSerializer<
+                        Serializer>) {
+        readVocab.appendSegment(makeSegment({}));
+        AD_EXPECT_THROW_WITH_MESSAGE(
+            readVocab.appendSegment(makeSegment({"<g>"})),
+            HasSubstr("cannot be extended, call `clone()` first"));
+        EXPECT_EQ(readVocab.numSegments(), 2);
+        return readVocab.clone();
+      } else {
+        return std::move(readVocab);
+      }
+    }();
+    extendable.appendSegment(makeSegment({"<0>", "<g>"}));
+    auto extendedWords = wordsInGlobalOrder;
+    extendedWords.push_back("<0>");
+    extendedWords.push_back("<g>");
+    EXPECT_EQ(extendable.numSegments(), 3);
+    expectWordsAndIdsMatch(extendable, extendedWords);
+    AD_EXPECT_THROW_WITH_MESSAGE(extendable.appendSegment(makeSegment({"<b>"})),
+                                 HasSubstr("is already contained"));
+
+    // Deserializing into a vocabulary that is not empty is not allowed.
+    SecondaryVocabulary nonEmpty{secondaryVocabWords};
+    AD_EXPECT_THROW_WITH_MESSAGE(readSerializer >> nonEmpty,
+                                 HasSubstr("only be deserialized into an "
+                                           "empty one"));
+  };
+  using namespace ad_utility::serialization;
+  AlignedByteBufferWriteSerializer alignedWriter;
+  alignedWriter << vocab;
+  AlignedByteBufferReadSerializer zeroCopyReader{
+      std::move(alignedWriter).data()};
+  static_assert(ZeroCopyReadSerializer<decltype(zeroCopyReader)>);
+  check(zeroCopyReader);
+
+  ByteBufferWriteSerializer writer;
+  writer << vocab;
+  ByteBufferReadSerializer owningReader{std::move(writer).data()};
+  static_assert(!ZeroCopyReadSerializer<decltype(owningReader)>);
+  check(owningReader);
+
+  // An empty vocabulary is serialized as zero segments.
+  ByteBufferWriteSerializer emptyWriter;
+  emptyWriter << SecondaryVocabulary{};
+  ByteBufferReadSerializer emptyReader{std::move(emptyWriter).data()};
+  SecondaryVocabulary readEmpty;
+  emptyReader >> readEmpty;
+  EXPECT_EQ(readEmpty.numSegments(), 0);
+  EXPECT_EQ(readEmpty.numWords(), 0);
+
+  // The contents of the input are not checked when reading, but an input in
+  // which the sizes of the index arrays don't match the segments, or in which
+  // the first segment offset is not zero, is rejected.
+  auto writeVocabWithIndexArrays = [](ByteBufferWriteSerializer& writer,
+                                      const std::vector<uint64_t>& offsets,
+                                      const std::vector<uint64_t>& sorted) {
+    writer << SecondaryVocabulary::serializationMagicBytes;
+    writer << SecondaryVocabulary::serializationFormatVersion;
+    writer << uint64_t{1};
+    writer << makeSegment({"<a>", "<b>"});
+    writer << offsets;
+    writer << sorted;
+  };
+  for (const auto& [offsets, sorted] :
+       std::vector<std::pair<std::vector<uint64_t>, std::vector<uint64_t>>>{
+           {{}, {0, 1}}, {{0}, {0}}, {{0}, {0, 1, 2}}, {{1}, {0, 1, 2}}}) {
+    ByteBufferWriteSerializer corruptedWriter;
+    writeVocabWithIndexArrays(corruptedWriter, offsets, sorted);
+    ByteBufferReadSerializer corruptedReader{std::move(corruptedWriter).data()};
+    SecondaryVocabulary corrupted;
+    EXPECT_ANY_THROW(corruptedReader >> corrupted);
+  }
+  // The same input with matching sizes is read correctly.
+  ByteBufferWriteSerializer validWriter;
+  writeVocabWithIndexArrays(validWriter, {0}, {0, 1});
+  ByteBufferReadSerializer validReader{std::move(validWriter).data()};
+  SecondaryVocabulary valid;
+  validReader >> valid;
+  expectWordsAndIdsMatch(valid, {"<a>", "<b>"});
+
+  // An input with wrong magic bytes or an unsupported format version is
+  // rejected.
+  ByteBufferWriteSerializer wrongMagicWriter;
+  wrongMagicWriter << std::array<char, 8>{'N', 'O', 'T', 'Q',
+                                          'L', 'E', 'V', 'R'};
+  wrongMagicWriter << SecondaryVocabulary::serializationFormatVersion;
+  wrongMagicWriter << uint64_t{0};
+  ByteBufferReadSerializer wrongMagicReader{std::move(wrongMagicWriter).data()};
+  SecondaryVocabulary wrongMagic;
+  AD_EXPECT_THROW_WITH_MESSAGE(wrongMagicReader >> wrongMagic,
+                               HasSubstr("expected magic bytes"));
+
+  ByteBufferWriteSerializer wrongVersionWriter;
+  wrongVersionWriter << SecondaryVocabulary::serializationMagicBytes;
+  wrongVersionWriter << static_cast<uint16_t>(
+      SecondaryVocabulary::serializationFormatVersion + 1);
+  wrongVersionWriter << uint64_t{0};
+  ByteBufferReadSerializer wrongVersionReader{
+      std::move(wrongVersionWriter).data()};
+  SecondaryVocabulary wrongVersion;
+  AD_EXPECT_THROW_WITH_MESSAGE(wrongVersionReader >> wrongVersion,
+                               HasSubstr("unsupported format version 2"));
 }
 
 // _____________________________________________________________________________
@@ -163,9 +451,14 @@ TEST(SecondaryVocabIndex, valueIdBasics) {
   // Unlike a `LocalVocabIndex`, a `SecondaryVocabIndex` carries its value in
   // its bits.
   EXPECT_TRUE(id.canBeComparedBitwise());
-  EXPECT_THROW(Id::makeFromSecondaryVocabIndex(
-                   SecondaryVocabIndex::make(Id::maxIndex + 1)),
-               Id::IndexTooLargeException);
+  // An index larger than `Id::maxIndex` throws. With a 64 bit payload every
+  // index fits.
+  if constexpr (Id::maxIndex < std::numeric_limits<uint64_t>::max()) {
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        Id::makeFromSecondaryVocabIndex(
+            SecondaryVocabIndex::make(Id::maxIndex + 1)),
+        ::testing::HasSubstr("is bigger than"));
+  }
 
   auto visitor = [](const auto& value) -> std::optional<uint64_t> {
     if constexpr (std::is_same_v<std::decay_t<decltype(value)>,
@@ -195,11 +488,11 @@ TEST(SecondaryVocabIndex, sortsDirectlyAfterTheMainVocabulary) {
                       Id::makeFromWordVocabIndex(WordVocabIndex::make(3)),
                       Id::makeFromBlankNodeIndex(BlankNodeIndex::make(3)),
                       Id::makeFromEncodedVal(7),
+                      Id::makeFromTripleTermIndex(TripleTermIndex::make(3)),
                       secondaryVocabId(0),
                       secondaryVocabId(1)};
-  for (size_t i = 0; i <= static_cast<size_t>(Datatype::MaxValue); ++i) {
-    auto datatype = static_cast<Datatype>(i);
-    bool isCovered = ::ranges::contains(ids, datatype, &Id::getDatatype);
+  for (Datatype datatype : qlever::allEnumValues<Datatype>) {
+    bool isCovered = ::ranges::contains(ids, datatype, Id::getDatatypeL);
     ASSERT_EQ(isCovered, datatype != Datatype::LocalVocabIndex)
         << toString(datatype);
   }
@@ -209,7 +502,7 @@ TEST(SecondaryVocabIndex, sortsDirectlyAfterTheMainVocabulary) {
   // mergeable into a scan of the main index), and they directly follow them, in
   // ascending order of their indices.
   auto positionOfVocabIndex =
-      ql::ranges::find(ids, Datatype::VocabIndex, &Id::getDatatype);
+      ql::ranges::find(ids, Datatype::VocabIndex, Id::getDatatypeL);
   ASSERT_GE(ids.end() - positionOfVocabIndex, 3);
   EXPECT_EQ(*(positionOfVocabIndex + 1), secondaryVocabId(0));
   EXPECT_EQ(*(positionOfVocabIndex + 2), secondaryVocabId(1));
@@ -334,15 +627,16 @@ TEST(SecondaryVocabIndex, localVocabEntryWithoutSecondaryVocabulary) {
   EXPECT_EQ(index.getImpl().secondaryVocab(), nullptr);
   EXPECT_FALSE(context.hasSecondaryVocabulary());
   auto entry = [&context](std::string_view iriref) {
-    return LocalVocabEntry::fromIriref(iriref, context);
+    return iriLocalVocabEntry(iriref, context);
   };
 
+  auto getLocalVocabId = ad_utility::testing::makeGetLocalVocabId();
   auto entryB = entry("<b>");
   auto position = entryB.positionInVocab();
   EXPECT_EQ(position.lowerBound_, position.upperBound_);
   EXPECT_EQ(Id::fromBits(position.lowerBound_.get()), getId("<c>"));
-  EXPECT_LT(Id::makeFromLocalVocabIndex(&entryB), getId("<c>"));
-  EXPECT_LT(getId("<a>"), Id::makeFromLocalVocabIndex(&entryB));
+  EXPECT_LT(getLocalVocabId(entryB), getId("<c>"));
+  EXPECT_LT(getId("<a>"), getLocalVocabId(entryB));
 
   // Without a secondary vocabulary, two entries are compared by their string
   // values alone, without looking up their positions (see the documentation of
@@ -358,38 +652,10 @@ TEST(SecondaryVocabIndex, localVocabEntryWithoutSecondaryVocabulary) {
                                               entry("<c>"), entry("<d>")));
 }
 
-// _____________________________________________________________________________
-// The semantic comparison of the words of the secondary vocabulary uses the
-// comparator of the vocabulary of the main index, which the index attaches to
-// the vocabulary when it is set.
-TEST_F(SecondaryVocabIndexTest, semanticComparisonOfWords) {
-  const SecondaryVocabulary* vocab = index_.getImpl().secondaryVocab();
-  ASSERT_NE(vocab, nullptr);
-  auto at = [](uint64_t i) { return SecondaryVocabIndex::make(i); };
-
-  // Compare the words to words of the main vocabulary and to a word that is in
-  // neither vocabulary. The words are `"a"` (index 0), `<b>` (1), and `<d>`
-  // (2), see `secondaryVocabWords`.
-  EXPECT_EQ(vocab->compareWordTo(at(1), "<b>"), 0);
-  EXPECT_LT(vocab->compareWordTo(at(1), "<c>"), 0);
-  EXPECT_GT(vocab->compareWordTo(at(1), "<a>"), 0);
-  EXPECT_LT(vocab->compareWordTo(at(2), "<e>"), 0);
-  EXPECT_GT(vocab->compareWordTo(at(2), "<c>"), 0);
-  // A literal is smaller than every IRI in the order of the main vocabulary.
-  EXPECT_LT(vocab->compareWordTo(at(0), "<a>"), 0);
-
-  // Compare the words to each other.
-  EXPECT_LT(vocab->compareWords(at(0), at(1)), 0);
-  EXPECT_LT(vocab->compareWords(at(1), at(2)), 0);
-  EXPECT_EQ(vocab->compareWords(at(1), at(1)), 0);
-  EXPECT_GT(vocab->compareWords(at(2), at(0)), 0);
-}
-
-// _____________________________________________________________________________
 // The semantic comparison of `Id`s, for all combinations of `VocabIndex`,
-// `LocalVocabIndex`, and `SecondaryVocabIndex`. This is the comparison that
-// SPARQL requires, and it deliberately differs from the *internal* order of the
-// `Id`s, which the second half of this test pins down.
+// `LocalVocabIndex`, and `SecondaryVocabIndex`. It deliberately differs from
+// the *internal* order of the `Id`s, which the second half of this test pins
+// down.
 TEST_F(SecondaryVocabIndexTest, compareIdsSemantically) {
   // `"a"`, `<b>`, and `<d>` are words of the secondary vocabulary, `<a>`,
   // `<c>`, and `<p>` are words of the main vocabulary, and `<e>` is in neither.
@@ -466,11 +732,9 @@ TEST_F(SecondaryVocabIndexTest, compareIdsSemantically) {
   EXPECT_LT(idOfE, secB);
 }
 
-// _____________________________________________________________________________
 // `getSemanticPositionInMainVocab` always returns a position in the vocabulary
 // of the MAIN index, also for a word that is stored in the secondary
-// vocabulary. That position is what the binary search in
-// `valueIdComparators::getRangesForId` needs.
+// vocabulary.
 TEST_F(SecondaryVocabIndexTest, getSemanticPositionInMainVocab) {
   auto entryA = entry("<a>");
   auto entryB = entry("<b>");
@@ -516,10 +780,81 @@ TEST_F(SecondaryVocabIndexTest, getSemanticPositionInMainVocab) {
   EXPECT_LE(positionLiteral.first.get(), vocabIndexOf("<a>").get());
 }
 
+// The words of the secondary vocabulary are compared by their string values and
+// not by their indices, which only agree within a single segment.
+TEST(SecondaryVocabIndex, compareIdsSemanticallyWithSeveralSegments) {
+  Index index = ad_utility::testing::makeTestIndex(gtestCurrentTestName(),
+                                                   "<s> <p> <a> .");
+  auto vocab = std::make_shared<SecondaryVocabulary>();
+  vocab->appendSegment(makeSegment({"<b>", "<d>"}));
+  vocab->appendSegment(makeSegment({"<c>"}));
+  index.getImpl().setSecondaryVocab(std::move(vocab));
+  const LocalVocabContext& context = index.getImpl().getLocalVocabContext();
+
+  Id b = secondaryVocabId(0);
+  Id d = secondaryVocabId(1);
+  Id c = secondaryVocabId(2);
+  EXPECT_LT(context.compareIdsSemantically(b, c), 0);
+  EXPECT_LT(context.compareIdsSemantically(c, d), 0);
+  EXPECT_GT(context.compareIdsSemantically(d, c), 0);
+  EXPECT_LT(d, c);
+}
+
+// In a geo-split vocabulary, the WKT literals are positioned after all other
+// words, so there the order of the positions is not the semantic order.
+TEST(SecondaryVocabIndex, semanticComparisonWithGeoSplitVocabulary) {
+  auto wkt = [](std::string_view content) {
+    return absl::StrCat("\"", content,
+                        "\"^^<http://www.opengis.net/ont/"
+                        "geosparql#wktLiteral>");
+  };
+  std::string mainWkt = wkt("LINESTRING(7 48, 8 49)");
+  std::string secondaryWkt = wkt("LINESTRING(8 48, 8 49)");
+  ad_utility::testing::TestIndexConfig config{
+      absl::StrCat("<s> <p> ", mainWkt, " .")};
+  config.vocabularyType = ad_utility::VocabularyType::OnDiskCompressedGeoSplit;
+  config.secondaryVocabWords = std::vector{secondaryWkt};
+  Index index = ad_utility::testing::makeTestIndex(gtestCurrentTestName(),
+                                                   std::move(config));
+  auto getId = ad_utility::testing::makeGetId(index);
+  const LocalVocabContext& context = index.getImpl().getLocalVocabContext();
+  Id idMain = getId(mainWkt);
+  Id idS = getId("<s>");
+  Id idSecondary = secondaryVocabId(0);
+
+  // Semantically, literals are smaller than IRIs.
+  EXPECT_LT(context.compareIdsSemantically(idMain, idS), 0);
+  EXPECT_LT(context.compareIdsSemantically(idSecondary, idS), 0);
+  EXPECT_LT(context.compareIdsSemantically(idMain, idSecondary), 0);
+
+  // The positions of the WKT literals are greater than those of the IRIs, and
+  // the secondary literal is positioned directly after the main one.
+  auto positionMain = context.getSemanticPositionInMainVocab(idMain);
+  auto positionS = context.getSemanticPositionInMainVocab(idS);
+  auto positionSecondary = context.getSemanticPositionInMainVocab(idSecondary);
+  EXPECT_GT(positionMain.first, positionS.first);
+  EXPECT_EQ(positionSecondary.first, positionMain.second);
+  EXPECT_EQ(positionSecondary.second, positionMain.second);
+}
+
+// The semantic functions only support the `Id`s of words, and a word of the
+// secondary vocabulary requires that this vocabulary exists.
+TEST(SecondaryVocabIndex, semanticComparisonOfInvalidIds) {
+  Index index = ad_utility::testing::makeTestIndex(gtestCurrentTestName(),
+                                                   "<s> <p> <a> .");
+  const LocalVocabContext& context = index.getImpl().getLocalVocabContext();
+  Id idA = ad_utility::testing::makeGetId(index)("<a>");
+  EXPECT_ANY_THROW(context.compareIdsSemantically(idA, Id::makeFromInt(3)));
+  EXPECT_ANY_THROW(context.getSemanticPositionInMainVocab(Id::makeUndefined()));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      context.compareIdsSemantically(idA, secondaryVocabId(0)),
+      HasSubstr("the index has no secondary vocabulary"));
+}
+
 // _____________________________________________________________________________
 TEST_F(SecondaryVocabIndexTest, exportOfSecondaryVocabIds) {
   const IndexImpl& impl = index_.getImpl();
-  LocalVocab localVocab{};
+  LocalVocab localVocab = makeLocalVocab();
 
   auto iriId = secondaryVocabId(1);
   auto literalId = secondaryVocabId(0);
@@ -565,7 +900,7 @@ TEST(SecondaryVocabIndex, exportWithoutSecondaryVocabularyThrows) {
   Index index = ad_utility::testing::makeTestIndex(gtestCurrentTestName(),
                                                    "<s> <p> <a> .");
   AD_EXPECT_THROW_WITH_MESSAGE(
-      idToLiteralOrIri(index.getImpl(), secondaryVocabId(0), LocalVocab{}),
+      idToLiteralOrIri(index.getImpl(), secondaryVocabId(0), makeLocalVocab()),
       HasSubstr("the index has no secondary vocabulary"));
 }
 
@@ -587,7 +922,7 @@ TEST_F(SecondaryVocabIndexTest, toValueIdUsesAllVocabularies) {
 
   // A word of the secondary vocabulary becomes a bare `Id` of that vocabulary.
   {
-    LocalVocab localVocab;
+    LocalVocab localVocab = makeLocalVocab();
     Id id = toId("<b>", localVocab);
     EXPECT_EQ(id.getDatatype(), Datatype::SecondaryVocabIndex);
     EXPECT_EQ(id, secondaryVocabId(1));
@@ -597,7 +932,7 @@ TEST_F(SecondaryVocabIndexTest, toValueIdUsesAllVocabularies) {
   // A word of the vocabulary of the main index becomes a bare `Id` of that
   // vocabulary, as it always did.
   {
-    LocalVocab localVocab;
+    LocalVocab localVocab = makeLocalVocab();
     Id id = toId("<c>", localVocab);
     EXPECT_EQ(id.getDatatype(), Datatype::VocabIndex);
     EXPECT_EQ(id, getId_("<c>"));
@@ -609,7 +944,7 @@ TEST_F(SecondaryVocabIndexTest, toValueIdUsesAllVocabularies) {
   // vocabulary. That position has to be the very one that the entry computes
   // for itself, which is what the constructor of `LocalVocabEntry` checks.
   {
-    LocalVocab localVocab;
+    LocalVocab localVocab = makeLocalVocab();
     Id id = toId("<e>", localVocab);
     EXPECT_EQ(id.getDatatype(), Datatype::LocalVocabIndex);
     EXPECT_EQ(localVocab.size(), 1);
@@ -626,8 +961,8 @@ TEST_F(SecondaryVocabIndexTest, toValueIdUsesAllVocabularies) {
 
 // _____________________________________________________________________________
 // The same three cases, but for the `TripleComponent` overload that does not
-// add to a local vocabulary. A word of the secondary vocabulary now has an
-// `Id`, so this no longer reports it as "not found".
+// add to a local vocabulary. A word of the secondary vocabulary has an `Id`,
+// so this reports it as found, unlike a word that is in neither vocabulary.
 TEST_F(SecondaryVocabIndexTest, toValueIdWithoutLocalVocab) {
   const IndexImpl& impl = index_.getImpl();
   auto toId = [&impl](std::string_view iriref) {
@@ -669,19 +1004,16 @@ struct ContextWithSecondaryVocab {
              &cache_,
              ad_utility::testing::makeAllocator(
                  ad_utility::MemorySize::megabytes(100)),
-             SortPerformanceEstimator{},
              &namedResultCache_,
-             materializedViews_} {}
+             materializedViews_,
+             executor()} {}
 
   // Delete the files of the index again. NOTE: The `Index` is still alive at
   // this point (the `QueryExecutionContext` also holds a reference to it), but
   // deleting a file that is still open is fine on the platforms that QLever
   // supports, and the index is only ever read from.
   ~ContextWithSecondaryVocab() {
-    for (const std::string& filename :
-         ad_utility::testing::getAllIndexFilenames(indexBasename_)) {
-      ad_utility::deleteFile(filename, false);
-    }
+    ad_utility::testing::deleteTestIndexFiles(indexBasename_);
   }
 };
 
@@ -693,13 +1025,14 @@ std::string runQuery(QueryExecutionContext* qec, const std::string& query) {
   static const EncodedIriManager encodedIriManager;
   auto cancellationHandle =
       std::make_shared<ad_utility::CancellationHandle<>>();
-  auto parsedQuery = SparqlParser::parseQuery(&encodedIriManager, query);
+  auto parsedQuery = SparqlParser::parseQuery(
+      &encodedIriManager, ad_utility::testing::makeAllocator(), query);
   QueryPlanner queryPlanner{qec, cancellationHandle};
   auto executionTree = queryPlanner.createExecutionTree(parsedQuery);
   ad_utility::Timer timer{ad_utility::Timer::Started};
   std::string result;
   for (const auto& block : ExportQueryExecutionTrees::computeResult(
-           parsedQuery, executionTree, ad_utility::MediaType::tsv, timer,
+           parsedQuery, *executionTree, ad_utility::MediaType::tsv, timer,
            cancellationHandle)) {
     result += block;
   }
@@ -727,7 +1060,8 @@ void runUpdate(ContextWithSecondaryVocab& context, const std::string& update) {
       std::make_shared<ad_utility::CancellationHandle<>>();
   ad_utility::BlankNodeManager blankNodeManager;
   auto parsedQueries =
-      SparqlParser::parseUpdate(&blankNodeManager, &encodedIriManager, update);
+      SparqlParser::parseUpdate(&blankNodeManager, &encodedIriManager,
+                                ad_utility::testing::makeAllocator(), update);
   context.index_->deltaTriplesManager().modify<void>(
       [&context, &parsedQueries,
        &cancellationHandle](DeltaTriples& deltaTriples) {
@@ -738,7 +1072,7 @@ void runUpdate(ContextWithSecondaryVocab& context, const std::string& update) {
           QueryPlanner queryPlanner{&context.qec_, cancellationHandle};
           auto executionTree = queryPlanner.createExecutionTree(parsedQuery);
           ExecuteUpdate::executeUpdate(*context.index_, parsedQuery,
-                                       executionTree, deltaTriples,
+                                       *executionTree, deltaTriples,
                                        cancellationHandle);
         }
       });
@@ -832,8 +1166,8 @@ TEST(SecondaryVocabIndex, updateWithWordOfTheSecondaryVocabulary) {
 // test that a future change of the secondary vocabulary has to keep passing.
 TEST(SecondaryVocabIndex, sameResultsWithAndWithoutSecondaryVocabulary) {
   // A knowledge graph with enough triples to span several blocks per
-  // permutation (a block holds two `Id`s per column in the tests, see
-  // `TestIndexConfig::blocksizePermutations`), and with objects of several
+  // permutation (a block holds two rows in the tests, see
+  // `TestIndexConfig::rowsPerBlock`), and with objects of several
   // datatypes.
   std::string kg;
   for (size_t i = 0; i < 12; ++i) {
