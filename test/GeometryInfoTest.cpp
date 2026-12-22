@@ -417,6 +417,25 @@ TEST(GeometryInfoTest, FromWktLiteral) {
   ASSERT_TRUE(g11.has_value());
   EXPECT_THAT(g11.value().getCentroid(),
               centroidNear(Centroid{40.916274, 44.915764}));
+
+  // An unsupported CRS is reported as the reason for the missing result, an
+  // invalid WKT type is not.
+  bool containedUnsupported = false;
+  auto g12 =
+      GeometryInfo::fromWktLiteral(litUnsupportedCrsIri, containedUnsupported);
+  EXPECT_THAT(g12, geoInfoMatcher(std::nullopt));
+  EXPECT_TRUE(containedUnsupported);
+
+  containedUnsupported = true;
+  auto g13 = GeometryInfo::fromWktLiteral(litInvalidType, containedUnsupported);
+  EXPECT_THAT(g13, geoInfoMatcher(std::nullopt));
+  EXPECT_FALSE(containedUnsupported);
+
+  // For a valid literal, the flag is reset.
+  containedUnsupported = true;
+  auto g14 = GeometryInfo::fromWktLiteral(litPoint, containedUnsupported);
+  EXPECT_TRUE(g14.has_value());
+  EXPECT_FALSE(containedUnsupported);
 }
 
 // Test that `isValidWktStrict` accepts well-formed literals and rejects
@@ -700,6 +719,19 @@ TEST(GeometryInfoTest, GeometryInfoHelpers) {
   EXPECT_THAT(parseRes4,
               parseResultNear(ParseResult{expectedPoint, POINT, defaultCrs,
                                           CRSType::WEB_MERCATOR}));
+
+  // Test a literal with an unsupported CRS IRI.
+  auto parseRes5 = parseWkt(litUnsupportedCrsIri);
+  EXPECT_THAT(parseRes5, parseResultNear(ParseResult{
+                             std::nullopt, WKTType::NONE, CRSType::UNSUPPORTED,
+                             CRSType::UNSUPPORTED, true}));
+
+  // A malformed CRS IRI makes the whole literal invalid, which does not count
+  // as an unsupported CRS.
+  auto parseRes6 = parseWkt(litInvalidCrsIri);
+  EXPECT_THAT(parseRes6, parseResultNear(ParseResult{
+                             std::nullopt, WKTType::NONE, CRSType::UNSUPPORTED,
+                             CRSType::UNSUPPORTED, false}));
 
   // Test empty geometries, which lead to a `std::runtime_error`. In
   // particular, `POINT EMPTY` must not yield a point with sentinel
@@ -1128,7 +1160,8 @@ TEST(GeometryInfoTest, GeometryN) {
                 parsedWktNear(expectedGeom));
 
     // Test with already parsed geometry.
-    auto [parsed, wktType, crsType, sourceCrs] = parseWkt(wkt);
+    auto [parsed, wktType, crsType, sourceCrs, unsupportedCrsFail] =
+        parseWkt(wkt);
     EXPECT_THAT(getGeometryN(parsed, n), parsedWktNear(expectedGeom));
 
     // Invalid indexes.

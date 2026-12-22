@@ -19,6 +19,7 @@
 #include "backports/three_way_comparison.h"
 #include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
 #include "global/Id.h"
+#include "index/vocabulary/EncodedIriManager.h"
 #include "parser/Alias.h"
 #include "parser/ConstructClause.h"
 #include "parser/DatasetClauses.h"
@@ -121,6 +122,12 @@ class ParsedQuery {
 
   // The IRIs from the FROM and FROM NAMED clauses.
   DatasetClauses datasetClauses_;
+
+  // The `EncodedIriManager` with which this query was parsed (set by
+  // `SparqlParser`). The query may contain IRIs that were encoded with it
+  // directly into an `Id`, so it can only be planned against an index with an
+  // equal `EncodedIriManager` (see `Qlever::bindParsedQuery`).
+  std::shared_ptr<const EncodedIriManager> encodedIriManager_;
 
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
   // A function to modify the HTTP response for this operation before it is

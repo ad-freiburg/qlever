@@ -85,10 +85,13 @@ GeometryInfo::GeometryInfo(uint8_t wktType, const BoundingBox& boundingBox,
 }
 
 // ____________________________________________________________________________
-std::optional<GeometryInfo> GeometryInfo::fromWktLiteral(std::string_view wkt) {
+std::optional<GeometryInfo> GeometryInfo::fromWktLiteral(std::string_view wkt,
+                                                         bool& unsupportedCrs) {
   // Parse WKT and compute info
   using namespace detail;
-  auto [parsed, wktType, crsType, sourceCrs] = parseWkt(wkt);
+  auto [parsed, wktType, crsType, sourceCrs, unsupportedCrsFail] =
+      parseWkt(wkt);
+  unsupportedCrs = unsupportedCrsFail;
   if (!parsed.has_value()) {
     return std::nullopt;
   }
@@ -117,6 +120,12 @@ std::optional<GeometryInfo> GeometryInfo::fromWktLiteral(std::string_view wkt) {
       wktType,         boundingBox.value(),      centroid.value(),
       {numGeom},       SourceCrsType{sourceCrs}, metricLength,
       MetricArea{area}};
+}
+
+// ____________________________________________________________________________
+std::optional<GeometryInfo> GeometryInfo::fromWktLiteral(std::string_view wkt) {
+  bool unsupportedCrs = false;
+  return fromWktLiteral(wkt, unsupportedCrs);
 }
 
 // ____________________________________________________________________________

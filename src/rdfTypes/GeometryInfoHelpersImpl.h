@@ -64,6 +64,10 @@ struct ParseResult {
   CRSType actualCrs_;
   // The CRS named by the IRI of the WKT literal (before the projection).
   CRSType sourceCrs_;
+  // Whether there is no `parsedWkt_` because of an unsupported CRS IRI. This
+  // cannot be seen from `sourceCrs_`, which is `UNSUPPORTED` for every literal
+  // without a `parsedWkt_`.
+  bool failedWithUnsupportedCrs_ = false;
 };
 constexpr inline CRSType defaultCrs = CRSType::CRS84;
 
@@ -195,13 +199,16 @@ inline ParseResult parseWktOrThrow(const std::string_view& wkt,
   }
 
   // Without a geometry (invalid WKT type or a parse error), there is no CRS to
-  // report either.
+  // report either, only whether the CRS was the reason.
+  const bool failedWithUnsupportedCrs =
+      !parsed.has_value() && crsType == CRSType::UNSUPPORTED;
   if (!parsed.has_value()) {
     type = WKTType::NONE;
     projCrs = CRSType::UNSUPPORTED;
     crsType = CRSType::UNSUPPORTED;
   }
-  return ParseResult{std::move(parsed), type, projCrs, crsType};
+  return ParseResult{std::move(parsed), type, projCrs, crsType,
+                     failedWithUnsupportedCrs};
 }
 
 // Like `parseWktOrThrow`, but invalid WKT yields a `ParseResult` without a
@@ -895,9 +902,10 @@ struct UtilGeomProjectionVisitor {
     // A `GeoPointOrWkt` carries its own source CRS (the IRI of the literal),
     // so `sourceCrs_` is ignored and the projection to `targetCrs_` is done
     // while parsing.
-    auto [parsed, wktType, crsType, sourceCrs] =
+    auto [parsed, wktType, crsType, sourceCrs, unsupportedCrsFail] =
         ParseGeoPointOrWktVisitor{}(geoPointOrWkt, targetCrs_);
-    return ParseResult{std::move(parsed), wktType, targetCrs_, sourceCrs};
+    return ParseResult{std::move(parsed), wktType, targetCrs_, sourceCrs,
+                       unsupportedCrsFail};
   }
 };
 

@@ -892,14 +892,17 @@ TEST(Operation, ensureSignalUpdateIsOnlyCalledEvery50msAndAtTheEnd) {
       &context, [](const IdTable& idTable) -> Result::Generator {
         std::this_thread::sleep_for(50ms);
         co_yield {idTable.clone(), makeLocalVocab()};
-        // This one should not trigger because it's below the 50ms threshold
-        std::this_thread::sleep_for(30ms);
+        // This one should not trigger because it's below the 50ms threshold.
+        // The short sleeps leave plenty of slack for a loaded machine (e.g. a
+        // CI runner), while `sleep_for` guarantees that the sum of the two
+        // sleeps reaches the threshold.
+        std::this_thread::sleep_for(10ms);
         co_yield {idTable.clone(), makeLocalVocab()};
-        std::this_thread::sleep_for(30ms);
+        std::this_thread::sleep_for(40ms);
         co_yield {idTable.clone(), makeLocalVocab()};
         // This one should not trigger directly, but trigger because it's the
         // last one
-        std::this_thread::sleep_for(30ms);
+        std::this_thread::sleep_for(10ms);
         co_yield {idTable.clone(), makeLocalVocab()};
       }(idTable));
   auto& operation = *operationPtr;

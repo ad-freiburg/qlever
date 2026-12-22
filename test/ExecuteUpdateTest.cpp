@@ -131,6 +131,34 @@ TEST(ExecuteUpdate, executeUpdate) {
         };
     // Now the actual tests.
     expectExecuteUpdate("INSERT DATA { <s> <p> <o> . }", NumTriples(1, 0, 1));
+    // Triples with a literal as subject or predicate are not valid RDF and are
+    // not inserted, the rest of the update is unaffected (see
+    // https://github.com/ad-freiburg/qlever/issues/4136). Deleting such triples
+    // is fine. The two internal triples in the last case are for the language
+    // tag of `"zz"@en`.
+    expectExecuteUpdate("INSERT DATA { \"b\"@en <q> <o> }",
+                        NumTriples(0, 0, 0));
+    expectExecuteUpdate("INSERT DATA { 42 <q> <o> . <s> <p> <o> }",
+                        NumTriples(1, 0, 1));
+    expectExecuteUpdate("INSERT { ?l <q> <o> } WHERE { <z> <label> ?l }",
+                        NumTriples(0, 0, 0));
+    expectExecuteUpdate("INSERT { <z> ?l <o> } WHERE { <z> <label> ?l }",
+                        NumTriples(0, 0, 0));
+    // The same for a graph that is not an IRI.
+    expectExecuteUpdate(
+        "INSERT { GRAPH ?l { <z> <q> <o> } } WHERE { <z> <label> ?l }",
+        NumTriples(0, 0, 0));
+    expectExecuteUpdate(
+        "INSERT { GRAPH ?g { <z> <q> \"x\"@en } } "
+        "WHERE { BIND(BNODE() AS ?g) }",
+        NumTriples(0, 0, 0));
+    expectExecuteUpdate(
+        "INSERT { GRAPH ?g { <z> <q> <o> } } WHERE { BIND(<g> AS ?g) }",
+        NumTriples(1, 0, 1));
+    expectExecuteUpdate(
+        "DELETE { ?l <label> <o> } INSERT { ?l <q> <o> . <z> <q> ?l } "
+        "WHERE { <z> <label> ?l }",
+        NumTriples(1, 1, 2, 2, 0));
     expectExecuteUpdate("DELETE DATA { <z> <label> \"zz\"@en }",
                         NumTriples(0, 1, 1, 0, 1));
     expectExecuteUpdate(
@@ -337,6 +365,15 @@ TEST(ExecuteUpdate, computeGraphUpdateQuads) {
         {ElementsAreArray({IdTriple(Id("<x>"), Id("<is-a>"), Id("<y>")),
                            IdTriple(Id("<y>"), Id("<is-a>"), Id("<x>"))})},
         {IsEmpty()});
+    // Triples that are not valid RDF (here: literal subject or predicate) are
+    // not inserted, but they are deleted, e.g. if an older version of QLever
+    // has inserted them.
+    expectComputeGraphUpdateQuads(
+        "DELETE { ?l <label> <z> } INSERT { ?l <label> <z> . <z> ?l <z> } "
+        "WHERE { <z> <label> ?l }",
+        {IsEmpty()},
+        {ElementsAreArray(
+            {IdTriple(Id("\"zz\"@en"), Id("<label>"), Id("<z>"))})});
     auto allTriplesWith = [&Id,
                            &IdTriple](std::optional<::Id> g = std::nullopt) {
       return std::vector{IdTriple(Id("<x>"), Id("<label>"), Id("\"alpha\""), g),

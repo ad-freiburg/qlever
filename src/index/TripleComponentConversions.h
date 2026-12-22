@@ -91,10 +91,10 @@ using IdOrLocalVocabEntry = std::variant<Id, LocalVocabEntry>;
 
 // Return a string for `tripleComponent` that is suitable as part of a cache
 // key, that is, two triple components get the same string if and only if they
-// are converted to the same `Id` or to the same word. A variable, string,
-// literal or IRI is returned as it is, an integer as its decimal digits, and
-// an undefined value as `UNDEF`. Every other value is returned as the bits of
-// its `Id`.
+// are converted to the same `Id` or to the same word. A variable, literal,
+// IRI or blank node is returned as it is, an integer as its decimal digits,
+// and an undefined value as `UNDEF`. Every other value is returned as the bits
+// of its `Id`.
 //
 // NOTE: Do not use `toRdfLiteral` or `TripleComponent::toString` for a cache
 // key. They write a `double` with 13 and six significant digits, respectively,
@@ -103,8 +103,8 @@ using IdOrLocalVocabEntry = std::variant<Id, LocalVocabEntry>;
 [[nodiscard]] std::string toCacheKey(const TripleComponent& tripleComponent);
 
 // Like `toRdfLiteral`, but return a view of the string that `tripleComponent`
-// already stores, instead of a copy of it. This works for variables, strings,
-// literals, IRIs, and blank nodes; for the values that are directly encoded in
+// already stores, instead of a copy of it. This works for variables, literals,
+// IRIs, and blank nodes; for the values that are directly encoded in
 // a `TripleComponent` (numbers, dates, geo points, ...) there is no such string
 // to point to, and `std::nullopt` is returned. In particular, this also
 // applies to IRIs that are stored as an encoded `Id` because they are covered
@@ -127,8 +127,6 @@ using IdOrLocalVocabEntry = std::variant<Id, LocalVocabEntry>;
   }
   if (tripleComponent.isVariable()) {
     return tripleComponent.getVariable().name();
-  } else if (tripleComponent.isString()) {
-    return tripleComponent.getString();
   } else if (tripleComponent.isBlankNode()) {
     return tripleComponent.getBlankNode().toSparql();
   } else if (tripleComponent.isLiteral()) {

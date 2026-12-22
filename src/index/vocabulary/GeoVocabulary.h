@@ -159,12 +159,14 @@ class GeoVocabulary {
 
   // Compute the serialized `GeometryInfo` of the WKT literal `word`, or the
   // `invalidGeoInfoBuffer` if the `word` cannot be parsed. Increment the
-  // respective counter for an invalid geometry and for a polygon whose area
-  // could not be computed. This is the per-word work that the `WordWriter` and
+  // respective counter for an invalid geometry, for a polygon whose area could
+  // not be computed, and for a geometry with an unsupported CRS (which is not
+  // counted as invalid). This is the per-word work that the `WordWriter` and
   // the `BlockWriter` share.
   static GeometryInfoBuffer computeGeoInfoRecord(
       std::string_view word, std::atomic<size_t>& numInvalidGeometries,
-      std::atomic<size_t>& numInvalidPolygonArea);
+      std::atomic<size_t>& numInvalidPolygonArea,
+      std::atomic<size_t>& numUnsupportedCrs);
 
   // The geometry info records of consecutive words, starting at
   // `firstPosition_`, together with their parsed geometries, which are not yet
@@ -380,6 +382,7 @@ class GeoVocabulary {
     std::atomic<size_t> numInvalidGeometries_ = 0;
     std::atomic<size_t> numInvalidPolygonArea_ = 0;
     std::atomic<size_t> numRejectedGeometries_ = 0;
+    std::atomic<size_t> numUnsupportedCrs_ = 0;
     // The words whose `GeometryInfo` has not been computed yet, and the
     // position (in the `geoInfoFile_`) of the first of them.
     std::vector<std::string> currentBatch_;
@@ -444,6 +447,7 @@ class GeoVocabulary {
     // `precomputePayload` and `prepare` run on any thread.
     mutable std::atomic<size_t> numInvalidGeometries_ = 0;
     mutable std::atomic<size_t> numInvalidPolygonArea_ = 0;
+    mutable std::atomic<size_t> numUnsupportedCrs_ = 0;
     std::atomic<size_t> numRejectedGeometries_ = 0;
     // The writes of the records that are running on the pool, oldest first;
     // bounded, see `appendRecords`.

@@ -10,6 +10,9 @@
 #ifndef QLEVER_SRC_INDEX_INDEXREBUILDERIMPL_H
 #define QLEVER_SRC_INDEX_INDEXREBUILDERIMPL_H
 
+#include <absl/functional/any_invocable.h>
+#include <absl/functional/function_ref.h>
+
 #include <boost/asio/awaitable.hpp>
 #include <cstdint>
 #include <functional>
@@ -85,10 +88,12 @@ struct RemappingContext {
   // Read all the blocks of the `permutation` with `readIndexAndRemap`, and
   // report the number of processed triples to `progress` per block. Return
   // the number of columns and the blocks.
+  //
+  // NOTE: The returned range only refers to `progress`, so the callable behind
+  // it must outlive the range.
   std::pair<size_t, ad_utility::InputRangeTypeErased<IdTableStatic<0>>>
-  readPermutationWithProgress(
-      const Permutation& permutation,
-      const std::function<void(size_t)>& progress) const;
+  readPermutationWithProgress(const Permutation& permutation,
+                              absl::FunctionRef<void(size_t)> progress) const;
 };
 
 // Get the number of columns in the given `blockMetadataRanges`. If this cannot
@@ -111,7 +116,16 @@ boost::asio::awaitable<void> createPermutationWriterTask(
     IndexImpl& newIndex, const Permutation& permutationA,
     const Permutation& permutationB, bool isInternal,
     const RemappingContext& context,
-    std::function<void(size_t)> progress = ad_utility::noop);
+    absl::AnyInvocable<void(size_t) const> progress = ad_utility::noop);
+
+// Like `createPermutationWriterTask`, but for a single (non-internal)
+// `permutation` whose twin (the permutation with the same first column and the
+// other two columns swapped) is not loaded, see
+// `IndexImpl::createPermutationWithoutTwin`.
+boost::asio::awaitable<void> createSinglePermutationWriterTask(
+    IndexImpl& newIndex, const Permutation& permutation,
+    const RemappingContext& context,
+    absl::AnyInvocable<void(size_t) const> progress = ad_utility::noop);
 
 // Analyze how many columns the new permutation will have and which additional
 // columns it will have based on the given `blockMetadataRanges`. The number of

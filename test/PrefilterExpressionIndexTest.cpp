@@ -1211,6 +1211,60 @@ TEST_F(PrefilterExpressionOnMetadataTest, testIsDatatypeExpression) {
                      {b18GapIriAndLiteral, b27, b28});
 }
 
+// Test that `isLiteral` and `isIri` treat the words that a split vocabulary
+// keeps apart from its first underlying vocabulary (for example, the WKT
+// literals of a geo-split vocabulary) as literals.
+TEST_F(PrefilterExpressionOnMetadataTest, isLiteralAndIsIriWithSplitOffWords) {
+  // Two blocks of plain literals, two blocks of IRIs, and two blocks of
+  // split-off words, whose `Id`s have a marker bit and are larger than those
+  // of the IRIs.
+  auto splitOffId = [](uint64_t i) {
+    return VocabId(
+        (uint64_t{1} << PolymorphicVocabulary::splitVocabularyMarkerShift) | i);
+  };
+  const CompressedBlockMetadata bSplitOff1 =
+      makeBlock(splitOffId(0), splitOffId(1));
+  const CompressedBlockMetadata bSplitOff2 =
+      makeBlock(splitOffId(2), splitOffId(3));
+  const std::vector<CompressedBlockMetadata> input = {
+      b19, b21, b23, b24, bSplitOff1, bSplitOff2};
+  const std::vector<CompressedBlockMetadata> literals = {b19, b21, bSplitOff1,
+                                                         bSplitOff2};
+  const std::vector<CompressedBlockMetadata> iris = {b23, b24};
+
+  // `isLiteral` and `!isIri` keep exactly the blocks of the literals.
+  EXPECT_EQ(toVec(isLit()->evaluate(indexImpl, input, 2)), literals);
+  EXPECT_EQ(toVec(notExpr(isIri())->evaluate(indexImpl, input, 2)), literals);
+
+  // `isIri` and `!isLiteral` keep exactly the blocks of the IRIs.
+  EXPECT_EQ(toVec(isIri()->evaluate(indexImpl, input, 2)), iris);
+  EXPECT_EQ(toVec(notExpr(isLit())->evaluate(indexImpl, input, 2)), iris);
+
+  // A block that starts with a plain literal and ends with an IRI and a block
+  // that starts with an IRI and ends with a split-off word are kept by all
+  // four filters. The blocks after `b19` are created in the order of the
+  // input and end with different `Id`s because the block indices and the last
+  // triples have to increase strictly.
+  const CompressedBlockMetadata bLiteralToIri = makeBlock(idHamburg, idIri1);
+  const CompressedBlockMetadata bIris = makeBlock(idIri1, idIri3);
+  const CompressedBlockMetadata bIriToSplitOff =
+      makeBlock(idIri3, splitOffId(1));
+  const CompressedBlockMetadata bSplitOff3 =
+      makeBlock(splitOffId(2), splitOffId(3));
+  const std::vector<CompressedBlockMetadata> mixedInput = {
+      b19, bLiteralToIri, bIris, bIriToSplitOff, bSplitOff3};
+  const std::vector<CompressedBlockMetadata> mixedLiterals = {
+      b19, bLiteralToIri, bIriToSplitOff, bSplitOff3};
+  const std::vector<CompressedBlockMetadata> mixedIris = {bLiteralToIri, bIris,
+                                                          bIriToSplitOff};
+  EXPECT_EQ(toVec(isLit()->evaluate(indexImpl, mixedInput, 2)), mixedLiterals);
+  EXPECT_EQ(toVec(notExpr(isIri())->evaluate(indexImpl, mixedInput, 2)),
+            mixedLiterals);
+  EXPECT_EQ(toVec(isIri()->evaluate(indexImpl, mixedInput, 2)), mixedIris);
+  EXPECT_EQ(toVec(notExpr(isLit())->evaluate(indexImpl, mixedInput, 2)),
+            mixedIris);
+}
+
 // Regression test for the bug reported by @hannahbast in the review of PR #3069
 // (https://github.com/ad-freiburg/qlever/pull/3069): When a
 // `FILTER(ql:isIRI(?x))` or `FILTER(ql:isEncodedIri(?x))` is applied to an

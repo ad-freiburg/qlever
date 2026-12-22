@@ -194,15 +194,18 @@ inline Result createResultFromAction(bool requestLaziness, Action&& action,
 
 // Helper function to create an AddCombinedRowToIdTable for join operations.
 // This encapsulates the common pattern of constructing the row adder with
-// parameters derived from the operation.
+// parameters derived from the operation. The `bufferSize` is the number of rows
+// that the row adder buffers before it writes them, see
+// `AddCombinedRowToIdTable`.
 inline auto getRowAdderForJoin(
     const Operation& op, size_t numJoinColumns, bool keepJoinColumns,
-    AddCombinedRowToIdTable::BlockwiseCallback yieldTable) {
+    AddCombinedRowToIdTable::BlockwiseCallback yieldTable,
+    size_t bufferSize = CHUNK_SIZE) {
   return AddCombinedRowToIdTable{numJoinColumns,
                                  IdTable{op.getResultWidth(), op.allocator()},
                                  op.cancellationHandle(),
                                  keepJoinColumns,
-                                 CHUNK_SIZE,
+                                 bufferSize,
                                  std::move(yieldTable)};
 }
 

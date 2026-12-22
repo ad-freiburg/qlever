@@ -63,7 +63,8 @@ class GeometryStoreParser : public sj::WKTParserBase<sj::ParseJob> {
 // of a writer of the `GeoVocabulary` could not fully process.
 void logSkippedGeometries(size_t numInvalidGeometries,
                           size_t numInvalidPolygonArea,
-                          size_t numRejectedGeometries) {
+                          size_t numRejectedGeometries,
+                          size_t numUnsupportedCrs) {
   if (numInvalidGeometries > 0) {
     AD_LOG_WARN << "Geometry preprocessing skipped " << numInvalidGeometries
                 << " invalid WKT literal"
@@ -79,6 +80,11 @@ void logSkippedGeometries(size_t numInvalidGeometries,
                 << numRejectedGeometries << " WKT literal"
                 << (numRejectedGeometries == 1 ? "" : "s")
                 << " to the geometry store of the spatial join" << std::endl;
+  }
+  if (numUnsupportedCrs > 0) {
+    AD_LOG_WARN << "Geometry preprocessing skipped " << numUnsupportedCrs
+                << " WKT literal" << (numUnsupportedCrs == 1 ? "" : "s")
+                << " with an unsupported CRS IRI" << std::endl;
   }
 }
 }  // namespace
@@ -340,12 +346,19 @@ uint64_t GeoVocabulary<V>::WordWriter::operator()(std::string_view word,
 template <typename V>
 auto GeoVocabulary<V>::computeGeoInfoRecord(
     std::string_view word, std::atomic<size_t>& numInvalidGeometries,
-    std::atomic<size_t>& numInvalidPolygonArea) -> GeometryInfoBuffer {
+    std::atomic<size_t>& numInvalidPolygonArea,
+    std::atomic<size_t>& numUnsupportedCrs) -> GeometryInfoBuffer {
   // Invalid WKT (according to the strict parsing mode) is treated as an
-  // invalid geometry.
-  auto info = GeometryInfo::fromWktLiteral(word);
+  // invalid geometry. An unsupported CRS yields the same record, but is counted
+  // separately.
+  bool failsUnsupportedCrs = false;
+  auto info = GeometryInfo::fromWktLiteral(word, failsUnsupportedCrs);
   if (!info.has_value()) {
-    ++numInvalidGeometries;
+    if (failsUnsupportedCrs) {
+      ++numUnsupportedCrs;
+    } else {
+      ++numInvalidGeometries;
+    }
     return invalidGeoInfoBuffer;
   }
   if (!info.value().getMetricArea().isValid()) {
@@ -376,7 +389,8 @@ void GeoVocabulary<V>::WordWriter::flushBatch() {
     records.reserve(words.size());
     for (const auto& word : words) {
       records.push_back(computeGeoInfoRecord(word, numInvalidGeometries_,
-                                             numInvalidPolygonArea_));
+                                             numInvalidPolygonArea_,
+                                             numUnsupportedCrs_));
     }
     auto geometries =
         parseGeometries(buildGeometryStore_, *geometryStore_, words,
@@ -421,7 +435,7 @@ void GeoVocabulary<V>::WordWriter::finishImpl() {
   geometryStore_->flush();
 
   logSkippedGeometries(numInvalidGeometries_, numInvalidPolygonArea_,
-                       numRejectedGeometries_);
+                       numRejectedGeometries_, numUnsupportedCrs_);
 }
 
 // ____________________________________________________________________________
@@ -474,7 +488,8 @@ void GeoVocabulary<V>::BlockWriter::precomputePayload(
     std::string_view word, ql::span<char> payload) const {
   AD_CONTRACT_CHECK(payload.size() == geoInfoOffset);
   ql::ranges::copy(
-      computeGeoInfoRecord(word, numInvalidGeometries_, numInvalidPolygonArea_),
+      computeGeoInfoRecord(word, numInvalidGeometries_, numInvalidPolygonArea_,
+                           numUnsupportedCrs_),
       payload.begin());
 }
 
@@ -580,7 +595,7 @@ void GeoVocabulary<V>::BlockWriter::finishImpl() {
   geoInfoFile_.close();
   geometryStore_->flush();
   logSkippedGeometries(numInvalidGeometries_, numInvalidPolygonArea_,
-                       numRejectedGeometries_);
+                       numRejectedGeometries_, numUnsupportedCrs_);
 }
 
 // ____________________________________________________________________________
