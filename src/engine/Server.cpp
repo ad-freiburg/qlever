@@ -297,6 +297,22 @@ Server::TimeLimit Server::verifyUserSubmittedQueryTimeout(
       decltype(defaultTimeout)::DurationType{defaultTimeout});
 }
 
+// _____________________________________________________________________________
+bool Server::determineUseDeltaTriples(
+    std::optional<std::string_view> userValue) {
+  if (!userValue.has_value()) {
+    return getRuntimeParameter<&RuntimeParameters::useDeltaTriplesDefault_>();
+  }
+  if (userValue.value() != "true" && userValue.value() != "false") {
+    throw HttpError(
+        boost::beast::http::status::bad_request,
+        absl::StrCat("The value of the parameter `use-delta-triples` must be "
+                     "`true` or `false`, but is '",
+                     userValue.value(), "'"));
+  }
+  return userValue.value() == "true";
+}
+
 // _____________________________________________
 /// Special type of std::runtime_error used to indicate that there has been
 /// a collision of query ids. This will happen when a HTTP client chooses an
@@ -865,6 +881,18 @@ Awaitable<void> Server::processSparqlOperation(
     // event, which contains the operation type.
     const bool isUpdateOperation =
         ql::ranges::all_of(operations, &ParsedQuery::hasUpdateClause);
+    // Determine whether a query uses the delta triples, and reject the
+    // respective URL parameter for an update (which always uses them, also
+    // when the default for queries is not to).
+    auto userUseDeltaTriples =
+        checkParameter("use-delta-triples", std::nullopt);
+    if (isUpdateOperation && userUseDeltaTriples.has_value()) {
+      throw HttpError(boost::beast::http::status::bad_request,
+                      "The parameter `use-delta-triples` is only supported "
+                      "for queries, an update always uses the delta triples");
+    }
+    const bool useDeltaTriples =
+        isUpdateOperation || determineUseDeltaTriples(userUseDeltaTriples);
     // Empty when the header is absent.
     std::string_view clientIp = request.base()["X-Real-IP"];
     ad_utility::websocket::MessageSender messageSender = createMessageSender(
@@ -901,6 +929,11 @@ Awaitable<void> Server::processSparqlOperation(
         // Queries run against a consistent snapshot taken at the start of the
         // request, so build the execution context from that snapshot here.
         auto qecPtr = makeQec(indexAndViews);
+        if (!useDeltaTriples) {
+          qecPtr->setLocatedTriplesForEvaluation(
+              indexAndViews->index_.deltaTriplesManager()
+                  .getLocatedTriplesSharedStateWithoutDeltaTriples());
+        }
         co_await processQuery(parameters, std::move(query), requestTimer,
                               cancellationHandle, *qecPtr, std::move(request),
                               send, plannedQuery);
