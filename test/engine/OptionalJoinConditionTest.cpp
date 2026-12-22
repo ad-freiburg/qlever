@@ -192,17 +192,52 @@ TEST(OptionalJoinWithConditionQuery, sharedVariableMaybeUndefOnRight) {
 }
 
 // Test that the FILTER of an OPTIONAL that shares no variable with the left
-// side is still applied to the group of the OPTIONAL alone, like before the
-// condition was determined.
-//
-// NOTE: This is not the result of the SPARQL standard, and the planner warns
-// about it, see `OptionalJoinConditionPlanningTest`. By the standard, each
-// athlete would be paired with each weight that fulfills the FILTER.
+// side is evaluated on every pair of a left row and a row of the OPTIONAL.
 TEST(OptionalJoinWithConditionQuery, conditionWithoutSharedVariable) {
-  // `?h` is unbound in the group, so the FILTER removes all rows of the group.
+  // Each athlete with a height is paired with each weight that is more than
+  // its height minus 100, for example <a3> (170) with 75 and 90, and <a1> (180)
+  // only with 90.
   EXPECT_THAT(runQuery("SELECT ?a ?w { ?a <height> ?h OPTIONAL { ?b <weight> "
-                       "?w FILTER(?w > ?h - 100) } } ORDER BY ?a"),
-              ElementsAre("<a1>\t", "<a2>\t", "<a3>\t", "<a4>\t"));
+                       "?w FILTER(?w > ?h - 100) } } ORDER BY ?a ?w"),
+              ElementsAre("<a1>\t90", "<a2>\t55", "<a2>\t60", "<a2>\t70",
+                          "<a2>\t75", "<a2>\t90", "<a3>\t75", "<a3>\t90",
+                          "<a4>\t70", "<a4>\t75", "<a4>\t90"));
+}
+
+// Test that a left row of an OPTIONAL that shares no variable with the left
+// side gets a row with the variables of the OPTIONAL unbound if no row of the
+// OPTIONAL fulfills the FILTER.
+TEST(OptionalJoinWithConditionQuery, conditionWithoutSharedVariableNoMatch) {
+  // No weight is larger than 80 (the height 180 of <a1> minus 100) and smaller
+  // than 80, so `?w` is unbound for <a1>.
+  EXPECT_THAT(
+      runQuery("SELECT ?a ?w { ?a <height> ?h OPTIONAL { ?b <weight> ?w "
+               "FILTER(?w > ?h - 100 && ?w < 80) } } ORDER BY ?a ?w"),
+      ElementsAre("<a1>\t", "<a2>\t55", "<a2>\t60", "<a2>\t70", "<a2>\t75",
+                  "<a3>\t75", "<a4>\t70", "<a4>\t75"));
+}
+
+// Test that an OPTIONAL whose group only consists of a FILTER that uses a
+// variable of the left side keeps each left row exactly once.
+//
+// NOTE: The right input of the `OptionalJoinWithoutJoinColumns` is then a
+// single row without columns, so a left row with a match and one without a
+// match give the same row.
+TEST(OptionalJoinWithConditionQuery, conditionWithoutSharedVariableEmptyGroup) {
+  EXPECT_THAT(runQuery("SELECT ?a ?h { ?a <height> ?h OPTIONAL { FILTER(?h > "
+                       "160) } } ORDER BY ?a"),
+              ElementsAre("<a1>\t180", "<a2>\t150", "<a3>\t170", "<a4>\t160"));
+}
+
+// Test that a LIMIT without ORDER BY gives the first rows of the result of an
+// OPTIONAL with a condition that shares no variable with the left side.
+//
+// NOTE: <a1> is the first left row, and only its pair with the weight 90
+// fulfills the FILTER, no matter in which order the weights are read.
+TEST(OptionalJoinWithConditionQuery, conditionWithoutSharedVariableLimit) {
+  EXPECT_THAT(runQuery("SELECT ?a ?w { ?a <height> ?h OPTIONAL { ?b <weight> "
+                       "?w FILTER(?w > ?h - 100) } } LIMIT 1"),
+              ElementsAre("<a1>\t90"));
 }
 
 namespace {

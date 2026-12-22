@@ -15,6 +15,7 @@
 #include "backports/algorithm.h"
 #include "backports/span.h"
 #include "engine/sparqlExpressions/ExistsExpression.h"
+#include "global/RuntimeParameters.h"
 #include "util/Algorithm.h"
 #include "util/Coverage.h"
 #include "util/Exception.h"
@@ -53,9 +54,6 @@ std::string makeWarning(const sparqlExpression::SparqlExpressionPimpl& filter,
       case ConditionInGroupReason::ParameterNotSet:
         return "which QLever only does if the runtime parameter "
                "`optional-join-condition-enabled` is set";
-      case ConditionInGroupReason::NoSharedVariable:
-        return "which QLever doesn't do yet for an OPTIONAL that shares no "
-               "variable with the patterns before it";
       case ConditionInGroupReason::SpatialJoin:
         return "which QLever doesn't do if it computes the FILTER with a "
                "spatial join";
@@ -135,6 +133,19 @@ void throwIfConditionContainsExists(
       "OPTIONAL but not always inside of it, and it contains an EXISTS. The "
       "SPARQL standard evaluates such a FILTER, including the EXISTS, on the "
       "joined rows, which is not supported yet for a FILTER with an EXISTS.")};
+}
+
+// _____________________________________________________________________________
+void checkConditionPassedToJoin(
+    const std::optional<sparqlExpression::SparqlExpressionPimpl>& condition) {
+  if (!condition.has_value()) {
+    return;
+  }
+  AD_CORRECTNESS_CHECK(
+      getRuntimeParameter<&RuntimeParameters::optionalJoinConditionEnabled_>(),
+      "The condition of an OPTIONAL is passed to a join although the runtime "
+      "parameter `optional-join-condition-enabled` is not set.");
+  throwIfConditionContainsExists(condition);
 }
 
 // _____________________________________________________________________________

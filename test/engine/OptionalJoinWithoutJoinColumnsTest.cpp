@@ -9,7 +9,8 @@
 
 // Tests for the `OptionalJoinWithoutJoinColumns`, the left join for an
 // `OPTIONAL` with a condition that shares no variable with the patterns before
-// it.
+// it. Complete queries with such an `OPTIONAL` are tested in
+// `OptionalJoinConditionTest.cpp`.
 
 #include <gmock/gmock.h>
 
