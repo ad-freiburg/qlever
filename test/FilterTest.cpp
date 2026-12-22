@@ -465,18 +465,29 @@ TEST(Filter, columnContainsOnlyActiveGraphs) {
                          iri("<b>"),
                          V{"?c"},
                          {std::pair{ADDITIONAL_COLUMN_GRAPH_ID, V{"?g"}}}});
+
   auto makeFilter = [&](SparqlExpression::Ptr expression) {
     return Filter{qec, scan, {std::move(expression), "filter for testing"}};
   };
 
+  auto testWithExpression = [&makeFilter](SparqlExpression::Ptr expression,
+                                          bool a, bool c, bool g,
+                                          ad_utility::source_location location =
+                                              AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(location);
+    auto filter = makeFilter(std::move(expression));
+
+    EXPECT_EQ(filter.columnContainsOnlyActiveGraphs(Variable{"?a"}), a);
+    EXPECT_EQ(filter.columnContainsOnlyActiveGraphs(Variable{"?c"}), c);
+    EXPECT_EQ(filter.columnContainsOnlyActiveGraphs(Variable{"?g"}), g);
+    EXPECT_THROW(
+        filter.columnContainsOnlyActiveGraphs(Variable{"?notExisting"}),
+        ad_utility::Exception);
+  };
+
   // A filter only removes rows, so the graph column of the scan keeps its
   // guarantee and the other columns don't get one.
-  auto lessThan = makeFilter(ltSprql(V{"?c"}, V{"?g"}));
-  EXPECT_TRUE(lessThan.columnContainsOnlyActiveGraphs(V{"?g"}));
-  EXPECT_FALSE(lessThan.columnContainsOnlyActiveGraphs(V{"?a"}));
-  EXPECT_FALSE(lessThan.columnContainsOnlyActiveGraphs(V{"?c"}));
-  EXPECT_THROW(lessThan.columnContainsOnlyActiveGraphs(V{"?notExisting"}),
-               ad_utility::Exception);
+  testWithExpression(ltSprql(V{"?c"}, V{"?g"}), false, false, true);
 
   // `sameTerm(?c, ?g)` only keeps the rows in which `?c` is the same term as
   // `?g`, so `?c` only contains active graphs as well. The order of the
@@ -484,44 +495,37 @@ TEST(Filter, columnContainsOnlyActiveGraphs) {
   auto makeVar = [](const char* name) -> SparqlExpression::Ptr {
     return std::make_unique<VariableExpression>(V{name});
   };
-  auto cSameTermG =
-      makeFilter(makeSameTermExpression(makeVar("?c"), makeVar("?g")));
-  EXPECT_TRUE(cSameTermG.columnContainsOnlyActiveGraphs(V{"?c"}));
-  EXPECT_TRUE(cSameTermG.columnContainsOnlyActiveGraphs(V{"?g"}));
-  EXPECT_FALSE(cSameTermG.columnContainsOnlyActiveGraphs(V{"?a"}));
-  auto gSameTermC =
-      makeFilter(makeSameTermExpression(makeVar("?g"), makeVar("?c")));
-  EXPECT_TRUE(gSameTermC.columnContainsOnlyActiveGraphs(V{"?c"}));
+  testWithExpression(makeSameTermExpression(makeVar("?c"), makeVar("?g")),
+                     false, true, true);
+
+  testWithExpression(makeSameTermExpression(makeVar("?g"), makeVar("?c")),
+                     false, true, true);
 
   // `sameTerm` of two columns without the guarantee doesn't create one.
-  auto aSameTermC =
-      makeFilter(makeSameTermExpression(makeVar("?a"), makeVar("?c")));
-  EXPECT_FALSE(aSameTermC.columnContainsOnlyActiveGraphs(V{"?a"}));
-  EXPECT_FALSE(aSameTermC.columnContainsOnlyActiveGraphs(V{"?c"}));
+  testWithExpression(makeSameTermExpression(makeVar("?a"), makeVar("?c")),
+                     false, false, true);
 
   // `sameTerm` with a constant doesn't guarantee anything either, the constant
   // could be any term.
-  auto cSameTermConstant = makeFilter(makeSameTermExpression(
-      makeVar("?c"), std::make_unique<IriExpression>(iri("<x>"))));
-  EXPECT_FALSE(cSameTermConstant.columnContainsOnlyActiveGraphs(V{"?c"}));
-  auto constantSameTermC = makeFilter(makeSameTermExpression(
-      std::make_unique<IriExpression>(iri("<x>")), makeVar("?c")));
-  EXPECT_FALSE(constantSameTermC.columnContainsOnlyActiveGraphs(V{"?c"}));
+  testWithExpression(
+      makeSameTermExpression(makeVar("?c"),
+                             std::make_unique<IriExpression>(iri("<x>"))),
+      false, false, true);
+
+  testWithExpression(
+      makeSameTermExpression(std::make_unique<IriExpression>(iri("<x>")),
+                             makeVar("?c")),
+      false, false, true);
 
   // `sameTerm` with a variable that the child doesn't bind keeps no rows, but
   // that variable isn't a graph either, so it doesn't guarantee anything.
-  auto cSameTermUnbound =
-      makeFilter(makeSameTermExpression(makeVar("?c"), makeVar("?unbound")));
-  EXPECT_FALSE(cSameTermUnbound.columnContainsOnlyActiveGraphs(V{"?c"}));
+  testWithExpression(makeSameTermExpression(makeVar("?c"), makeVar("?unbound")),
+                     false, false, true);
 
   // `=` compares values and not terms (for example, `1 = 1.0` is true), so
   // `?c = ?g` doesn't guarantee that `?c` is a graph.
-  auto cEqualsG = makeFilter(eqSprql(V{"?c"}, V{"?g"}));
-  EXPECT_FALSE(cEqualsG.columnContainsOnlyActiveGraphs(V{"?c"}));
-  EXPECT_TRUE(cEqualsG.columnContainsOnlyActiveGraphs(V{"?g"}));
+  testWithExpression(eqSprql(V{"?c"}, V{"?g"}), false, false, true);
 
   // `!=` keeps the rows in which `?c` differs from `?g`.
-  auto notEqual = makeFilter(neqSprql(V{"?c"}, V{"?g"}));
-  EXPECT_FALSE(notEqual.columnContainsOnlyActiveGraphs(V{"?c"}));
-  EXPECT_TRUE(notEqual.columnContainsOnlyActiveGraphs(V{"?g"}));
+  testWithExpression(neqSprql(V{"?c"}, V{"?g"}), false, false, true);
 }
