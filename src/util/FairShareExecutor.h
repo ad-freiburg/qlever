@@ -27,6 +27,9 @@
 #include "util/EnumSize.h"
 #include "util/Exception.h"
 #include "util/Executor.h"
+#include "util/HeldSlot.h"
+#include "util/NoCopyNoMove.h"
+#include "util/PollableExecutor.h"
 #include "util/Synchronized.h"
 
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
@@ -82,8 +85,16 @@ QLEVER_ENUM_SIZE(FairShareClass, 2);
 // the tasks of all other clients (for example a running index rebuild).
 //
 // NOTE: Tasks must not block on other tasks of the same scheduler, just like
-// they must not block on other tasks of a plain thread pool.
-class FairScheduler : public std::enable_shared_from_this<FairScheduler> {
+// they must not block on other tasks of a plain thread pool. This doesn't
+// apply to schedulers with a pollable underlying executor (e.g. that of a
+// `qlever::ThreadPool`): their tasks may wait for other tasks via the helpers
+// in `util/WaitOnExecutor.h`, which run other tasks in the meantime (see
+// `pollOne`).
+//
+// The scheduler is identified by its address in the `HeldSlot`s of its tasks,
+// so it can neither be copied nor moved.
+class FairScheduler : public std::enable_shared_from_this<FairScheduler>,
+                      public NoCopyNoMove {
  public:
   using Task = absl::AnyInvocable<void() &&>;
 
@@ -132,7 +143,9 @@ class FairScheduler : public std::enable_shared_from_this<FairScheduler> {
     // is locked.
     // The tasks that wait to be run.
     std::deque<Task> queue_;
-    // The number of tasks that currently run.
+    // The number of tasks that currently run. A task that waits for other work
+    // still counts, unless it has lent its slot to another task of this client
+    // (see `pollOne`).
     size_t numRunning_ = 0;
     // The run time (in seconds) that the tasks of this client received, plus
     // the time it is moved forward when it becomes active again (see
@@ -141,7 +154,11 @@ class FairScheduler : public std::enable_shared_from_this<FairScheduler> {
     //
     // NOTE: The run time of a task is the wall-clock time for which it
     // occupied a slot, so a task that blocks (e.g. on I/O) is charged for
-    // that time, too.
+    // that time, too. The only exception are the other tasks that its thread
+    // runs while the task waits (see `pollOne`), which are charged to their own
+    // clients. The run time is charged when the task is done, and additionally
+    // each time that its thread chooses another task to run while the task
+    // waits (see `State::chargeSuspendedTasks`).
     double virtualTime_ = 0;
     // True if the client is in the `activeClients_` of its class.
     bool isActive_ = false;
@@ -156,6 +173,9 @@ class FairScheduler : public std::enable_shared_from_this<FairScheduler> {
 
   // The mutable state of the scheduler, which is protected by a single mutex.
   struct State {
+    // The scheduler to which this state belongs. It identifies the `HeldSlot`s
+    // of the scheduler's tasks.
+    const FairScheduler* scheduler_;
     // The number of workers that are posted to or running on the underlying
     // executor. Each of them occupies one of the `numSlots_` slots.
     size_t numWorkers_ = 0;
@@ -165,6 +185,8 @@ class FairScheduler : public std::enable_shared_from_this<FairScheduler> {
     // (see `ClassState::lastDispatchedClientTime_`). Used to place classes that
     // become active (see `submit`).
     double lastDispatchedClassTime_ = 0;
+
+    explicit State(const FairScheduler* scheduler) : scheduler_{scheduler} {}
 
     ClassState& classOf(FairShareClass fairShareClass) {
       return classes_[static_cast<size_t>(fairShareClass)];
@@ -181,24 +203,53 @@ class FairScheduler : public std::enable_shared_from_this<FairScheduler> {
     // has a queued task and runs fewer tasks than its `maxConcurrency_`.
     std::optional<ClassAndClient> nextClassAndClient();
 
-    // Pop the next task to run (of the client from `nextClassAndClient`) for
-    // the calling worker. If there is none, retire the worker (which then has
-    // to return without running another task), and return `std::nullopt`.
+    // Charge the tasks of the `scheduler_` that the calling thread currently
+    // runs for their run time so far. These tasks are suspended, because the
+    // thread is about to run another task on top of them (see
+    // `FairScheduler::pollOne`), and they are only done after that task.
+    // Without this, a task that has already run for a long time before it waits
+    // would look as if it hadn't run at all, so its client would be preferred
+    // for too long.
+    void chargeSuspendedTasks();
+
+    // Pop the next task to run (of the client from `nextClassAndClient`), and
+    // account it as running. Return `std::nullopt` if there is none. This first
+    // calls `chargeSuspendedTasks`, so that the choice is based on the actual
+    // run times.
+    std::optional<ClientAndTask> popNextTask();
+
+    // Pop the next task to run for the calling worker, see `popNextTask`. If
+    // there is none, retire the worker (which then has to return without
+    // running another task), and return `std::nullopt`.
     std::optional<ClientAndTask> popNextTaskOrRetireWorker();
 
-    // Account the `seconds` that a task of the `client` ran (and that has
-    // finished) to the `client` and its class.
-    void recordRunTime(Client& client, double seconds);
+    // Charge the `client` and its class for `seconds` of run time.
+    void chargeRunTime(Client& client, double seconds);
+
+    // Account that a task of the `client` has finished, and charge it for the
+    // `unchargedSeconds`, i.e. the part of its run time that was not already
+    // charged by `chargeSuspendedTasks`.
+    void recordFinishedTask(Client& client, double unchargedSeconds);
   };
 
   ql::any_io_executor executor_;
+  // The poller of the `executor_`, or empty if it is not pollable.
+  qlever::ContextPoller underlyingPoller_;
   size_t numSlots_;
-  // NOTE: `State` has to be passed explicitly, because for a nested class with
-  // default member initializers, `Synchronized` sees no default constructor.
-  ad_utility::Synchronized<State, std::mutex> state_{State{}};
+  ad_utility::Synchronized<State, std::mutex> state_{this};
 
  public:
-  FairScheduler(ql::any_io_executor executor, size_t numSlots);
+  // The `executor` can be of any type that is convertible to
+  // `ql::any_io_executor`. If it is pollable (see
+  // `qlever::isPollableExecutor`), then this scheduler is also pollable (see
+  // `pollOne`).
+  //
+  // NOTE: A `ql::any_io_executor` is never pollable, no matter which executor
+  // it stores.
+  template <typename E>
+  FairScheduler(E executor, size_t numSlots)
+      : FairScheduler{qlever::getContextPollerIfPollable(executor),
+                      ql::any_io_executor{executor}, numSlots} {}
 
   const ql::any_io_executor& underlyingExecutor() const { return executor_; }
 
@@ -215,7 +266,36 @@ class FairScheduler : public std::enable_shared_from_this<FairScheduler> {
   // Queue `task` for `client` and make sure that a worker will run it.
   void submit(const std::shared_ptr<Client>& client, Task task);
 
+  // Run at most one ready handler in the calling thread without blocking, and
+  // return the number of handlers that were run. This is the next task of this
+  // scheduler that may run, or, only if there is none, a ready handler of the
+  // underlying executor (see `qlever::PollableExecutor::poll_one`). The former
+  // is also possible if all the slots are occupied, because the calling thread
+  // is supposed to be a thread of the underlying executor that waits for other
+  // work (see `util/WaitOnExecutor.h`), so it lends its slot to the task. The
+  // limit of the client of that task (see `makeClient`) is respected, but the
+  // tasks that the calling thread currently runs don't count towards it,
+  // because they are suspended while this function runs (see `HeldSlot`).
+  //
+  // NOTE 1: The run time of such a task is only accounted to its own client,
+  // and not also to the client of the suspended task that the calling thread
+  // runs (if any). That task is charged for the time it has run so far before
+  // the next task is chosen, see `State::chargeSuspendedTasks`.
+  //
+  // NOTE 2: This (and `poller()`) must only be called if the underlying
+  // executor is pollable, otherwise an exception is thrown.
+  size_t pollOne();
+
+  // Return the `qlever::ContextPoller` that polls this scheduler via
+  // `pollOne`, and whose threads are those of the underlying executor. The
+  // scheduler has to outlive the poller.
+  qlever::ContextPoller poller();
+
  private:
+  // The implementation of the public constructor.
+  FairScheduler(qlever::ContextPoller underlyingPoller,
+                ql::any_io_executor executor, size_t numSlots);
+
   // The loop of a worker on a thread of the underlying executor: run tasks as
   // long as there are any that may run, then retire.
   void runWorker();
@@ -223,6 +303,10 @@ class FairScheduler : public std::enable_shared_from_this<FairScheduler> {
   // Post a new worker to the underlying executor. The caller has to account
   // for its slot in `State::numWorkers_`.
   void postWorker();
+
+  // If not all of the slots are occupied, occupy one of them and post a new
+  // worker for it. The `state` must be that of this scheduler, and be locked.
+  void postWorkerIfSlotIsFree(State& state);
 };
 
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
@@ -299,6 +383,14 @@ class FairShareExecutor {
   void execute(Function&& function) const {
     scheduler_->submit(client_, AD_FWD(function));
   }
+
+  // Return the poller of the scheduler (see `FairScheduler::pollOne`), which
+  // makes this a pollable executor (see `qlever::isPollableExecutor`).
+  //
+  // NOTE: Whether the underlying executor of the scheduler is pollable is only
+  // known at runtime. If it is not, then this throws an exception, so a
+  // `qlever::PollableExecutor` can't be constructed from this executor.
+  qlever::ContextPoller poller() const { return scheduler_->poller(); }
 };
 #endif
 
