@@ -206,6 +206,7 @@ TEST(RuntimeParameters, allParametersAreRegistered) {
   check(params.spatialJoinPrefilterMaxSize_);
   check(params.spatialJoinTmpDir_);
   check(params.enableDistributiveUnion_);
+  check(params.optionalJoinConditionEnabled_);
   check(params.treatDefaultGraphAsNamedGraph_);
   check(params.sparqlResultsJsonWithMeta_);
   check(params.materializedViewWriterMemory_);

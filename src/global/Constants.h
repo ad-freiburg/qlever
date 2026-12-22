@@ -26,6 +26,8 @@ using namespace ad_utility::memory_literals;
 constexpr inline ad_utility::MemorySize DEFAULT_MEMORY_LIMIT_INDEX_BUILDING =
     5_GB;
 constexpr inline ad_utility::MemorySize DEFAULT_PARSER_BUFFER_SIZE = 10_MB;
+// Maximum recursive nesting of RDF 1.2 triple terms accepted by the RDF parser.
+constexpr inline size_t MAX_TRIPLE_TERM_NESTING_DEPTH = 128;
 
 constexpr inline ad_utility::MemorySize DEFAULT_MEM_FOR_QUERIES = 4_GB;
 
@@ -208,6 +210,20 @@ constexpr inline std::string_view LANGUAGE_PREDICATE =
 constexpr inline std::string_view LANGUAGE_TAGGED_PREDICATE_PREFIX = "@";
 constexpr inline std::string_view HAS_WORD_PREDICATE =
     makeQleverInternalIriConst<constants::details::strings::hasWord>();
+
+// Internal predicates that link an RDF 1.2 triple term to its components.
+// See the storage description in `index/IndexBuilderTypes.h`.
+namespace constants::details::strings {
+constexpr inline std::string_view ttSubject{"tt-subject"};
+constexpr inline std::string_view ttPredicate{"tt-predicate"};
+constexpr inline std::string_view ttObject{"tt-object"};
+}  // namespace constants::details::strings
+constexpr inline std::string_view TRIPLE_TERM_SUBJECT_PREDICATE =
+    makeQleverInternalIriConst<constants::details::strings::ttSubject>();
+constexpr inline std::string_view TRIPLE_TERM_PREDICATE_PREDICATE =
+    makeQleverInternalIriConst<constants::details::strings::ttPredicate>();
+constexpr inline std::string_view TRIPLE_TERM_OBJECT_PREDICATE =
+    makeQleverInternalIriConst<constants::details::strings::ttObject>();
 
 // TODO<joka921> Move them to their own file, make them strings, remove
 // duplications, etc.

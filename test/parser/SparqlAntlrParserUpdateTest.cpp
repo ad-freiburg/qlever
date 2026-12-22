@@ -11,6 +11,20 @@ using namespace sparqlParserTestHelpers;
 namespace {
 auto iri = ad_utility::testing::iri;
 
+// Test that updates recognize reification syntax and reject its translation.
+TEST(SparqlParser, ReificationInUpdate) {
+  for (const std::string input :
+       {"INSERT DATA { <<<s> <p> <o> ~ <r>>> }",
+        "INSERT DATA { GRAPH <g> { <s> <p> <o> {| <q> <v> |} } }",
+        "INSERT { ?s <p> <<?s <q> ?o>> } WHERE { ?s <q> ?o }"}) {
+    SCOPED_TRACE(input);
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+        parse<&Parser::update>(input),
+        testing::HasSubstr("currently not supported by QLever"),
+        NotSupportedException);
+  }
+}
+
 // _____________________________________________________________________________
 TEST(SparqlParser, Update) {
   auto expectUpdate_ = ExpectCompleteParse<&Parser::update>{defaultPrefixMap};

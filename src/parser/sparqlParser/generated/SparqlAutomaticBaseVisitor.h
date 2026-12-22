@@ -1,5 +1,5 @@
 
-// Generated from SparqlAutomatic.g4 by ANTLR 4.11.1
+// Generated from SparqlAutomatic.g4 by ANTLR 4.13.2
 
 #ifndef QLEVER_SRC_PARSER_SPARQLPARSER_GENERATED_SPARQLAUTOMATICBASEVISITOR_H
 #define QLEVER_SRC_PARSER_SPARQLPARSER_GENERATED_SPARQLAUTOMATICBASEVISITOR_H
@@ -21,6 +21,11 @@ class SparqlAutomaticBaseVisitor : public SparqlAutomaticVisitor {
 
   virtual std::any visitPrologue(
       SparqlAutomaticParser::PrologueContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitNamedSubqueryDefinition(
+      SparqlAutomaticParser::NamedSubqueryDefinitionContext* ctx) override {
     return visitChildren(ctx);
   }
 
@@ -305,6 +310,11 @@ class SparqlAutomaticBaseVisitor : public SparqlAutomaticVisitor {
     return visitChildren(ctx);
   }
 
+  virtual std::any visitIncludeClause(
+      SparqlAutomaticParser::IncludeClauseContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
   virtual std::any visitOptionalGraphPattern(
       SparqlAutomaticParser::OptionalGraphPatternContext* ctx) override {
     return visitChildren(ctx);
@@ -453,11 +463,6 @@ class SparqlAutomaticBaseVisitor : public SparqlAutomaticVisitor {
     return visitChildren(ctx);
   }
 
-  virtual std::any visitTupleWithoutPath(
-      SparqlAutomaticParser::TupleWithoutPathContext* ctx) override {
-    return visitChildren(ctx);
-  }
-
   virtual std::any visitTupleWithPath(
       SparqlAutomaticParser::TupleWithPathContext* ctx) override {
     return visitChildren(ctx);
@@ -504,6 +509,31 @@ class SparqlAutomaticBaseVisitor : public SparqlAutomaticVisitor {
 
   virtual std::any visitPathMod(
       SparqlAutomaticParser::PathModContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitPathSyntaxExtension(
+      SparqlAutomaticParser::PathSyntaxExtensionContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitExactLength(
+      SparqlAutomaticParser::ExactLengthContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitOnlyMin(
+      SparqlAutomaticParser::OnlyMinContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitMinMax(
+      SparqlAutomaticParser::MinMaxContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitOnlyMax(
+      SparqlAutomaticParser::OnlyMaxContext* ctx) override {
     return visitChildren(ctx);
   }
 
@@ -557,6 +587,26 @@ class SparqlAutomaticBaseVisitor : public SparqlAutomaticVisitor {
     return visitChildren(ctx);
   }
 
+  virtual std::any visitAnnotationPath(
+      SparqlAutomaticParser::AnnotationPathContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitAnnotationBlockPath(
+      SparqlAutomaticParser::AnnotationBlockPathContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitAnnotation(
+      SparqlAutomaticParser::AnnotationContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitAnnotationBlock(
+      SparqlAutomaticParser::AnnotationBlockContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
   virtual std::any visitGraphNode(
       SparqlAutomaticParser::GraphNodeContext* ctx) override {
     return visitChildren(ctx);
@@ -569,6 +619,86 @@ class SparqlAutomaticBaseVisitor : public SparqlAutomaticVisitor {
 
   virtual std::any visitVarOrTerm(
       SparqlAutomaticParser::VarOrTermContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitTripleTerm(
+      SparqlAutomaticParser::TripleTermContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitTripleTermSubject(
+      SparqlAutomaticParser::TripleTermSubjectContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitTripleTermObject(
+      SparqlAutomaticParser::TripleTermObjectContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitReifiedTripleBlock(
+      SparqlAutomaticParser::ReifiedTripleBlockContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitReifiedTripleBlockPath(
+      SparqlAutomaticParser::ReifiedTripleBlockPathContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitReifier(
+      SparqlAutomaticParser::ReifierContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitVarOrReifierId(
+      SparqlAutomaticParser::VarOrReifierIdContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitReifiedTriple(
+      SparqlAutomaticParser::ReifiedTripleContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitReifiedTripleSubject(
+      SparqlAutomaticParser::ReifiedTripleSubjectContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitReifiedTripleObject(
+      SparqlAutomaticParser::ReifiedTripleObjectContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitTripleTermData(
+      SparqlAutomaticParser::TripleTermDataContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitTripleTermDataSubject(
+      SparqlAutomaticParser::TripleTermDataSubjectContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitTripleTermDataObject(
+      SparqlAutomaticParser::TripleTermDataObjectContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitExprTripleTerm(
+      SparqlAutomaticParser::ExprTripleTermContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitExprTripleTermSubject(
+      SparqlAutomaticParser::ExprTripleTermSubjectContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
+  virtual std::any visitExprTripleTermObject(
+      SparqlAutomaticParser::ExprTripleTermObjectContext* ctx) override {
     return visitChildren(ctx);
   }
 

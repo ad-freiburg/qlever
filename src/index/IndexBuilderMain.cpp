@@ -28,6 +28,32 @@
 
 using std::string;
 
+// The configuration of jemalloc for this binary: reuse freed allocations of
+// any size instead of returning the large ones to the OS at once, and use only
+// two arenas. Both settings can be overridden by the `MALLOC_CONF` environment
+// variable. The symbol is ignored if jemalloc was not found at build time (see
+// `CMakeLists.txt`).
+//
+// NOTE 1: The index builder allocates, frees, and reallocates very large
+// buffers (sorter blocks, merge output blocks) all the time. By default,
+// jemalloc returns an allocation above its `oversize_threshold` (8 MB) to the
+// OS as soon as it is freed. The next such allocation is then faulted in page
+// by page again, which costs a large share of the CPU time of the index build.
+//
+// NOTE 2: A freed buffer is only reused by allocations from the same arena. A
+// small number of arenas makes the reuse work across threads and keeps the
+// resident memory lower.
+//
+// NOTE 3: Transparent huge pages (`thp:always`) were measured to make the
+// index build slower, because every freshly faulted huge page is zeroed
+// completely.
+//
+// NOTE 4: Keep the pointer itself non-`const`. A `const` pointer has internal
+// linkage, so jemalloc would silently not see the symbol.
+extern "C" {
+const char* malloc_conf = "oversize_threshold:0,narenas:2";
+}
+
 namespace po = boost::program_options;
 
 // Check that `values` has exactly one or `numFiles` many entries. An empty
@@ -113,15 +139,17 @@ T getParameterValue(size_t idx, const TsList& values, const T& defaultValue) {
   }
   return values.at(idx);
 }
-// Convert the parameters for the filenames, file types, and default graphs
-// into a `vector<InputFileSpecification>`.
+// Convert the parameters for the filenames, file types, default graphs,
+// parallel parsing, and base IRIs into a `vector<InputFileSpecification>`.
 auto getFileSpecifications = [](const auto& filetype, auto& inputFile,
                                 const auto& defaultGraphs,
-                                const auto& parseParallel) {
+                                const auto& parseParallel,
+                                const auto& baseIris) {
   auto check = absl::bind_front(checkNumParameterValues, inputFile.size());
   check(filetype, "--file-format, -F");
   check(defaultGraphs, "--default-graph, -g");
   check(parseParallel, "--parallel-parsing, p");
+  check(baseIris, "--base-iri");
 
   std::vector<qlever::InputFileSpecification> fileSpecs;
   for (size_t i = 0; i < inputFile.size(); ++i) {
@@ -137,12 +165,33 @@ auto getFileSpecifications = [](const auto& filetype, auto& inputFile,
     bool parseInParallel = getParameterValue(i, parseParallel, false);
     bool parseInParallelSetExplicitly = i < parseParallel.size();
     auto& filename = inputFile.at(i);
+
+    // Determine the initial base IRI, with the special values `-` (no base IRI)
+    // and `file-location` (the `file:` IRI of the input file).
+    auto baseIriString =
+        getParameterValue<std::optional<string>>(i, baseIris, std::nullopt);
+    std::optional<qlever::util::ParsedIri> baseIri;
+    if (baseIriString == "file-location") {
+      if (filename == "-") {
+        throw std::runtime_error{
+            "The base IRI `file-location` cannot be used for the input that "
+            "is read from stdin"};
+      }
+      baseIri = qlever::util::ParsedIri{qlever::fileIriFromPath(filename)};
+      AD_LOG_INFO << "Using " << baseIri->toIriString()
+                  << " as the base IRI of the input file \"" << filename << "\""
+                  << std::endl;
+    } else if (baseIriString.has_value() && baseIriString != "-") {
+      baseIri = qlever::util::ParsedIri{baseIriString.value()};
+    }
+
     if (filename == "-") {
       filename = "/dev/stdin";
     }
-    fileSpecs.emplace_back(filename, getFiletype(type, filename),
-                           std::move(defaultGraph), parseInParallel,
-                           parseInParallelSetExplicitly);
+    auto& spec = fileSpecs.emplace_back(
+        filename, getFiletype(type, filename), std::move(defaultGraph),
+        parseInParallel, parseInParallelSetExplicitly);
+    spec.baseIri_ = std::move(baseIri);
   }
   return fileSpecs;
 };
@@ -195,8 +244,11 @@ int main(int argc, char** argv) {
   std::vector<string> filetype;
   std::vector<string> inputFile;
   std::vector<string> defaultGraphs;
+  std::vector<string> baseIris;
   std::vector<bool> parseParallel;
   std::string materializedViewsJson;
+  // The file with the content of `config.settingsJson_`.
+  std::string settingsFile;
   // NOTE: Not parsed into `config.indexRowsPerBlock_` directly, because
   // `boost::program_options` cannot parse a `std::optional<size_t>` (see the
   // `validate` functions in `util/ProgramOptionsHelpers.h`). `NonNegative` also
@@ -229,6 +281,14 @@ int main(int argc, char** argv) {
       "The graph IRI without angle brackets. Write `-` for the default graph. "
       "Can be omitted (then all files use the default graph), specified once "
       "(then all files use that graph), or once per file.");
+  add("base-iri", po::value(&baseIris),
+      "The initial base IRI without angle brackets, against which the "
+      "relative IRIs of the input file are resolved until the file declares "
+      "its own base IRI. It must be an absolute IRI (with a scheme like "
+      "`http:`). Write `-` for no base IRI (then relative IRIs are "
+      "kept as they are), and `file-location` for the `file:` IRI of the "
+      "input file. Can be omitted (then no file has a base IRI), specified "
+      "once (then all files use that base IRI), or once per file.");
   add("parallel-parsing,p", po::value(&parseParallel),
       "Enable or disable the parallel parser for all files (if specified once) "
       "or once per input file. Parallel parsing works for all input files "
@@ -267,7 +327,7 @@ int main(int argc, char** argv) {
       R"(and "bm25" for bm25. The default is "explicit".)");
 
   // Options for the knowledge graph index.
-  add("settings-file,s", po::value(&config.settingsFile_),
+  add("settings-file,s", po::value(&settingsFile),
       "A JSON file, where various settings can be specified (see the QLever "
       "documentation).");
   add("no-patterns", po::bool_switch(&config.noPatterns_),
@@ -275,7 +335,7 @@ int main(int argc, char** argv) {
   add("only-pso-and-pos-permutations,o",
       po::bool_switch(&config.onlyPsoAndPos_),
       "Only build the PSO and POS permutations. This is faster, but then "
-      "queries with predicate variables are not supported");
+      "queries with predicate variables are very slow");
   add("add-has-word-triples", po::bool_switch(&config.addHasWordTriples_),
       "Add `ql:has-word` triples for each word in each literal. This enables "
       "keyword search in literals via `?literal ql:has-word \"word\"`.");
@@ -309,6 +369,18 @@ int main(int argc, char** argv) {
       "you need to be compatible with software that decodes the IDs of an "
       "index. With it, a spatial prefilter on points can only restrict the "
       "latitude.");
+
+  add("build-geometry-store",
+      po::value(&config.buildGeometryStore_)
+          ->default_value(config.buildGeometryStore_,
+                          config.buildGeometryStore_ ? "true" : "false")
+          ->implicit_value(true, "true"),
+      "Whether to parse the WKT literals into a persistent geometry store "
+      "during the index build (`true` or `false`, `true` if no value is "
+      "given), such that spatial joins "
+      "with `libspatialjoin` do not have to parse them again. Only has an "
+      "effect with a vocabulary type that splits off the geometries "
+      "(`on-disk-compressed-geo-split`).");
 
   add("encode-as-id",
       po::value(&config.prefixesForIdEncodedIris_)->composing()->multitoken(),
@@ -427,10 +499,22 @@ int main(int argc, char** argv) {
     if (inputFile.empty() && !config.onlyAddTextIndex_) {
       inputFile.emplace_back("-");
     }
-    config.inputFiles_ = getFileSpecifications(filetype, inputFile,
-                                               defaultGraphs, parseParallel);
+    config.inputFiles_ = getFileSpecifications(
+        filetype, inputFile, defaultGraphs, parseParallel, baseIris);
     config.writeMaterializedViews_ =
         parseMaterializedViewsJson(materializedViewsJson);
+    // Read the settings file, whatever its name (`ad_utility::fileToJson`
+    // rejects every filename that does not end with `.json`).
+    if (!settingsFile.empty()) {
+      try {
+        config.settingsJson_ =
+            nlohmann::json::parse(ad_utility::makeIfstream(settingsFile));
+      } catch (const nlohmann::json::exception& e) {
+        throw std::runtime_error{
+            absl::StrCat("The settings file `", settingsFile,
+                         "` could not be parsed as JSON: ", e.what())};
+      }
+    }
     if (indexRowsPerBlock.has_value()) {
       config.indexRowsPerBlock_ = indexRowsPerBlock.value();
     }

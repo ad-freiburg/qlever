@@ -167,6 +167,11 @@ void testForVocabType(VocabularyType::Enum vocabType) {
   EXPECT_EQ(vocab.isGeoInfoAvailable(),
             vocabType == VocabularyType::Enum::OnDiskCompressedGeoSplit);
 
+  // None of the words is a geometry, so none has a position in a geo
+  // vocabulary, and there is no geometry store.
+  EXPECT_FALSE(vocab.getGeoVocabularyPosition(1).has_value());
+  EXPECT_FALSE(vocab.getGeometryStorePrefix().has_value());
+
   // `scanAll` must enumerate all words in order together with their index, for
   // every vocabulary type (implementations without a specialized `scanAll` use
   // a generic fallback). Here all words are in the main vocabulary, so the

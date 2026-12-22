@@ -9,6 +9,7 @@
 #include "util/ContainersWithAllocator.h"
 #include "util/IdTableHelpers.h"
 #include "util/IndexTestHelpers.h"
+#include "util/VariableToColumnMapTestHelpers.h"
 
 using ad_utility::testing::makeLocalVocab;
 
@@ -704,9 +705,9 @@ TEST_P(ResultDefinednessTest,
   if constexpr (!ad_utility::areExpensiveChecksEnabled) {
     GTEST_SKIP_("Expensive checks are disabled, skipping test.");
   }
-  VariableToColumnMap map{
-      {Variable{"?a"}, {0, ColumnIndexAndTypeInfo::AlwaysDefined}},
-      {Variable{"?b"}, {1, ColumnIndexAndTypeInfo::PossiblyUndefined}}};
+  auto map = makeVariableToColumnMap(
+      {{Variable{"?a"}, {0, ColumnIndexAndTypeInfo::AlwaysDefined}},
+       {Variable{"?b"}, {1, ColumnIndexAndTypeInfo::PossiblyUndefined}}});
 
   {
     Result result{std::get<1>(GetParam())->clone(), sortOrder(),
@@ -820,4 +821,30 @@ TEST(Result, viewBackedSortOrderIsRespected) {
   AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
       (Result{view, sortOrder({1}), makeLocalVocab()}),
       HasSubstr("compareRowsBySortColumns"), ad_utility::Exception);
+}
+
+// Test that a `Result` can't be constructed from a `SharedLocalVocabWrapper`
+// that doesn't hold a local vocab (because it has been moved from).
+TEST(Result, assertionOnMovedFromSharedLocalVocab) {
+  Result result{makeIdTableFromVector({{1}}), sortOrder(), makeLocalVocab()};
+  auto sharedVocab = result.getSharedLocalVocab();
+  [[maybe_unused]] auto movedTo = std::move(sharedVocab);
+  EXPECT_THROW((Result{makeIdTableFromVector({{1}}), sortOrder(),
+                       std::move(sharedVocab)}),
+               ad_utility::Exception);
+}
+
+// Test that the local vocab of a lazy `Result` can't be accessed directly.
+TEST(Result, localVocabThrowsWhenActuallyLazy) {
+  Result result{[]() -> Result::Generator { co_return; }(), sortOrder()};
+  EXPECT_FALSE(result.isFullyMaterialized());
+  EXPECT_THROW(result.localVocab(), ad_utility::Exception);
+  EXPECT_THROW(result.getSharedLocalVocab(), ad_utility::Exception);
+}
+
+// Test that `applyLimitOffset` requires a valid callback.
+TEST(Result, applyLimitOffsetRequiresCallback) {
+  Result result{makeIdTableFromVector({{1}}), sortOrder(), makeLocalVocab()};
+  EXPECT_THROW(result.applyLimitOffset(LimitOffsetClause{1, 0}, nullptr),
+               ad_utility::Exception);
 }

@@ -147,6 +147,54 @@ TEST(StringUtils, getUTF8Prefix) {
   }
 }
 
+// Test that `decodeUtf8Codepoint` decodes the first codepoint of one, two,
+// three and four bytes, and rejects malformed UTF-8 and empty input.
+TEST(StringUtils, decodeUtf8Codepoint) {
+  using ad_utility::decodeUtf8Codepoint;
+  using P = std::pair<uint32_t, size_t>;
+  EXPECT_THAT(decodeUtf8Codepoint("ab"), ::testing::Optional(P{'a', 1}));
+  EXPECT_THAT(decodeUtf8Codepoint("öx"), ::testing::Optional(P{0xF6, 2}));
+  EXPECT_THAT(decodeUtf8Codepoint("€"), ::testing::Optional(P{0x20AC, 3}));
+  EXPECT_THAT(decodeUtf8Codepoint("\xF0\x9F\x98\x80"),
+              ::testing::Optional(P{0x1F600, 4}));
+
+  // The empty string, a stray continuation byte, a truncated sequence, an
+  // overlong encoding, a surrogate, a codepoint beyond U+10FFFF, and an invalid
+  // lead byte.
+  for (std::string_view malformed :
+       {"", "\x80", "\xC3", "\xC0\xAF", "\xED\xA0\x80", "\xF4\x90\x80\x80",
+        "\xFF"}) {
+    EXPECT_EQ(decodeUtf8Codepoint(malformed), std::nullopt) << malformed;
+  }
+}
+
+// Test that `removeTrailingIncompleteUtf8Character` cuts off a trailing
+// character that is not completely present, and leaves everything else
+// unchanged.
+TEST(StringUtils, removeTrailingIncompleteUtf8Character) {
+  using ad_utility::removeTrailingIncompleteUtf8Character;
+  // Strings that already end at a character boundary are unchanged, no matter
+  // how many bytes their last character has.
+  for (std::string_view complete :
+       {"", "abc", "Flöhe", "日本", "\U0001F600", "ab\U0001F600"}) {
+    EXPECT_EQ(removeTrailingIncompleteUtf8Character(complete), complete)
+        << complete;
+  }
+  // 'ö' is `0xC3 0xB6`, '日' is `0xE6 0x97 0xA5`, and U+1F600 is
+  // `0xF0 0x9F 0x98 0x80`, so all the proper prefixes of those characters are
+  // removed.
+  EXPECT_EQ(removeTrailingIncompleteUtf8Character("Fl\xC3"), "Fl");
+  EXPECT_EQ(removeTrailingIncompleteUtf8Character("\xE6"), "");
+  EXPECT_EQ(removeTrailingIncompleteUtf8Character("ab\xE6\x97"), "ab");
+  EXPECT_EQ(removeTrailingIncompleteUtf8Character("ab\xF0\x9F\x98"), "ab");
+  // A byte that is not a valid lead byte is removed together with the
+  // continuation bytes that follow it.
+  EXPECT_EQ(removeTrailingIncompleteUtf8Character("ab\xF8\x80"), "ab");
+  // A string that consists of continuation bytes only has no lead byte at all,
+  // so there is nothing that could be removed.
+  EXPECT_EQ(removeTrailingIncompleteUtf8Character("\x80\x80"), "\x80\x80");
+}
+
 // _____________________________________________________________________________
 // Test the ICU-free `utf8EncodeCodepoint` for one-, two-, three- and four-byte
 // codepoints as well as the replacement of out-of-range codepoints.

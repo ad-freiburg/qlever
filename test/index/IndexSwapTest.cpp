@@ -48,14 +48,12 @@ SwapSetup setUpSwap(const std::string& baseFolder) {
 
   ad_utility::testing::makeTestIndex(oldBase, "<a> <b> <c> .");
   ad_utility::testing::makeTestIndex(stagedBase, "<a> <b> <c> . <d> <e> <f> .");
-  // Remove the input files of the index build (which are not part of the index
+  // Remove the input file of the index build (which is not part of the index
   // itself), so that the temporary directory holds nothing but the staged
   // index and can hence be removed once that index has been moved out of it
   // (see `moveIndexIntoPlace`, and
   // `moveIndexIntoPlaceWithNonRemovableBuildDirectory` for the opposite case).
-  for (auto suffix : {".ttl", ".ttl.settings.json"}) {
-    ql::filesystem::remove(stagedBase + suffix);
-  }
+  ql::filesystem::remove(stagedBase + ".ttl");
   return {std::move(oldBase), std::move(stagedBase)};
 }
 

@@ -196,6 +196,69 @@ template std::optional<std::string_view> blankNodeIriToString<Iri>(const Iri&);
 template std::optional<std::string_view> blankNodeIriToString<IriView>(
     const IriView&);
 
+namespace {
+// Return the word of the secondary vocabulary of `index` that `id` (which must
+// be of type `SecondaryVocabIndex`) refers to.
+std::string_view getSecondaryVocabWord(const IndexImpl& index, Id id) {
+  const auto* secondaryVocab = index.secondaryVocab();
+  AD_CORRECTNESS_CHECK(secondaryVocab != nullptr,
+                       "Encountered an `Id` of a secondary vocabulary, but "
+                       "the index has no secondary vocabulary");
+  return (*secondaryVocab)[id.getSecondaryVocabIndex()];
+}
+
+// The common implementation of `isIri` (`checkIri == true`) and `isLiteral`
+// (`checkIri == false`), see there.
+template <bool checkIri>
+std::optional<bool> isIriOrLiteral(const IndexImpl& index, Id id) {
+  // The words of the local and secondary vocabulary are IRIs or literals in
+  // their string representation, which starts with this character.
+  static constexpr char firstChar = checkIri ? '<' : '"';
+  using enum Datatype;
+  switch (id.getDatatype()) {  // LCOV_EXCL_BR_LINE
+    case Undefined:
+      return std::nullopt;
+    case VocabIndex:
+      return checkIri ? index.getVocab().isIri(id.getVocabIndex())
+                      : index.getVocab().isLiteral(id.getVocabIndex());
+    case LocalVocabIndex:
+      return ql::starts_with(
+          std::string_view{id.getLocalVocabIndex()->toStringRepresentation()},
+          firstChar);
+    case SecondaryVocabIndex:
+      return ql::starts_with(getSecondaryVocabWord(index, id), firstChar);
+    case EncodedVal:
+      // We currently only encode IRIs in an `Id` of type `EncodedVal`.
+      return checkIri;
+    case Bool:
+    case Int:
+    case Double:
+    case Date:
+    case GeoPoint:
+      return !checkIri;
+    case TripleTermIndex:
+      // A triple term is neither an IRI nor a literal (SPARQL 1.2 sections
+      // 17.4.2.3 and 17.4.2.5).
+      return false;
+    case TextRecordIndex:
+    case WordVocabIndex:
+    case BlankNodeIndex:
+      return false;
+  }
+  AD_FAIL();  // LCOV_EXCL_LINE
+}  // LCOV_EXCL_LINE
+}  // namespace
+
+// _____________________________________________________________________________
+std::optional<bool> isIri(const IndexImpl& index, Id id) {
+  return isIriOrLiteral<true>(index, id);
+}
+
+// _____________________________________________________________________________
+std::optional<bool> isLiteral(const IndexImpl& index, Id id) {
+  return isIriOrLiteral<false>(index, id);
+}
+
 // _____________________________________________________________________________
 LiteralOrIri getLiteralOrIriFromVocabIndex(const IndexImpl& index, Id id,
                                            const LocalVocab& localVocab) {
@@ -220,14 +283,9 @@ LiteralOrIri getLiteralOrIriFromVocabIndex(const IndexImpl& index, Id id,
                                           std::string_view>);
       return LiteralOrIri::fromStringRepresentation(std::string(getEntity()));
     }
-    case Datatype::SecondaryVocabIndex: {
-      const auto* secondaryVocab = index.secondaryVocab();
-      AD_CORRECTNESS_CHECK(secondaryVocab != nullptr,
-                           "Encountered an `Id` of a secondary vocabulary, but "
-                           "the index has no secondary vocabulary");
+    case Datatype::SecondaryVocabIndex:
       return LiteralOrIri::fromStringRepresentation(
-          std::string((*secondaryVocab)[id.getSecondaryVocabIndex()]));
-    }
+          std::string{getSecondaryVocabWord(index, id)});
     case Datatype::EncodedVal:
       return encodedIdToLiteralOrIri(id, index);
     default:

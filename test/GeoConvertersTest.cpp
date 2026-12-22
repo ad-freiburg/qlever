@@ -141,4 +141,40 @@ TEST(SimplifyPolygonTest, FallsBackToOriginalWhenBelowThreeVertices) {
   EXPECT_EQ(simplified.loop(0)->num_vertices(), 3);
 }
 
+// Test that `toS2Polyline` converts a valid line to an `S2Polyline` with the
+// same vertices.
+TEST(ToS2PolylineTest, ValidLine) {
+  util::geo::DLine line{{7.84, 47.99}, {7.85, 48.0}, {7.86, 47.98}};
+  auto result = geometryConverters::toS2Polyline(line);
+  ASSERT_TRUE(std::holds_alternative<S2Polyline>(result));
+  const auto& polyline = std::get<S2Polyline>(result);
+  ASSERT_EQ(polyline.num_vertices(), 3);
+  for (int i = 0; i < 3; ++i) {
+    S2LatLng latLng{polyline.vertex(i)};
+    EXPECT_NEAR(latLng.lng().degrees(), line[i].getX(), 1e-9);
+    EXPECT_NEAR(latLng.lat().degrees(), line[i].getY(), 1e-9);
+  }
+}
+
+// Test that `toS2Polyline` returns an `S2Error` (instead of failing fatally
+// inside `S2`) for lines that are not valid `S2Polyline`s.
+TEST(ToS2PolylineTest, InvalidLines) {
+  auto expectError = [](const util::geo::DLine& line, S2Error::Code code,
+                        std::string_view message,
+                        ad_utility::source_location loc =
+                            AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(loc);
+    auto result = geometryConverters::toS2Polyline(line);
+    ASSERT_TRUE(std::holds_alternative<S2Error>(result));
+    const auto& error = std::get<S2Error>(result);
+    EXPECT_EQ(error.code(), code);
+    EXPECT_THAT(error.message(), ::testing::HasSubstr(message));
+  };
+  // Two adjacent identical points.
+  expectError({{3.0, 4.0}, {3.0, 4.0}, {3.5, 4.5}}, S2Error::DUPLICATE_VERTICES,
+              "Vertices 0 and 1 are identical");
+  expectError({{3.0, 4.0}, {3.5, 4.5}, {3.5, 4.5}}, S2Error::DUPLICATE_VERTICES,
+              "Vertices 1 and 2 are identical");
+}
+
 }  // namespace

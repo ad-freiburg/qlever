@@ -21,6 +21,7 @@
 #include "util/OperationTestHelpers.h"
 #include "util/RuntimeParametersTestHelpers.h"
 #include "util/TripleComponentTestHelpers.h"
+#include "util/VariableToColumnMapTestHelpers.h"
 
 namespace {
 
@@ -74,10 +75,10 @@ TEST_F(LoadTest, basicMethods) {
   EXPECT_THAT(load.getMultiplicity(1), testing::Eq(1));
   EXPECT_THAT(load.getMultiplicity(2), testing::Eq(1));
   EXPECT_THAT(load.getExternallyVisibleVariableColumns(),
-              testing::UnorderedElementsAreArray(VariableToColumnMap{
-                  {Variable("?s"), makeAlwaysDefinedColumn(0)},
-                  {Variable("?p"), makeAlwaysDefinedColumn(1)},
-                  {Variable("?o"), makeAlwaysDefinedColumn(2)}}));
+              testing::UnorderedElementsAreArray(makeVariableToColumnMap(
+                  {{Variable("?s"), makeAlwaysDefinedColumn(0)},
+                   {Variable("?p"), makeAlwaysDefinedColumn(1)},
+                   {Variable("?o"), makeAlwaysDefinedColumn(2)}})));
   EXPECT_THAT(load.getSizeEstimate(), testing::Eq(100'000));
   EXPECT_THAT(load.getCostEstimate(), testing::Eq(1'000'000));
   EXPECT_THAT(load.knownEmptyResult(), testing::IsFalse());
@@ -224,27 +225,38 @@ TEST_F(LoadTest, computeResult) {
   auto Iri = ad_utility::testing::iri;
   auto Literal =
       ad_utility::triple_component::Literal::fromStringRepresentation;
-  expectLoad("<x> <b> <c>", "text/turtle",
-             {{Iri("<x>"), Iri("<b>"), Iri("<c>")}});
+  // Relative IRIs are resolved against the URL from which the data was loaded
+  // (`https://mundhahs.dev`), which is the initial base IRI.
+  auto Rel = [&Iri](std::string_view relativeIri) {
+    return Iri(absl::StrCat("<https://mundhahs.dev/", relativeIri, ">"));
+  };
+  expectLoad("<x> <b> <c>", "text/turtle", {{Rel("x"), Rel("b"), Rel("c")}});
   expectLoad("<x> <b> <c> ; <d> <y>", "text/turtle",
-             {{Iri("<x>"), Iri("<b>"), Iri("<c>")},
-              {Iri("<x>"), Iri("<d>"), Iri("<y>")}});
+             {{Rel("x"), Rel("b"), Rel("c")}, {Rel("x"), Rel("d"), Rel("y")}});
   expectLoad("<x> <b> <c> , <y>", "text/turtle",
-             {{Iri("<x>"), Iri("<b>"), Iri("<c>")},
-              {Iri("<x>"), Iri("<b>"), Iri("<y>")}});
+             {{Rel("x"), Rel("b"), Rel("c")}, {Rel("x"), Rel("b"), Rel("y")}});
   expectLoad("<x> <b> <c> , \"foo\"@en", "text/turtle",
-             {{Iri("<x>"), Iri("<b>"), Iri("<c>")},
-              {Iri("<x>"), Iri("<b>"), Literal("\"foo\"@en")}});
-  expectLoad(
-      "@prefix foo: <http://mundhahs.dev/rdf/> . foo:bar <is-a> <x>",
-      "text/turtle",
-      {{Iri("<http://mundhahs.dev/rdf/bar>"), Iri("<is-a>"), Iri("<x>")}});
+             {{Rel("x"), Rel("b"), Rel("c")},
+              {Rel("x"), Rel("b"), Literal("\"foo\"@en")}});
+  expectLoad("@prefix foo: <http://mundhahs.dev/rdf/> . foo:bar <is-a> <x>",
+             "text/turtle",
+             {{Iri("<http://mundhahs.dev/rdf/bar>"), Rel("is-a"), Rel("x")}});
+  // Absolute IRIs are kept as they are, also their dot segments.
+  expectLoad("<http://ex/a/../b> <urn:x:y/../z> <http://ex/./c> .",
+             "application/n-triples",
+             {{Iri("<http://ex/a/../b>"), Iri("<urn:x:y/../z>"),
+               Iri("<http://ex/./c>")}});
+  // A base IRI that is declared in the data replaces the initial one.
+  expectLoad("@base <http://other/a/> . <x> <../b> <http://ex/c>",
+             "text/turtle",
+             {{Iri("<http://other/a/x>"), Iri("<http://other/b>"),
+               Iri("<http://ex/c>")}});
 }
 
 // Regression test for https://github.com/ad-freiburg/qlever/issues/3350: Blank
 // nodes in the loaded document used to make the `LOAD` fail with an assertion,
-// because the RDF parsers represent blank nodes as plain strings, which the
-// conversion to `Id`s rejects.
+// because the conversion to `Id`s rejects the blank nodes that the RDF parsers
+// produce.
 TEST_F(LoadTest, blankNodes) {
   auto loadWithBlankNodes = [this]() {
     Load load{testQec, pqLoad("https://mundhahs.dev"),

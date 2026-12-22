@@ -15,6 +15,7 @@
 #include "global/Id.h"
 #include "index/CompressedRelationMetadata.h"
 #include "index/KeyOrder.h"
+#include "util/Tie.h"
 
 template <size_t N = 0>
 struct IdTriple {
@@ -60,13 +61,17 @@ struct IdTriple {
   // Note: The payload is not part of the value representation and therefore not
   // compared.
   ql::strong_ordering compareThreeWay(const IdTriple& other) const {
-    // Note: Libc++ in our clang build neither has three-way comparisons for
+    // Compare the four `Id`s lexicographically via `ad_utility::tie` (and not
+    // via `std::tie`, because only its comparison is always inlined, see
+    // `util/Tie.h`).
+    //
+    // NOTE: Libc++ in our clang build neither has three-way comparisons for
     // `std::array`, nor the `lexicographical_compare_three_way` function.
     static_assert(NumCols == 4);
     auto tie = [](const auto& ids) {
-      return std::tie(ids[0], ids[1], ids[2], ids[3]);
+      return ad_utility::tie(ids[0], ids[1], ids[2], ids[3]);
     };
-    return ql::compareThreeWay(tie(ids()), tie(other.ids()));
+    return tie(ids()).compareThreeWay(tie(other.ids()));
   }
   QL_DEFINE_CUSTOM_THREEWAY_OPERATOR_LOCAL(IdTriple)
 

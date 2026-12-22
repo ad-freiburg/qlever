@@ -194,37 +194,34 @@ inline Result createResultFromAction(bool requestLaziness, Action&& action,
 
 // Helper function to create an AddCombinedRowToIdTable for join operations.
 // This encapsulates the common pattern of constructing the row adder with
-// parameters derived from the operation.
+// parameters derived from the operation. The `bufferSize` is the number of rows
+// that the row adder buffers before it writes them, see
+// `AddCombinedRowToIdTable`.
 inline auto getRowAdderForJoin(
     const Operation& op, size_t numJoinColumns, bool keepJoinColumns,
-    AddCombinedRowToIdTable::BlockwiseCallback yieldTable) {
+    AddCombinedRowToIdTable::BlockwiseCallback yieldTable,
+    size_t bufferSize = CHUNK_SIZE) {
   return AddCombinedRowToIdTable{numJoinColumns,
                                  IdTable{op.getResultWidth(), op.allocator()},
                                  op.cancellationHandle(),
                                  keepJoinColumns,
-                                 CHUNK_SIZE,
+                                 bufferSize,
                                  std::move(yieldTable)};
 }
 
-// Helper function to check if the join of two columns propagate the value
-// returned by `Operation::columnOriginatesFromGraphOrUndef`.
-inline bool doesJoinProduceGuaranteedGraphValuesOrUndef(
+// Return the value of `Operation::columnContainsOnlyKnowledgeGraphNodes` for
+// the join column `variable` of an (inner) join of `left` and `right`. If one
+// side contains only nodes, it contains no UNDEF, so every value of the join
+// column is a value of that side.
+inline bool joinColumnContainsOnlyKnowledgeGraphNodes(
     const std::shared_ptr<QueryExecutionTree>& left,
     const std::shared_ptr<QueryExecutionTree>& right,
     const Variable& variable) {
-  auto graphOrUndef = [&variable](const auto& tree) {
-    return tree->getRootOperation()->columnOriginatesFromGraphOrUndef(variable);
+  auto onlyNodes = [&variable](const auto& tree) {
+    return tree->getRootOperation()->columnContainsOnlyKnowledgeGraphNodes(
+        variable);
   };
-  auto hasUndef = [&variable](const auto& tree) {
-    return tree->getVariableColumns().at(variable).mightContainUndef_ !=
-           ColumnIndexAndTypeInfo::UndefStatus::AlwaysDefined;
-  };
-  bool leftInGraph = graphOrUndef(left);
-  bool rightInGraph = graphOrUndef(right);
-  bool leftUndef = hasUndef(left);
-  bool rightUndef = hasUndef(right);
-  return (leftInGraph && rightInGraph) || (leftInGraph && !leftUndef) ||
-         (rightInGraph && !rightUndef);
+  return onlyNodes(left) || onlyNodes(right);
 }
 
 // Helper function to check if any of the join columns could potentially contain

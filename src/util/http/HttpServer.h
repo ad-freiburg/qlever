@@ -566,6 +566,8 @@ class HttpServer {
         auto strand = net::make_strand(executor_);
         auto socket =
             co_await acceptor_.async_accept(strand, boost::asio::use_awaitable);
+        // Disable Nagle's algorithm to avoid delays for small writes.
+        socket.set_option(tcp::no_delay{true});
         // Schedule the session such that it may run in parallel to this loop.
         net::co_spawn(strand, session(std::move(socket)), net::detached);
       } catch (const boost::system::system_error& b) {

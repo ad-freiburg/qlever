@@ -15,11 +15,11 @@
 #include <array>
 #include <cstddef>
 #include <memory>
-#include <vector>
 
 #include "backports/span.h"
 #include "util/Exception.h"
 #include "util/NoCopyNoMove.h"
+#include "util/ReusableBuffer.h"
 #include "util/ThreadLocalMember.h"
 #include "util/compressionUsingZstd/ZstdWrapper.h"
 
@@ -52,10 +52,10 @@ class ZstdContext {
   // Compress the `numBytes` bytes at `src` into the `buffer` and return the
   // compressed bytes, which are a prefix of the `buffer`. The `buffer` is only
   // grown, but never shrunk, s.t. the caller can reuse it for many calls
-  // without zero-initializing it each time. The result is the same as that of
+  // without allocating it each time. The result is the same as that of
   // `ZstdWrapper::compress`.
   ql::span<const char> compress(const void* src, size_t numBytes,
-                                std::vector<char>& buffer,
+                                ReusableBuffer& buffer,
                                 int compressionLevel = 3) {
     std::array chunks{ql::span<const std::byte>{
         static_cast<const std::byte*>(src), numBytes}};
@@ -67,24 +67,22 @@ class ZstdContext {
   // a prefix of the `buffer` (see `compress` above for the reuse of the
   // `buffer`). For a single chunk, this is the same as `compress`.
   ql::span<const char> compressChunks(
-      ql::span<const ql::span<const std::byte>> chunks,
-      std::vector<char>& buffer, int compressionLevel = 3) {
+      ql::span<const ql::span<const std::byte>> chunks, ReusableBuffer& buffer,
+      int compressionLevel = 3) {
     size_t bound = 0;
     for (auto chunk : chunks) {
       bound += ZSTD_compressBound(chunk.size());
     }
-    if (buffer.size() < bound) {
-      buffer.resize(bound);
-    }
+    auto target = buffer.getAs<char>(bound);
     size_t size = 0;
     for (auto chunk : chunks) {
       // NOTE: `ZSTD_compressCCtx` ignores all the parameters that were
       // previously set on the context, like the one-shot `ZSTD_compress`.
       size += ZstdWrapper::checkError(ZSTD_compressCCtx(
-          getCompressionContext(), buffer.data() + size, buffer.size() - size,
+          getCompressionContext(), target.data() + size, target.size() - size,
           chunk.data(), chunk.size(), compressionLevel));
     }
-    return {buffer.data(), size};
+    return target.first(size);
   }
 
   // Decompress the single ZSTD frame `compressed` into the `target` and return
@@ -154,7 +152,7 @@ class ThreadLocalZstdContext : public NoCopyNoMove {
  private:
   struct PerThread {
     ZstdContext context_;
-    std::vector<char> buffer_;
+    ReusableBuffer buffer_;
   };
   mutable ThreadLocalMember<PerThread> perThread_;
 

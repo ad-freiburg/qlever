@@ -16,6 +16,7 @@
 #include "./engine/sparqlExpressions/LiteralExpression.h"
 #include "./engine/sparqlExpressions/NaryExpression.h"
 #include "./engine/sparqlExpressions/PrefilterExpressionIndex.h"
+#include "./engine/sparqlExpressions/PrefixMatchExpression.h"
 #include "./engine/sparqlExpressions/RegexExpression.h"
 #include "./engine/sparqlExpressions/RelationalExpressions.h"
 #include "./engine/sparqlExpressions/SparqlExpression.h"
@@ -227,9 +228,24 @@ std::unique_ptr<SparqlExpression> makePrefixRegexExpression(
 }
 
 //______________________________________________________________________________
+std::unique_ptr<SparqlExpression> makePrefixMatchSparqlExpression(
+    VariantArgs varExpr, VariantArgs litExpr) {
+  return sparqlExpression::makePrefixMatchExpression(
+      std::visit(getExpr, std::move(varExpr)),
+      std::visit(getExpr, std::move(litExpr)));
+}
+
+//______________________________________________________________________________
 std::unique_ptr<SparqlExpression> makeStrSparqlExpression(
     VariantArgs childVal) {
   return makeStrExpression(std::visit(getExpr, std::move(childVal)));
+}
+
+//______________________________________________________________________________
+std::unique_ptr<SparqlExpression> makeSameTermSparqlExpression(
+    VariantArgs child0, VariantArgs child1) {
+  return makeSameTermExpression(std::visit(getExpr, std::move(child0)),
+                                std::visit(getExpr, std::move(child1)));
 }
 
 //______________________________________________________________________________
@@ -298,8 +314,12 @@ constexpr inline auto notSprqlExpr = &makeUnaryNegateExpression;
 constexpr inline auto strStartsSprql = &makeStringStartsWithSparqlExpression;
 // Create SparqlExpression `REGEX`.
 constexpr inline auto regexSparql = &makePrefixRegexExpression;
+// Create SparqlExpression `ql:prefix-match`.
+constexpr inline auto prefixMatchSparql = &makePrefixMatchSparqlExpression;
 // Create SparqlExpression `STR`
 constexpr inline auto strSprql = &makeStrSparqlExpression;
+// Create SparqlExpression `sameTerm`
+constexpr inline auto sameTermSprql = &makeSameTermSparqlExpression;
 
 //______________________________________________________________________________
 // Create SparqlExpression `isIri`

@@ -22,6 +22,7 @@
 #include "engine/idTable/splitLayout/IdColumnVector.h"
 #include "global/Id.h"
 #include "rdfTypes/GeoPoint.h"
+#include "util/ReusableBuffer.h"
 #include "util/compressionUsingZstd/ZstdContext.h"
 
 using namespace ad_utility::idColumnByteIO;
@@ -91,7 +92,7 @@ TYPED_TEST_SUITE(IdColumnByteIOTest, Columns);
 TYPED_TEST(IdColumnByteIOTest, roundTrip) {
   using Column = TypeParam;
   ad_utility::ZstdContext context;
-  std::vector<char> buffer;
+  ad_utility::ReusableBuffer buffer;
   for (const auto& ids : {std::vector<Id>{}, sampleIds()}) {
     const auto source = Column::make(ids);
     auto compressed = encode(Column::constView(source),

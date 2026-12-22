@@ -24,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "backports/algorithm.h"
 #include "backports/concepts.h"
 #include "util/Exception.h"
 #include "util/Executor.h"
@@ -31,6 +32,7 @@
 #include "util/TypeTraits.h"
 #include "util/Views.h"
 #include "util/jthread.h"
+#include "util/views/ChunkedIotaView.h"
 
 namespace ad_utility {
 // Run the given tasks in parallel and wait for their completion. This function
@@ -326,6 +328,31 @@ void runIndexedTasksOnExecutor(const qlever::Executor& executor,
   if (auto exception = detail::closeAndWaitForHelpers(*state)) {
     std::rethrow_exception(exception);
   }
+}
+
+// Split `[0, numElements)` into at most `maxNumChunks` consecutive, non-empty
+// chunks of (almost) the same size, and return them as a random-access view of
+// `std::pair{begin, end}` (see `chunkedIotaView`).
+inline auto splitIntoChunks(size_t numElements, size_t maxNumChunks) {
+  AD_CONTRACT_CHECK(maxNumChunks > 0);
+  const size_t chunkSize =
+      std::max(ceilDiv(numElements, maxNumChunks), size_t{1});
+  return chunkedIotaView(size_t{0}, numElements, chunkSize);
+}
+
+// Call `processChunk(chunkIdx, begin, end)` for each chunk `chunks[chunkIdx] ==
+// {begin, end}` of the `chunks` (see `splitIntoChunks`), as one task per chunk
+// on up to `numThreads` threads of the `executor` and in the calling thread
+// (see `runIndexedTasksOnExecutor`). Return only when all the calls are done.
+template <typename Chunks, typename ProcessChunk>
+void forEachChunkOnExecutor(const qlever::Executor& executor, size_t numThreads,
+                            const Chunks& chunks,
+                            const ProcessChunk& processChunk) {
+  runIndexedTasksOnExecutor(executor, numThreads, ql::ranges::size(chunks),
+                            [&chunks, &processChunk](size_t chunkIdx) {
+                              auto [begin, end] = chunks[chunkIdx];
+                              processChunk(chunkIdx, begin, end);
+                            });
 }
 }  // namespace ad_utility
 

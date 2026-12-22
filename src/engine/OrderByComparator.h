@@ -10,7 +10,6 @@
 #ifndef QLEVER_SRC_ENGINE_ORDERBYCOMPARATOR_H
 #define QLEVER_SRC_ENGINE_ORDERBYCOMPARATOR_H
 
-#include <cmath>
 #include <cstdint>
 #include <utility>
 
@@ -25,12 +24,17 @@
 
 // The order of `ORDER BY` (https://www.w3.org/TR/sparql11-query/#modOrderBy),
 // which the standard also uses for `MIN` and `MAX`. First by the kind of RDF
-// term: unbound < blank nodes < IRIs < literals. Within one kind, numbers
-// (`Int` and `Double`) are compared exactly (see `compareIntAndDouble`), with
-// all NaNs equal to each other and after all other numbers. All other `Id`s
-// with compatible datatypes are compared by `compareIds`, and `Id`s with
-// incompatible datatypes by their datatype (which e.g. puts numbers before
-// strings, the standard leaves that open).
+// term: unbound < blank nodes < IRIs < literals < RDF 1.2 triple terms (the
+// SPARQL 1.2 draft puts the triple terms last).
+//
+// Within one kind, numbers (`Int` and `Double`) are compared exactly (see
+// `compareIntAndDouble`), with all NaNs equal to each other and after all
+// other numbers. All other `Id`s with compatible datatypes are compared by
+// `compareIds`, and `Id`s with incompatible datatypes by their datatype (which
+// e.g. puts numbers before strings, the standard leaves that open). Two triple
+// terms are ordered by their `TripleTermIndex`, which is only a deterministic
+// order within one index, not a semantic order (the SPARQL 1.2 draft doesn't
+// define one).
 //
 // NOTE: Encoded IRIs (`EncodedVal`) are ordered by their encoding (#2448),
 // which can even break the strict weak ordering, see
@@ -40,7 +44,13 @@
 class OrderByComparator {
  public:
   // The kinds of RDF terms, in the order of `ORDER BY`.
-  enum struct TermKind : uint8_t { Undefined, BlankNode, Iri, Literal };
+  enum struct TermKind : uint8_t {
+    Undefined,
+    BlankNode,
+    Iri,
+    Literal,
+    TripleTerm
+  };
 
  private:
   // See `LocalVocabContext::getRangeOfIrisInVocabulary`.
@@ -56,10 +66,9 @@ class OrderByComparator {
       case Datatype::Undefined:
         return TermKind::Undefined;
       case Datatype::TripleTermIndex:
-        // TODO<Prashanth0703> Implement semantic ORDER BY support for triple
-        // terms.
-        throw std::runtime_error(
-            "ORDER BY for triple terms is not supported yet");
+        // TODO<Prashanth0703> Two triple terms are ordered by their ID (see
+        // `compareWithinKind`), not semantically, e.g. by their components.
+        return TermKind::TripleTerm;
       case Datatype::BlankNodeIndex:
         return TermKind::BlankNode;
       case Datatype::VocabIndex: {
@@ -158,11 +167,8 @@ class OrderByComparator {
 
   // Compare two `Id`s of type `Int` or `Double`.
   static int compareNumbers(Id a, Id b) {
-    auto isNan = [](Id id) {
-      return id.getDatatype() == Datatype::Double && std::isnan(id.getDouble());
-    };
-    bool aIsNan = isNan(a);
-    bool bIsNan = isNan(b);
+    bool aIsNan = a.isNaN();
+    bool bIsNan = b.isNaN();
     if (aIsNan || bIsNan) {
       return static_cast<int>(aIsNan) - static_cast<int>(bIsNan);
     }

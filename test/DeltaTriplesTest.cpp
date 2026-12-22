@@ -32,6 +32,7 @@
 #include "index/TripleComponentConversions.h"
 #include "parser/RdfParser.h"
 #include "parser/Tokenizer.h"
+#include "util/FilesystemHelpers.h"
 #include "util/LocalVocabEntryTestHelpers.h"
 
 using ad_utility::testing::makeLocalVocab;
@@ -215,7 +216,7 @@ TEST_F(DeltaTriplesTest, insertTriplesAndDeleteTriples) {
 
   EXPECT_THAT(deltaTriples, StateIs(0, 0, 0, 0, 0, {}, {}, {}, {}));
 
-  // Inserting triples. The triples being inserted must be sorted.
+  // Inserting triples.
   deltaTriples.insertTriples(
       cancellationHandle,
       makeIdTriples(index, localVocab, {"<A> <B> <C>", "<A> <B> <D>"}));
@@ -281,24 +282,10 @@ TEST_F(DeltaTriplesTest, insertTriplesAndDeleteTriples) {
           {"<A> <B> <D>", "<A> <B> <F>", "<A> <next> <B>", "<B> <next> <C>"},
           {}, {}));
 
-  // Unsorted triples are not allowed, but the assertion that checks this is
-  // 1. an `AD_EXPENSIVE_CHECK`.
-  // 2. Only enabled in C++20 mode.
-#ifndef QLEVER_CPP_17
-  if constexpr (ad_utility::areExpensiveChecksEnabled) {
-    AD_EXPECT_THROW_WITH_MESSAGE(
-        deltaTriples.deleteTriples(
-            cancellationHandle,
-            makeIdTriples(index, localVocab,
-                          {"<C> <prev> <B>", "<B> <prev> <A>"})),
-        testing::_);
-  }
-#endif
-
-  // Deleting triples.
+  // Deleting triples (the order of the triples is irrelevant).
   deltaTriples.deleteTriples(
       cancellationHandle,
-      makeIdTriples(index, localVocab, {"<B> <prev> <A>", "<C> <prev> <B>"}));
+      makeIdTriples(index, localVocab, {"<C> <prev> <B>", "<B> <prev> <A>"}));
   EXPECT_THAT(
       deltaTriples,
       StateIs(4, 6, 10, 0, 0,
@@ -775,7 +762,8 @@ TEST_F(DeltaTriplesTest, rewriteLocalVocabEntriesAndBlankNodes) {
   auto [s1, p1, o1, g1] = triples[0].ids();
 
   // Rewrite the IDs in the triple.
-  deltaTriples.rewriteLocalVocabEntriesAndBlankNodes(triples);
+  DeltaTriples::BlankNodeMap blankNodeMap;
+  deltaTriples.rewriteLocalVocabEntriesAndBlankNodes(triples, blankNodeMap);
   auto [s2, p2, o2, g2] = triples[0].ids();
 
   // The subject <A> is part of the global vocabulary, so it remains unchanged.
@@ -816,7 +804,7 @@ TEST_F(DeltaTriplesTest, rewriteLocalVocabEntriesAndBlankNodes) {
   // If we rewrite the already written triples again, nothing should change,
   // as the `LocalVocab` of the `DeltaTriples` class is aware that it already
   // stores the corresponding values.
-  deltaTriples.rewriteLocalVocabEntriesAndBlankNodes(triples);
+  deltaTriples.rewriteLocalVocabEntriesAndBlankNodes(triples, blankNodeMap);
   ASSERT_EQ(triples.size(), 1);
   auto [s3, p3, o3, g3] = triples[0].ids();
   EXPECT_EQ(s3.getBits(), s2.getBits());
@@ -828,7 +816,7 @@ TEST_F(DeltaTriplesTest, rewriteLocalVocabEntriesAndBlankNodes) {
   // nothing gets rewritten either.
   auto blank0 = Id::makeFromBlankNodeIndex(BlankNodeIndex::make(0));
   triples[0].ids()[0] = blank0;
-  deltaTriples.rewriteLocalVocabEntriesAndBlankNodes(triples);
+  deltaTriples.rewriteLocalVocabEntriesAndBlankNodes(triples, blankNodeMap);
   auto s4 = triples[0].ids()[0];
   EXPECT_EQ(s4.getBits(), blank0.getBits());
 }
@@ -853,7 +841,8 @@ TEST_F(DeltaTriplesTest, rewriteRemovesLocalVocabEntriesInVocab) {
           iriLocalVocabEntry("<a>", index.getLocalVocabContext())));
   ASSERT_EQ(triples[0].ids()[0].getDatatype(), Datatype::LocalVocabIndex);
 
-  deltaTriples.rewriteLocalVocabEntriesAndBlankNodes(triples);
+  DeltaTriples::BlankNodeMap blankNodeMap;
+  deltaTriples.rewriteLocalVocabEntriesAndBlankNodes(triples, blankNodeMap);
 
   // The ID is rewritten to the ID that `<a>` has when it comes from the data,
   // and nothing is stored in the local vocab of the `DeltaTriples`.
@@ -880,6 +869,157 @@ TEST_F(DeltaTriplesTest, rewriteRemovesLocalVocabEntriesInVocab) {
   EXPECT_EQ(deltaTriples2.localVocab_.getIndexOrNullopt(
                 iriLocalVocabEntry("<a>", index.getLocalVocabContext())),
             std::nullopt);
+}
+
+// Test that triples whose order is broken by the rewrite of their blank nodes
+// can be inserted.
+TEST_F(DeltaTriplesTest, insertManyNewBlankNodes) {
+  const IndexImpl& index = testQec->getIndex().getImpl();
+  LocalVocab localVocabOutside = makeLocalVocab();
+  auto templateTriple =
+      makeIdTriples(index, localVocabOutside, {"<a> <upp> <A>"}).at(0);
+  // The new blank nodes come from blocks of `blockSize_` blank nodes that are
+  // placed randomly, so with 10 blocks the rewrite keeps the order of the
+  // triples only with a probability of 1 / 10!.
+  constexpr size_t numBlankNodes =
+      10 * ad_utility::BlankNodeManager::blockSize_;
+  DeltaTriples::Triples triples;
+  for (size_t i = 0; i < numBlankNodes; ++i) {
+    auto& triple = triples.emplace_back(templateTriple);
+    triple.ids()[0] = Id::makeFromBlankNodeIndex(
+        BlankNodeIndex::make(index.getBlankNodeManager()->minIndex_ + i));
+  }
+  ASSERT_TRUE(ql::ranges::is_sorted(triples));
+
+  // The rewrite alone breaks the order.
+  {
+    DeltaTriples deltaTriples(testQec->getIndex());
+    auto rewritten = triples;
+    DeltaTriples::BlankNodeMap blankNodeMap;
+    deltaTriples.rewriteLocalVocabEntriesAndBlankNodes(rewritten, blankNodeMap);
+    EXPECT_FALSE(ql::ranges::is_sorted(rewritten));
+  }
+
+  // Inserting the triples works nevertheless.
+  DeltaTriples deltaTriples(testQec->getIndex());
+  auto cancellationHandle =
+      std::make_shared<ad_utility::CancellationHandle<>>();
+  deltaTriples.insertTriples(cancellationHandle, std::move(triples));
+  EXPECT_EQ(deltaTriples.numInserted(), numBlankNodes);
+}
+
+// Test that the triples passed to `insertTriples` and `deleteTriples` may
+// contain duplicates, and that a duplicate is counted and located only once.
+TEST_F(DeltaTriplesTest, insertAndDeleteDuplicateTriples) {
+  DeltaTriples deltaTriples(testQec->getIndex());
+  auto& index = testQec->getIndex();
+  LocalVocab localVocab = makeLocalVocab();
+  auto cancellationHandle =
+      std::make_shared<ad_utility::CancellationHandle<>>();
+
+  // Two triples, the first of them twice and with a language-tagged object
+  // (which adds two internal triples), not sorted.
+  deltaTriples.insertTriples(
+      cancellationHandle,
+      makeIdTriples(
+          index, localVocab,
+          {"<b> <label> \"x\"@en", "<a> <next> <c>", "<b> <label> \"x\"@en"}));
+  EXPECT_THAT(deltaTriples, NumTriples(2, 0, 2, 2, 0));
+
+  // Deleting the same triples, now the second of them twice, turns the two
+  // inserted triples into deleted triples. Of the internal triples, only the
+  // one with the predicate `@en@<label>` is deleted.
+  deltaTriples.deleteTriples(
+      cancellationHandle,
+      makeIdTriples(
+          index, localVocab,
+          {"<a> <next> <c>", "<b> <label> \"x\"@en", "<a> <next> <c>"}));
+  EXPECT_THAT(deltaTriples, NumTriples(0, 2, 2, 1, 1));
+}
+
+// Return the blank nodes that occur in the `triples`.
+template <typename Triples>
+static ad_utility::HashSet<Id> getBlankNodes(const Triples& triples) {
+  ad_utility::HashSet<Id> result;
+  for (const auto& triple : triples) {
+    for (Id id : triple.ids()) {
+      if (id.getDatatype() == Datatype::BlankNodeIndex) {
+        result.insert(id);
+      }
+    }
+  }
+  return result;
+}
+
+// Test that the internal triples get the same new blank nodes as the triples
+// they are made from (here: the subject and the graph of a triple with a
+// language-tagged object).
+TEST_F(DeltaTriplesTest, internalTriplesGetSameBlankNodes) {
+  const IndexImpl& index = testQec->getIndex().getImpl();
+  LocalVocab localVocabOutside = makeLocalVocab();
+  auto triples =
+      makeIdTriples(index, localVocabOutside, {"<a> <label> \"x\"@en"});
+  auto minIndex = index.getBlankNodeManager()->minIndex_;
+  triples.at(0).ids()[0] =
+      Id::makeFromBlankNodeIndex(BlankNodeIndex::make(minIndex + 1));
+  triples.at(0).ids()[3] =
+      Id::makeFromBlankNodeIndex(BlankNodeIndex::make(minIndex + 2));
+
+  DeltaTriples deltaTriples(testQec->getIndex());
+  auto cancellationHandle =
+      std::make_shared<ad_utility::CancellationHandle<>>();
+  deltaTriples.insertTriples(cancellationHandle, std::move(triples));
+
+  // The inserted triples, with the language tag triples
+  // `<subject> @en@<label> "x"@en <graph>` and `"x"@en ql:langtag <@en>
+  // <graph>`.
+  const auto& external = deltaTriples.triplesSetsNormal_.triplesInserted_;
+  const auto& internal = deltaTriples.triplesSetsInternal_.triplesInserted_;
+  ASSERT_EQ(external.size(), 1);
+  ASSERT_EQ(internal.size(), 2);
+  auto externalBlankNodes = getBlankNodes(external);
+  EXPECT_EQ(externalBlankNodes.size(), 2);
+  EXPECT_EQ(getBlankNodes(internal), externalBlankNodes);
+}
+
+// Test that the language tag triples get the correct predicate when each update
+// has its own `LocalVocab` with a new predicate.
+//
+// NOTE: The predicates are cached by their `Id`, so this requires that the
+// internal triples are made from the rewritten triples, whose `Id`s are managed
+// by the `localVocab_` of the `DeltaTriples`. The `Id`s of the `LocalVocab` of
+// an update can be reused by the next update for a different predicate.
+TEST_F(DeltaTriplesTest, languageTagTriplesForNewPredicates) {
+  const IndexImpl& index = testQec->getIndex().getImpl();
+  DeltaTriples deltaTriples(testQec->getIndex());
+  auto cancellationHandle =
+      std::make_shared<ad_utility::CancellationHandle<>>();
+  constexpr size_t numUpdates = 20;
+  auto tripleString = [](size_t i) {
+    return absl::StrCat("<a> <newPredicate", i, "> \"x", i, "\"@en");
+  };
+  for (size_t i = 0; i < numUpdates; ++i) {
+    LocalVocab localVocabOfUpdate = makeLocalVocab();
+    deltaTriples.insertTriples(
+        cancellationHandle,
+        makeIdTriples(index, localVocabOfUpdate, {tripleString(i)}));
+  }
+
+  // The triple `<a> @en@<newPredicateI> "xI"@en` for each update.
+  auto& localVocab = deltaTriples.localVocab();
+  const auto& internal = deltaTriples.triplesSetsInternal_.triplesInserted_;
+  for (size_t i = 0; i < numUpdates; ++i) {
+    auto [s, p, o, g] =
+        makeIdTriples(index, localVocab, {tripleString(i)}).at(0).ids();
+    Id specialPredicate =
+        toValueId(TripleComponent{ad_utility::triple_component::Iri::fromIriref(
+                                      absl::StrCat("<newPredicate", i, ">"))
+                                      .withLanguageTag("en")},
+                  index, localVocab);
+    EXPECT_TRUE(
+        internal.contains(IdTriple<0>{std::array{s, specialPredicate, o, g}}))
+        << tripleString(i);
+  }
 }
 
 // _____________________________________________________________________________
@@ -1127,15 +1267,9 @@ TEST_F(DeltaTriplesTest, storeAndRestoreFromEmptySet) {
       0,
   };
 
-  std::array<char, expectedContent.size()> actualContent{};
-
-  std::ifstream tmpFileStream{tmpFile.string(), std::ios::binary};
-  tmpFileStream.read(actualContent.data(), actualContent.size());
-  EXPECT_TRUE(tmpFileStream.good());
-  EXPECT_EQ(tmpFileStream.peek(), std::char_traits<char>::eof());
-  tmpFileStream.close();
-
-  ASSERT_EQ(expectedContent, actualContent);
+  // Compare the content and the exact size of the file.
+  ASSERT_THAT(qlever::util::readBinaryFile(tmpFile),
+              ::testing::ElementsAreArray(expectedContent));
 
   // Check if restoring from empty file works
   EXPECT_NO_THROW(deltaTriples.readFromDisk());
@@ -1502,9 +1636,9 @@ TEST_F(DeltaTriplesTest, addFromSnapshotDiff) {
   qlever::indexRebuilder::IndexRebuildMapping idMapping = simulateRebuild(
       originalVocab, blankNodeBlocks, index.getBlankNodeManager()->minIndex_);
 
-  newDeltaTriples.addFromSnapshotDiff(*originalSnapshot, *newSnapshot,
-                                      idMapping, std::move(cancellationHandle),
-                                      tracer);
+  newDeltaTriples.addFromSnapshotDiff(index.getImpl(), *originalSnapshot,
+                                      *newSnapshot, idMapping,
+                                      std::move(cancellationHandle), tracer);
   ASSERT_NO_THROW(
       newDeltaTriples.getLocatedTriplesForPermutation(Permutation::SPO)
           .numTriplesForTesting());
@@ -1611,9 +1745,9 @@ TEST_F(DeltaTriplesTest, addFromSnapshotDiffReanchorsLocalVocabEntries) {
     EXPECT_THAT(entries, ::testing::Not(::testing::IsEmpty()));
 
     qlever::indexRebuilder::IndexRebuildMapping emptyMapping{};
-    newDeltaTriples.addFromSnapshotDiff(*originalSnapshot, *newSnapshot,
-                                        emptyMapping, cancellationHandle,
-                                        tracer);
+    newDeltaTriples.addFromSnapshotDiff(oldIndex.getImpl(), *originalSnapshot,
+                                        *newSnapshot, emptyMapping,
+                                        cancellationHandle, tracer);
   }  // The old index is destroyed here, just like after a real index swap.
 
   // Find the carried local vocab entry among the located triples.
@@ -1634,5 +1768,90 @@ TEST_F(DeltaTriplesTest, addFromSnapshotDiffReanchorsLocalVocabEntries) {
                       newIndex.getImpl().getLocalVocabContext());
   EXPECT_EQ(carried->positionInVocab(), fresh.positionInVocab());
   EXPECT_EQ(*carried, fresh);
+}
+
+// Test that `addFromSnapshotDiff` carries over the internal triples with the
+// correct order of their columns. This is a regression test: the internal
+// triples are only located in the PSO and POS permutations, and the triples of
+// the diff used to be returned in PSO order instead of SPO order, which
+// swapped their subject and predicate.
+TEST_F(DeltaTriplesTest, addFromSnapshotDiffKeepsColumnsOfInternalTriples) {
+  auto cancellationHandle =
+      std::make_shared<ad_utility::CancellationHandle<>>();
+  ad_utility::timer::TimeTracer tracer{"testInternalTriples"};
+  auto& index = testQec->getIndex();
+  auto getId = ad_utility::testing::makeGetId(index);
+  DeltaTriples deltaTriples(index);
+  IdTriple<0> internalTriple{std::array{getId("<x>"), getId("<next>"),
+                                        getId("<anon>"),
+                                        getId(std::string{DEFAULT_GRAPH_IRI})}};
+
+  // Insert an internal triple after the snapshot that the rebuild starts from.
+  auto originalSnapshot = deltaTriples.getLocatedTriplesSharedStateCopy();
+  deltaTriples.insertInternalTriplesForTesting(cancellationHandle,
+                                               {internalTriple});
+  auto newSnapshot = deltaTriples.getLocatedTriplesSharedStateCopy();
+
+  // The `Id`s of the existing index are not changed by an empty mapping.
+  DeltaTriples newDeltaTriples(index);
+  newDeltaTriples.addFromSnapshotDiff(
+      index.getImpl(), *originalSnapshot, *newSnapshot,
+      qlever::indexRebuilder::IndexRebuildMapping{}, cancellationHandle,
+      tracer);
+  EXPECT_THAT(newDeltaTriples, NumTriples(0, 0, 0, 1, 0));
+  auto state = newDeltaTriples.getLocatedTriplesSharedStateCopy();
+  for (auto permutation : Permutation::INTERNAL) {
+    EXPECT_TRUE(state->getLocatedTriplesForPermutation<true>(permutation)
+                    .isLocatedTriple(internalTriple.permute(
+                                         Permutation::toKeyOrder(permutation)),
+                                     true))
+        << Permutation::toString(permutation);
+  }
+}
+
+// Test that `addFromSnapshotDiff` gives the external triples and the internal
+// triples the same blank nodes. The blank nodes that were allocated after the
+// snapshot are not remapped by `remapId`, but rewritten by
+// `addFromSnapshotDiff`, which must use the same mapping for all triples.
+TEST_F(DeltaTriplesTest, addFromSnapshotDiffKeepsBlankNodesOfInternalTriples) {
+  auto cancellationHandle =
+      std::make_shared<ad_utility::CancellationHandle<>>();
+  ad_utility::timer::TimeTracer tracer{"testBlankNodesOfInternalTriples"};
+  auto& index = testQec->getIndex();
+  DeltaTriples deltaTriples(index);
+
+  // Insert a triple with a new blank node as the subject and the graph and a
+  // language-tagged object after the snapshot that the rebuild starts from.
+  auto originalSnapshot = deltaTriples.getLocatedTriplesSharedStateCopy();
+  LocalVocab localVocabOutside = makeLocalVocab();
+  auto triples = makeIdTriples(index.getImpl(), localVocabOutside,
+                               {"<a> <label> \"x\"@en"});
+  auto minIndex = index.getImpl().getBlankNodeManager()->minIndex_;
+  triples.at(0).ids()[0] =
+      Id::makeFromBlankNodeIndex(BlankNodeIndex::make(minIndex + 1));
+  triples.at(0).ids()[3] =
+      Id::makeFromBlankNodeIndex(BlankNodeIndex::make(minIndex + 2));
+  deltaTriples.insertTriples(cancellationHandle, std::move(triples));
+  auto newSnapshot = deltaTriples.getLocatedTriplesSharedStateCopy();
+
+  // A mapping without blank node blocks, so the new blank nodes are not
+  // remapped.
+  qlever::indexRebuilder::IndexRebuildMapping mapping{};
+  mapping.minBlankNodeIndex_ = minIndex;
+  DeltaTriples newDeltaTriples(index);
+  newDeltaTriples.addFromSnapshotDiff(index.getImpl(), *originalSnapshot,
+                                      *newSnapshot, mapping, cancellationHandle,
+                                      tracer);
+
+  // The external triple and the language tag triples
+  // `<subject> @en@<label> "x"@en <graph>` and `"x"@en ql:langtag <@en>
+  // <graph>`.
+  const auto& external = newDeltaTriples.triplesSetsNormal_.triplesInserted_;
+  const auto& internal = newDeltaTriples.triplesSetsInternal_.triplesInserted_;
+  ASSERT_EQ(external.size(), 1);
+  ASSERT_EQ(internal.size(), 2);
+  auto externalBlankNodes = getBlankNodes(external);
+  EXPECT_EQ(externalBlankNodes.size(), 2);
+  EXPECT_EQ(getBlankNodes(internal), externalBlankNodes);
 }
 #endif

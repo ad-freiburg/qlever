@@ -14,25 +14,21 @@
 
 #include <absl/container/flat_hash_set.h>
 #include <absl/functional/bind_front.h>
-#include <absl/strings/charconv.h>
 
 #include <cstdint>
 #include <iomanip>
 #include <limits>
 #include <memory>
 #include <optional>
-#include <queue>
 #include <tuple>
-#include <unordered_set>
 #include <variant>
 
 #include "backports/type_traits.h"
-#include "engine/ExportQueryExecutionTrees.h"
 #include "engine/NamedResultCache.h"
 #include "engine/QueryExecutionTree.h"
 #include "engine/SpatialJoinConfig.h"
 #include "engine/VariableToColumnMap.h"
-#include "engine/idTable/IdTable.h"
+#include "engine/operation/ColumnStrippingHelpers.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/QueryRewriteExpressionHelpers.h"
@@ -42,14 +38,10 @@
 #include "engine/spatialJoinAlgorithms/LibspatialjoinAlgorithm.h"
 #include "engine/spatialJoinAlgorithms/S2GeometryAlgorithm.h"
 #include "engine/spatialJoinAlgorithms/S2PointPolylineAlgorithm.h"
-#include "global/Constants.h"
 #include "global/Id.h"
-#include "parser/ParsedQuery.h"
-#include "rdfTypes/GeoSparqlHelpers.h"
-#include "util/AllocatorWithLimit.h"
 #include "util/ContainersWithAllocator.h"
 #include "util/Exception.h"
-#include "util/memorySize/MemorySize.h"
+#include "util/Math.h"
 
 // ____________________________________________________________________________
 SpatialJoin::SpatialJoin(
@@ -130,10 +122,7 @@ std::shared_ptr<SpatialJoin> SpatialJoin::addChild(
 
   // The new spatial join after adding a child needs to inherit the warnings of
   // its predecessor.
-  auto warnings = getWarnings().rlock();
-  for (const auto& warning : *warnings) {
-    sj->addWarning(warning);
-  }
+  copyWarningsTo(*sj);
 
   return sj;
 }
@@ -373,14 +362,16 @@ uint64_t SpatialJoin::getSizeEstimateBeforeLimit() {
     // result can be at most `|childLeft| * k`
     auto maxResults = getMaxResults();
     if (maxResults.has_value()) {
-      return childLeft_->getSizeEstimate() * maxResults.value();
+      return ad_utility::multiplyWithSaturation(childLeft_->getSizeEstimate(),
+                                                maxResults.value());
     }
 
     // If we don't limit the number of results, we cannot draw conclusions about
     // the size, other than the worst case `|childLeft| * |childRight|`. However
     // to improve query planning for the average case, we apply a constant
     // factor (the asymptotic behavior remains unchanged).
-    return (childLeft_->getSizeEstimate() * childRight_->getSizeEstimate()) /
+    return ad_utility::multiplyWithSaturation(childLeft_->getSizeEstimate(),
+                                              childRight_->getSizeEstimate()) /
            SPATIAL_JOIN_MAX_DIST_SIZE_ESTIMATE;
   }
   return 1;  // dummy return if not both children are added
@@ -388,11 +379,12 @@ uint64_t SpatialJoin::getSizeEstimateBeforeLimit() {
 
 // ____________________________________________________________________________
 float SpatialJoin::getMultiplicity(size_t col) {
+  // Return the estimated number of distinct values in column `ind` of `child`
+  // (at least one).
   auto getDistinctness = [](std::shared_ptr<QueryExecutionTree> child,
                             ColumnIndex ind) {
-    auto size = (u_int)child->getSizeEstimate();
-    auto multiplicity = child->getMultiplicity(ind);
-    return static_cast<float>(size) / multiplicity;
+    auto size = static_cast<double>(child->getSizeEstimate());
+    return std::max(1.0, size / child->getMultiplicity(ind));
   };
 
   if (col >= getResultWidth()) {
@@ -422,10 +414,12 @@ float SpatialJoin::getMultiplicity(size_t col) {
       auto filteredColumns = copySortedByColumnIndex(getVarColMapPayloadVars());
       column = filteredColumns.at(column - widthLeft).second.columnIndex_;
     }
-    auto distinctnessChild = getDistinctness(child, column);
-    return static_cast<float>(childLeft_->getSizeEstimate() *
-                              childRight_->getSizeEstimate()) /
-           distinctnessChild;
+    // The column has as many distinct values as in `child` (see the comment in
+    // the header), so its multiplicity is the size estimate of this
+    // `SpatialJoin` divided by that number (and at least one).
+    auto size = static_cast<double>(getSizeEstimateBeforeLimit());
+    return static_cast<float>(
+        std::max(1.0, size / getDistinctness(child, column)));
   } else {
     return 1;
   }
@@ -456,7 +450,7 @@ VariableToColumnMap SpatialJoin::getVarColMapPayloadVars() const {
                     "column map can be computed.");
 
   const auto& varColMap = childRight_->getVariableColumns();
-  VariableToColumnMap newVarColMap;
+  VariableToColumnMap newVarColMap{allocator()};
 
   if (config_.payloadVariables_.isAll()) {
     newVarColMap = VariableToColumnMap{varColMap};
@@ -589,7 +583,7 @@ Result SpatialJoin::computeResult([[maybe_unused]] bool requestLaziness) {
 
 // ____________________________________________________________________________
 VariableToColumnMap SpatialJoin::computeVariableToColumnMap() const {
-  VariableToColumnMap variableToColumnMap;
+  VariableToColumnMap variableToColumnMap{allocator()};
   auto makeUndefCol = makePossiblyUndefinedColumn;
 
   if (!(childLeft_ || childRight_)) {
@@ -827,4 +821,71 @@ SpatialJoin::cloneWithBoundingBoxColumns() const {
       // Potentially unchanged child retrieved with `value_or`.
       left.value_or(childLeft_), right.value_or(childRight_),
       substitutesFilterOp_);
+}
+
+// _____________________________________________________________________________
+void SpatialJoin::copyWarningsTo(Operation& target) const {
+  auto warnings = getWarnings().rlock();
+  for (const auto& warning : *warnings) {
+    target.addWarning(warning);
+  }
+}
+
+// _____________________________________________________________________________
+std::optional<std::shared_ptr<QueryExecutionTree>>
+SpatialJoin::makeTreeWithStrippedColumns(
+    const std::set<Variable>& requestedVariables) const {
+  // Column stripping is only applied to completely planned trees, so both
+  // children must be present.
+  AD_CONTRACT_CHECK(isConstructed());
+
+  // The subtrees have to provide the requested variables plus the join
+  // variables and the precomputed bounding box columns (if present).
+  columnStrippingHelpers::VarsRequiredFromSubtree varsRequiredFromSubtree(
+      &requestedVariables);
+  for (const auto& joinVar : {config_.left_, config_.right_}) {
+    varsRequiredFromSubtree.add(joinVar);
+    auto [lowerLeft, upperRight] = getBoundingBoxColumnNames(joinVar);
+    varsRequiredFromSubtree.add(lowerLeft);
+    varsRequiredFromSubtree.add(upperRight);
+  }
+
+  // Strip the left and right subtree.
+  auto left = varsRequiredFromSubtree.stripSubtree(childLeft_);
+  auto right = varsRequiredFromSubtree.stripSubtree(childRight_);
+
+  // Restrict the payload variables to the requested variables that the right
+  // subtree provides (the right join variable is always part of the result and
+  // therefore never an explicit payload variable).
+  auto config = config_;
+  std::vector<Variable> payloadVariables;
+  for (const auto& var : requestedVariables) {
+    if (var != config_.right_ && right->getVariableColumns().contains(var) &&
+        (config_.payloadVariables_.isAll() ||
+         ad_utility::contains(config_.payloadVariables_.getVariables(), var))) {
+      payloadVariables.push_back(var);
+    }
+  }
+  config.payloadVariables_ = PayloadVariables{std::move(payloadVariables)};
+
+  // The distance column only has to be computed if it is requested.
+  if (config.distanceVariable_.has_value() &&
+      !ad_utility::contains(requestedVariables,
+                            config.distanceVariable_.value())) {
+    config.distanceVariable_ = std::nullopt;
+    config.distanceUnit_ = std::nullopt;
+  }
+
+  // Create the new `SpatialJoin` and copy the warnings of this one to it.
+  //
+  // NOTE: The new `SpatialJoin` also exports the join variables and all
+  // variables of the left subtree (including the bounding box columns), even if
+  // the parent did not request them. A `StripColumns` operation on top removes
+  // them.
+  auto newTree = ad_utility::makeExecutionTree<SpatialJoin>(
+      getExecutionContext(), std::move(config), std::optional{std::move(left)},
+      std::optional{std::move(right)}, substitutesFilterOp_);
+  copyWarningsTo(*(newTree->getRootOperation()));
+  return columnStrippingHelpers::addStripOperationIfNecessary(
+      getExecutionContext(), std::move(newTree), requestedVariables);
 }

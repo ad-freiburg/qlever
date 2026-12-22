@@ -53,6 +53,11 @@ constexpr auto iri = [](std::string_view s) {
 constexpr auto iriV = [](std::string_view s) {
   return TripleComponent::Iri::fromIrirefValidated(s);
 };
+
+// Create a `BlankNode` from its complete form (for example `_:g_5_0`).
+constexpr auto blankNode = [](std::string_view representation) {
+  return BlankNode::fromSparql(std::string{representation});
+};
 }  // namespace ad_utility::testing
 
 #endif  // QLEVER_TEST_UTIL_TRIPLECOMPONENTTESTHELPERS_H

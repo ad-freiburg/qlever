@@ -106,16 +106,17 @@ class UnicodeVocabulary {
       return {std::nullopt, std::nullopt};
     }
 
-    auto lb = lower_bound(prefix, SortLevel::PRIMARY);
-    auto transformed = _comparator.transformToFirstPossibleBiggerValue(
-        prefix, SortLevel::PRIMARY);
-
-    auto ub = lower_bound(transformed, SortLevel::PRIMARY);
-
     auto toOptionalIndex = [](const WordAndIndex& wi) {
       return wi.isEnd() ? std::nullopt : std::optional{wi.index()};
     };
 
+    auto lb = lower_bound(prefix, SortLevel::PRIMARY);
+    auto transformed = _comparator.transformToFirstPossibleBiggerValueOrNullopt(
+        prefix, SortLevel::PRIMARY);
+    if (!transformed.has_value()) {
+      return {toOptionalIndex(lb), std::nullopt};
+    }
+    auto ub = lower_bound(transformed.value(), SortLevel::PRIMARY);
     return {toOptionalIndex(lb), toOptionalIndex(ub)};
   }
 

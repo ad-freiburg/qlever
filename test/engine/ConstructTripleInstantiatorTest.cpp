@@ -262,6 +262,55 @@ TEST(InstantiateBatch, UnboundVariableDropsTriple) {
   EXPECT_EQ(result[0].object_.get(), result[1].object_.get());
 }
 
+// Test that a triple with a literal (stored in the vocabulary or encoded in the
+// `Id`) as subject or predicate, or with a blank node as predicate, is dropped
+// (SPARQL 1.1 Query §16.2). Literals and blank nodes as object, blank nodes as
+// subject, and IRIs in all positions are kept.
+TEST(InstantiateBatch, InvalidSubjectOrPredicateDropsTriple) {
+  // One column with a literal from the vocabulary, a literal encoded in the
+  // `Id`, an IRI, and a blank node.
+  const ColumnIndex col = 0;
+  EvaluatedVariableValues vals = {makeTerm("\"a\"@en"),
+                                  makeTerm("42", XSD_INT_TYPE),
+                                  makeTerm("<http://a>"), makeTerm("_:b")};
+  auto batchResult = BatchEvaluationResult{{{col, vals}}, 4};
+  auto iri = makeTerm("<http://p>");
+  PreprocessedConstructTemplate tmpl{.localVocabForConstants_ =
+                                         makeLocalVocab()};
+
+  // Three template triples with the variable as subject, predicate, and object
+  // (in this order).
+  tmpl.preprocessedTriples_ = {
+      {PrecomputedVariable{col}, PrecomputedConstant{iri},
+       PrecomputedConstant{iri}},
+      {PrecomputedConstant{iri}, PrecomputedVariable{col},
+       PrecomputedConstant{iri}},
+      {PrecomputedConstant{iri}, PrecomputedConstant{iri},
+       PrecomputedVariable{col}}};
+
+  // Of the twelve instantiated triples, the five that are not valid are
+  // dropped.
+  auto result = instantiateBatch(tmpl, batchResult, 0);
+  auto matchesWithObject = [](const std::string& o, const char* type) {
+    return ::testing::AllOf(
+        AD_FIELD(EvaluatedTriple, subject_,
+                 matchesEvaluatedTerm("<http://p>", nullptr)),
+        AD_FIELD(EvaluatedTriple, predicate_,
+                 matchesEvaluatedTerm("<http://p>", nullptr)),
+        AD_FIELD(EvaluatedTriple, object_, matchesEvaluatedTerm(o, type)));
+  };
+  EXPECT_THAT(
+      result,
+      ElementsAre(
+          matchesWithObject("\"a\"@en", nullptr),
+          matchesWithObject("42", XSD_INT_TYPE),
+          matchesEvaluatedTriple("<http://a>", "<http://p>", "<http://p>"),
+          matchesEvaluatedTriple("<http://p>", "<http://a>", "<http://p>"),
+          matchesEvaluatedTriple("<http://p>", "<http://p>", "<http://a>"),
+          matchesEvaluatedTriple("_:b", "<http://p>", "<http://p>"),
+          matchesEvaluatedTriple("<http://p>", "<http://p>", "_:b")));
+}
+
 // _____________________________________________________________________________
 TEST(InstantiateBatch, BlankNodeIdIncludesBatchOffset) {
   auto p = makeTerm("<http://p>");

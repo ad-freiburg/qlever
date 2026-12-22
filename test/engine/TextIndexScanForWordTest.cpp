@@ -13,6 +13,7 @@
 #include "../util/IdTableHelpers.h"
 #include "../util/IndexTestHelpers.h"
 #include "../util/OperationTestHelpers.h"
+#include "../util/VariableToColumnMapTestHelpers.h"
 #include "./TextIndexScanTestHelpers.h"
 #include "engine/operation/IndexScan.h"
 #include "engine/operation/TextIndexScanForWord.h"
@@ -188,10 +189,10 @@ TEST(TextIndexScanForWord, WordScanPrefix) {
 
   // Test if all columns are there and correct
   using enum ColumnIndexAndTypeInfo::UndefStatus;
-  VariableToColumnMap expectedVariables{
-      {Variable{"?text2"}, {0, AlwaysDefined}},
-      {Variable{"?ql_matchingword_text2_test"}, {1, AlwaysDefined}},
-      {Variable{"?ql_score_prefix_text2_test"}, {2, AlwaysDefined}}};
+  auto expectedVariables = makeVariableToColumnMap(
+      {{Variable{"?text2"}, {0, AlwaysDefined}},
+       {Variable{"?ql_matchingword_text2_test"}, {1, AlwaysDefined}},
+       {Variable{"?ql_score_prefix_text2_test"}, {2, AlwaysDefined}}});
   EXPECT_THAT(s2.getExternallyVisibleVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVariables));
 
@@ -468,6 +469,15 @@ TEST(TextIndexScanForWord, KnownEmpty) {
 
   TextIndexScanForWord s2{qec, Variable{"?text1"}, "nonExistentWord"};
   ASSERT_TRUE(s2.knownEmptyResult());
+
+  // The (empty) results can be computed and have the width announced by the
+  // operation (the index returns the score column also when there are no
+  // postings for a word that is not a prefix).
+  for (auto* scan : {&s1, &s2}) {
+    auto result = scan->computeResultOnlyForTesting();
+    EXPECT_EQ(result.idTableView().size(), 0);
+    EXPECT_EQ(result.idTableView().numColumns(), scan->getResultWidth());
+  }
 
   TextIndexScanForWord s3{qec, Variable{"?text1"}, "test"};
   ASSERT_TRUE(!s3.knownEmptyResult());

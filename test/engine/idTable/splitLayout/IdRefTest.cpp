@@ -224,6 +224,20 @@ TEST(IdRefTest, mutableRestrictedReferenceConvertsToConst) {
                                ConstRestricted>);
   static_assert(
       ql::concepts::totally_ordered_with<Restricted, ConstRestricted>);
+#ifdef QLEVER_CPP_17
+  // Also for the full references and `SplitLayoutId`, which for example
+  // `ql::ranges::lower_bound` of an `Id` in a column needs (see the
+  // `basic_common_reference` in `IdRef.h`). Not `Id`, which is the `ValueId`
+  // in the legacy layout.
+  static_assert(
+      std::is_same_v<ql::common_reference_t<const SplitLayoutId&, ConstIdRef>,
+                     ConstIdRef>);
+  static_assert(
+      std::is_same_v<ql::common_reference_t<SplitLayoutId&, IdRef>, IdRef>);
+  static_assert(
+      std::is_same_v<ql::common_reference_t<SplitLayoutId&, ConstIdRef>,
+                     ConstIdRef>);
+#endif
 
   for (const Id id : sampleIds()) {
     auto [datatype, payload] = getBitsCompat(id);
@@ -275,6 +289,33 @@ TEST(IdRefTest, conversionFromSplitLayoutId) {
   static_assert(ql::ranges::random_access_range<IdColumnRef>);
   static_assert(ql::ranges::random_access_range<ConstIdColumnRef>);
 }
+
+#ifdef QLEVER_CPP_17
+// Test that in C++17 mode the common reference of the restricted reference
+// that `*it` returns and an lvalue `SplitLayoutId` is the `IdRef`, or the
+// `ConstIdRef` if one of the two is const (see `basic_common_reference` in
+// `IdRef.h`).
+TEST(IdRefTest, commonReferenceWithSplitLayoutId) {
+  using Restricted = IdRef::Base;
+  using ConstRestricted = ConstIdRef::Base;
+
+  // Both mutable, in both orders.
+  static_assert(
+      std::is_same_v<ql::common_reference_t<Restricted&&, SplitLayoutId&>,
+                     IdRef>);
+  static_assert(
+      std::is_same_v<ql::common_reference_t<SplitLayoutId&, Restricted&&>,
+                     IdRef>);
+
+  // One of the two const.
+  static_assert(
+      std::is_same_v<ql::common_reference_t<Restricted&&, const SplitLayoutId&>,
+                     ConstIdRef>);
+  static_assert(
+      std::is_same_v<ql::common_reference_t<ConstRestricted&&, SplitLayoutId&>,
+                     ConstIdRef>);
+}
+#endif
 
 // The reference to an `Id` itself: the `IdRef` with `USE_SPLIT_LAYOUT`, where
 // the `Id` is the `SplitLayoutId`, and a plain `Id&` without it, because the

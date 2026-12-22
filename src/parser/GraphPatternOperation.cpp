@@ -9,39 +9,17 @@
 #include <absl/strings/str_cat.h>
 #include <absl/strings/str_join.h>
 
-#include <string_view>
 #include <vector>
 
 #include "parser/ParsedQuery.h"
 #include "parser/TripleComponent.h"
-#include "util/Exception.h"
 #include "util/Forward.h"
-#include "util/VariantRangeFilter.h"
 
 namespace parsedQuery {
 
 // _____________________________________________________________________________
 std::string SparqlValues::variablesToString() const {
   return absl::StrJoin(_variables, "\t", Variable::AbslFormatter);
-}
-
-// _____________________________________________________________________________
-std::string SparqlValues::valuesToString() const {
-  auto tripleComponentVectorAsValueTuple =
-      [](const std::vector<TripleComponent>& v) -> std::string {
-    return absl::StrCat(
-        "(",
-        absl::StrJoin(v, " ",
-                      [](std::string* out, const TripleComponent& tc) {
-                        out->append(tc.toString());
-                      }),
-        ")");
-  };
-  return absl::StrJoin(
-      _values, " ",
-      [&](std::string* out, const std::vector<TripleComponent>& v) {
-        out->append(tripleComponentVectorAsValueTuple(v));
-      });
 }
 
 // Small anonymous helper function that is used in the definition of the member

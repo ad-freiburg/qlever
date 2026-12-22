@@ -459,19 +459,37 @@ struct DerivedFromAlias : TemplateBase {
 };
 // A class that only indirectly derives from `Base`.
 struct IndirectlyDerived : Derived {};
+
+// Return the error message of the check that the comparison macros perform for
+// the class `T` with the optional base class `Base` and the `listedMembers`
+// (empty iff the check passes). Also check that the cheap condition of the
+// check (`comparedMembersAreValid`) agrees with the error message.
+template <typename T, typename... Base>
+consteval std::string_view checkComparedMembers(
+    std::string_view listedMembers) {
+  using namespace ql::reflection;
+  auto base = reflectionOfOptionalBase<Base...>();
+  auto message = comparedMembersErrorMessage(^^T, base, listedMembers);
+  if (comparedMembersAreValid(^^T, base, listedMembers) != message.empty()) {
+    throw "`comparedMembersAreValid` and `comparedMembersErrorMessage` "
+          "disagree";
+  }
+  return message;
+}
 }  // namespace reflectionCheck
 
 // Test the compile-time check of the DEFAULTED comparison macros, which is only
 // performed if C++26 reflection is supported.
 TEST(ThreeWayComparisonTest, ReflectionCheckOfComparedMembers) {
   using namespace reflectionCheck;
-  using ql::reflection::checkComparedMembers;
   // All members in declaration order, independent of the whitespace.
   static_assert(checkComparedMembers<TwoMembers>("a_, b_").empty());
   static_assert(checkComparedMembers<TwoMembers>("a_,b_").empty());
   static_assert(checkComparedMembers<TwoMembers>("a_,\n   b_").empty());
+  static_assert(checkComparedMembers<TwoMembers>("  a_ ,b_  ").empty());
   static_assert(checkComparedMembers<Template<int>>("t_, u_").empty());
   static_assert(checkComparedMembers<OtherBase>("").empty());
+  static_assert(checkComparedMembers<OtherBase>("  ").empty());
   static_assert(checkComparedMembers<Derived, Base>("c_").empty());
   static_assert(
       checkComparedMembers<DerivedFromAlias, TemplateBase>("v_").empty());
@@ -484,6 +502,17 @@ TEST(ThreeWayComparisonTest, ReflectionCheckOfComparedMembers) {
   EXPECT_THAT(checkComparedMembers<TwoMembers>("b_, a_"),
               HasSubstr("not exactly the data members"));
   EXPECT_THAT(checkComparedMembers<TwoMembers>("a_, b_, c_"),
+              HasSubstr("not exactly the data members"));
+  // Malformed lists of members.
+  EXPECT_THAT(checkComparedMembers<TwoMembers>("a_, b_,"),
+              HasSubstr("not exactly the data members"));
+  EXPECT_THAT(checkComparedMembers<TwoMembers>("a_,, b_"),
+              HasSubstr("not exactly the data members"));
+  EXPECT_THAT(checkComparedMembers<TwoMembers>("a_ b_"),
+              HasSubstr("not exactly the data members"));
+  EXPECT_THAT(checkComparedMembers<TwoMembers>(""),
+              HasSubstr("not exactly the data members"));
+  EXPECT_THAT(checkComparedMembers<OtherBase>(","),
               HasSubstr("not exactly the data members"));
   EXPECT_THAT(checkComparedMembers<Template<int>>("t_"),
               HasSubstr("`reflectionCheck::Template<int>`"));

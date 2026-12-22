@@ -71,6 +71,15 @@ auto entitiesAndGraphs(const IdTable& table) {
         return entityAndGraph(table[row], table.numColumns());
       });
 }
+
+// The permutations from which `EmptyPath::scanIndex` reads the subjects (resp.
+// the objects) of the knowledge graph, in the order of preference.
+IndexImpl::PermutationList subjectPermutations() {
+  return {Permutation::SPO, Permutation::SOP};
+}
+IndexImpl::PermutationList objectPermutations() {
+  return {Permutation::OPS, Permutation::OSP};
+}
 }  // namespace
 
 // _____________________________________________________________________________
@@ -185,9 +194,13 @@ uint64_t EmptyPath::getSizeEstimateBeforeLimit() {
     return child().getSizeEstimate();
   }
   const auto& index = getIndex();
+  // If the number of distinct subjects (objects) is not known, the number of
+  // triples is an upper bound.
+  Index::NumNormalAndInternal numTriples = index.numTriples();
   // We don't know how much the subjects and the objects overlap, so we use the
   // (pessimistic) upper bound for the size of their union.
-  return index.numDistinctSubjects().normal + index.numDistinctObjects().normal;
+  return index.numDistinctSubjects().value_or(numTriples).normal +
+         index.numDistinctObjects().value_or(numTriples).normal;
 }
 
 // _____________________________________________________________________________
@@ -256,7 +269,7 @@ VariableToColumnMap EmptyPath::computeVariableToColumnMap() const {
 }
 
 // _____________________________________________________________________________
-bool EmptyPath::columnOriginatesFromGraphOrUndef(
+bool EmptyPath::columnContainsOnlyKnowledgeGraphNodes(
     const Variable& variable) const {
   AD_CONTRACT_CHECK(getExternallyVisibleVariableColumns().contains(variable));
   // The values of this column are subjects or objects of the knowledge graph.
@@ -264,11 +277,11 @@ bool EmptyPath::columnOriginatesFromGraphOrUndef(
   // read from the index, but in RDF only subjects and objects are considered
   // nodes, so a graph name that occurs neither as a subject nor as an object
   // still has to be matched against the knowledge graph (see
-  // `IndexScan::columnOriginatesFromGraphOrUndef`).
+  // `IndexScan::columnContainsOnlyKnowledgeGraphNodes`).
   if (variable == variable_) {
     return true;
   }
-  return Operation::columnOriginatesFromGraphOrUndef(variable);
+  return Operation::columnContainsOnlyKnowledgeGraphNodes(variable);
 }
 
 // _____________________________________________________________________________
@@ -283,9 +296,19 @@ std::unique_ptr<Operation> EmptyPath::cloneImpl() const {
 }
 
 // _____________________________________________________________________________
+bool EmptyPath::hasSubjectAndObjectPermutations(const IndexImpl& index) {
+  return ql::ranges::all_of(
+      std::array{subjectPermutations(), objectPermutations()},
+      [&index](const IndexImpl::PermutationList& permutations) {
+        return index.firstLoadedPermutation(permutations) != nullptr;
+      });
+}
+
+// _____________________________________________________________________________
 cppcoro::generator<IdTable> EmptyPath::scanIndex(
     std::optional<std::vector<Id>> idFilter) const {
   const IndexImpl& index = getIndex().getImpl();
+  AD_CONTRACT_CHECK(hasSubjectAndObjectPermutations(index));
   // A scan specification that doesn't fix any of the three columns, such that
   // we get all the subjects (resp. objects) of the knowledge graph.
   auto scanSpec =
@@ -296,10 +319,10 @@ cppcoro::generator<IdTable> EmptyPath::scanIndex(
   // The `LazyScanMetadata` of the generators is not used here, so we simply
   // type-erase them.
   auto scan = [this, &index, &scanSpec, addGraphColumn](
-                  Permutation::Enum permutation,
+                  const IndexImpl::PermutationList& permutations,
                   std::optional<std::vector<Id>> ids) {
     return ad_utility::InputRangeTypeErased<IdTable>{
-        index.getPermutation(permutation)
+        index.getFirstLoadedPermutation(permutations)
             .getDistinctCol0Ids(scanSpec, addGraphColumn, std::move(ids),
                                 cancellationHandle(), locatedTriplesState(),
                                 executor())};
@@ -314,8 +337,8 @@ cppcoro::generator<IdTable> EmptyPath::scanIndex(
   };
   // Separate statements, because the second scan moves out of `idFilter` and
   // argument evaluation order is unspecified.
-  auto subjectRows = rows(scan(Permutation::SPO, idFilter));
-  auto objectRows = rows(scan(Permutation::OPS, std::move(idFilter)));
+  auto subjectRows = rows(scan(subjectPermutations(), idFilter));
+  auto objectRows = rows(scan(objectPermutations(), std::move(idFilter)));
   // Merge the distinct subjects and the distinct objects. Both ranges are
   // sorted and free of duplicates, so `set_union` yields each row exactly once.
   auto merged =

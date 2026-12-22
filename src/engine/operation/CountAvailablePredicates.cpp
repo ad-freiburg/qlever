@@ -57,7 +57,7 @@ qlm::vector<ColumnIndex> CountAvailablePredicates::resultSortedOn() const {
 // _____________________________________________________________________________
 VariableToColumnMap CountAvailablePredicates::computeVariableToColumnMap()
     const {
-  VariableToColumnMap varCols;
+  VariableToColumnMap varCols{allocator()};
   auto col = makeAlwaysDefinedColumn;
   varCols[predicateVariable_] = col(0);
   varCols[countVariable_] = col(1);
@@ -135,11 +135,6 @@ Result CountAvailablePredicates::computeResult(
         !indexScan->object().isVariable()) {
       return false;
     }
-    // Note: `HAS_PATTERN_PREDICATE` is a `std::string_view`, so it has to be
-    // explicitly turned into an `Iri` before the comparison. Comparing it
-    // directly would convert it into the `std::string` alternative of the
-    // `TripleComponent` variant, which never compares equal to the `Iri`
-    // alternative that the scan holds.
     TripleComponent hasPattern{
         TripleComponent::Iri::fromIriref(HAS_PATTERN_PREDICATE)};
     return indexScan->predicate() == hasPattern;

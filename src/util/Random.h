@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstring>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -35,6 +36,16 @@ CPP_template(typename Int)(requires std::is_integral_v<Int> &&
                                  (sizeof(Int) <= sizeof(uint64_t)))
 class FastRandomIntGenerator {
  public:
+  // The interface of a uniform random bit generator, so that the generator can
+  // be used with the distributions of the standard library, for example
+  // `std::uniform_int_distribution`.
+  //
+  // NOTE: The standard requires the `result_type` to be unsigned for this, so
+  // only use an unsigned `Int` with a distribution.
+  using result_type = Int;
+  static constexpr Int min() { return std::numeric_limits<Int>::min(); }
+  static constexpr Int max() { return std::numeric_limits<Int>::max(); }
+
   explicit FastRandomIntGenerator(
       RandomSeed seed = RandomSeed::make(std::random_device{}())) {
     // Randomly initialize the shuffleTable

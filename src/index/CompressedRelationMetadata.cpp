@@ -32,9 +32,9 @@ static std::array<Id, 3> getMaskedTriple(
       return {triple.col0Id_, undefined, undefined};
     case 0:
       return {undefined, undefined, undefined};
-    default:
+    default:  // LCOV_EXCL_LINE
       // ignoreIndex out of bound.
-      AD_FAIL();
+      AD_FAIL();  // LCOV_EXCL_LINE
   }
 }
 

@@ -19,11 +19,13 @@
 #include "../printers/PayloadVariablePrinters.h"
 #include "../printers/VariablePrinters.h"
 #include "../printers/VariableToColumnMapPrinters.h"
+#include "../util/ColumnStrippingTestHelpers.h"
 #include "../util/GTestHelpers.h"
 #include "../util/IdTableHelpers.h"
 #include "../util/IndexTestHelpers.h"
 #include "../util/LocalVocabTestHelpers.h"
 #include "../util/RuntimeParametersTestHelpers.h"
+#include "../util/VariableToColumnMapTestHelpers.h"
 #include "./SpatialJoinTestHelpers.h"
 #include "./ValuesForTesting.h"
 #include "engine/ExportQueryExecutionTrees.h"
@@ -35,6 +37,7 @@
 #include "engine/operation/IndexScan.h"
 #include "engine/operation/Join.h"
 #include "engine/operation/SpatialJoin.h"
+#include "engine/operation/StripColumns.h"
 #include "global/Constants.h"
 #include "global/Id.h"
 #include "index/ExportIds.h"
@@ -553,7 +556,7 @@ class SpatialJoinVarColParamTest
                             bool addDist, bool withObj, bool withName,
                             bool withGeo) -> VariableToColumnMap {
       size_t currentColumn = 0;
-      VariableToColumnMap expected;
+      auto expected = makeVariableToColumnMap();
 
       auto addV = [&](std::vector<V> vec, bool right = false) {
         for (auto v : vec) {
@@ -750,11 +753,11 @@ TEST(SpatialJoinVarColTest, ChildResultWidth) {
   // The `SpatialJoin`'s `VariableToColumnMap` is expected to include all named
   // columns from the left child and from the right child only the requested
   // ones.
-  VariableToColumnMap expectedVarToCol{
+  auto expectedVarToCol = makeVariableToColumnMap({
       {V{"?a"}, makeAlwaysDefinedColumn(0)},
       {V{"?b"}, makeAlwaysDefinedColumn(1)},
       {V{"?c"}, makeAlwaysDefinedColumn(2)},
-  };
+  });
   EXPECT_THAT(spatialJoin->getVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVarToCol));
 }
@@ -802,11 +805,11 @@ TEST(SpatialJoinVarColTest, InvisibleColumnsAndWithinSwap) {
 
   // We expect the three visible columns (two join cols and the payload column)
   // to be in the result, but not the invisible column.
-  VariableToColumnMap expectedVarToCol{
+  auto expectedVarToCol = makeVariableToColumnMap({
       {Variable{"?a"}, makeAlwaysDefinedColumn(0)},
       {Variable{"?b"}, makeAlwaysDefinedColumn(1)},
       {Variable{"?c"}, makeAlwaysDefinedColumn(2)},
-  };
+  });
   EXPECT_THAT(spatialJoin->getVariableColumns(),
               ::testing::UnorderedElementsAreArray(expectedVarToCol));
 
@@ -1220,16 +1223,11 @@ class SpatialJoinMultiplicityAndSizeEstimateTest
           auto multiplicityChild = inputChild->getMultiplicity(colIndex);
           auto sizeEstimateChild = inputChild->getSizeEstimate();
           double distinctnessChild = sizeEstimateChild / multiplicityChild;
-          auto mult = spatialJoin->getMultiplicity(i);
-          auto sizeEst = std::pow(sizeEstimateChild, 2);
-          double distinctness = sizeEst / mult;
-          // multiplicity, distinctness and size are related via the formula
-          // size = distinctness * multiplicity. Therefore if we have two of
-          // them, we can calculate the third one. Here we check, that this
-          // formula holds true. The distinctness must not change after the
-          // operation, the other two variables can change. Therefore we check
-          // the correctness via distinctness.
-          ASSERT_NEAR(distinctnessChild, distinctness, doubleBound);
+          // The number of distinct values does not change, so the
+          // multiplicity is the size estimate divided by it (at least one).
+          double size = spatialJoin->getSizeEstimate();
+          ASSERT_NEAR(spatialJoin->getMultiplicity(i),
+                      std::max(1.0, size / distinctnessChild), doubleBound);
         }
       }
     } else {
@@ -1322,10 +1320,12 @@ class SpatialJoinMultiplicityAndSizeEstimateTest
         spatialJoin = static_cast<SpatialJoin*>(spJoin2.get());
         auto varColsMap = spatialJoin->getExternallyVisibleVariableColumns();
 
-        assertMultiplicity(subj1.getVariable(), 4.2, spatialJoin, varColsMap);
-        assertMultiplicity(obj1.getVariable(), 3.0, spatialJoin, varColsMap);
-        assertMultiplicity(subj2.getVariable(), 4.2, spatialJoin, varColsMap);
-        assertMultiplicity(obj2.getVariable(), 3.0, spatialJoin, varColsMap);
+        // The size estimate of the `SpatialJoin` is below the numbers of
+        // distinct values, so each multiplicity is one.
+        assertMultiplicity(subj1.getVariable(), 1, spatialJoin, varColsMap);
+        assertMultiplicity(obj1.getVariable(), 1, spatialJoin, varColsMap);
+        assertMultiplicity(subj2.getVariable(), 1, spatialJoin, varColsMap);
+        assertMultiplicity(obj2.getVariable(), 1, spatialJoin, varColsMap);
         ASSERT_TRUE(
             spatialJoin->onlyForTestingGetDistanceVariable().has_value());
         assertMultiplicity(Variable{"?distanceForTesting"}, 1, spatialJoin,
@@ -1354,6 +1354,42 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Combine(::testing::Bool(),
                        ::testing::Values(MultiplicityOrSizeEst::Multiplicity,
                                          MultiplicityOrSizeEst::SizeEstimate)));
+
+// Test that a column of a `SpatialJoin` has as many distinct values as in its
+// child, also when the child has more than 2^32 rows.
+TEST(SpatialJoin, MultiplicityKeepsNumberOfDistinctValues) {
+  auto* qec = ad_utility::testing::getQec();
+  auto child = [qec](Variable variable, size_t size, float multiplicity) {
+    auto values = std::make_shared<ValuesForTesting>(
+        qec, makeIdTableFromVector({{1}}),
+        std::vector<std::optional<Variable>>{std::move(variable)}, false,
+        std::vector<ColumnIndex>{}, makeLocalVocab(), multiplicity);
+    values->sizeEstimate() = size;
+    return std::make_shared<QueryExecutionTree>(qec, std::move(values));
+  };
+
+  // A left child with 10^10 rows and 10^5 distinct values, and a right child
+  // with 10^3 rows and as many distinct values.
+  auto spatialJoin = ad_utility::makeExecutionTree<SpatialJoin>(
+      qec,
+      SpatialJoinConfiguration{
+          LibSpatialJoinConfig{SpatialJoinType::INTERSECTS}, Variable{"?a"},
+          Variable{"?b"}, std::nullopt, PayloadVariables::all(),
+          SpatialJoinAlgorithm::LIBSPATIALJOIN},
+      child(Variable{"?a"}, 10'000'000'000, 100'000),
+      child(Variable{"?b"}, 1'000, 1));
+  auto& op = *spatialJoin->getRootOperation();
+
+  // The size estimate is 10^10 * 10^3 / 1000 = 10^10, so the columns have the
+  // multiplicities 10^10 / 10^5 and 10^10 / 10^3.
+  EXPECT_EQ(op.getSizeEstimate(), 10'000'000'000);
+  EXPECT_FLOAT_EQ(
+      op.getMultiplicity(spatialJoin->getVariableColumn(Variable{"?a"})),
+      100'000);
+  EXPECT_FLOAT_EQ(
+      op.getMultiplicity(spatialJoin->getVariableColumn(Variable{"?b"})),
+      10'000'000);
+}
 
 }  // namespace getMultiplicityAndSizeEstimate
 
@@ -1440,6 +1476,57 @@ TEST(SpatialJoin, InvalidGeometriesAreExcludedFromNonEmptyCheck) {
               Contains(HasSubstr(
                   "Spatial Join of ?a and ?b using contains: skipped rows with "
                   "invalid or unsupported geometry literals (?b: 2)")));
+}
+
+// Test that the size estimate of a `SpatialJoin` saturates at a quarter of the
+// largest `uint64_t` if the product of the size estimates of its children is
+// larger than that.
+TEST(SpatialJoin, SizeEstimateSaturates) {
+  auto* qec = ad_utility::testing::getQec();
+  constexpr auto max = std::numeric_limits<uint64_t>::max();
+  constexpr auto saturated = max / 4;
+
+  // Two children with one point each. Return a `SpatialJoin` of them (with at
+  // most `maxResults` results per row of the left child if specified) after
+  // setting their size estimates to `sizeLeft` and `sizeRight`.
+  auto makeSpatialJoin = [&](uint64_t sizeLeft, uint64_t sizeRight,
+                             std::optional<size_t> maxResults = std::nullopt) {
+    auto makeChild = [&](std::string variable, uint64_t sizeEstimate) {
+      auto child = ad_utility::makeExecutionTree<ValuesForTesting>(
+          qec, makeIdTableFromVector({{ValueId::makeFromGeoPoint({0, 0})}}),
+          std::vector<std::optional<Variable>>{Variable{std::move(variable)}});
+      std::dynamic_pointer_cast<ValuesForTesting>(child->getRootOperation())
+          ->sizeEstimate() = sizeEstimate;
+      return child;
+    };
+    auto task =
+        maxResults.has_value()
+            ? SpatialJoinTask{NearestNeighborsConfig{maxResults.value(),
+                                                     std::nullopt}}
+            : SpatialJoinTask{LibSpatialJoinConfig{SpatialJoinType::CONTAINS}};
+    return ad_utility::makeExecutionTree<SpatialJoin>(
+        qec,
+        SpatialJoinConfiguration{
+            std::move(task), Variable{"?a"}, Variable{"?b"}, std::nullopt,
+            PayloadVariables::all(),
+            maxResults.has_value() ? SpatialJoinAlgorithm::S2_GEOMETRY
+                                   : SpatialJoinAlgorithm::LIBSPATIALJOIN},
+        makeChild("?a", sizeLeft), makeChild("?b", sizeRight));
+  };
+
+  // A product that fits is divided by the constant of the estimate.
+  EXPECT_EQ(makeSpatialJoin(1'000'000, 1'000'000)->getSizeEstimate(),
+            1'000'000'000'000 / SPATIAL_JOIN_MAX_DIST_SIZE_ESTIMATE);
+
+  // The product of the numbers of geometries of OSM saturates (it is
+  // `1.5 * 10^20`, which wrapped around to a much smaller number before).
+  constexpr uint64_t numGeometries = 12'263'925'132;
+  EXPECT_EQ(makeSpatialJoin(numGeometries, numGeometries)->getSizeEstimate(),
+            saturated / SPATIAL_JOIN_MAX_DIST_SIZE_ESTIMATE);
+
+  // The same for the estimate with a maximum number of results per row.
+  EXPECT_EQ(makeSpatialJoin(1'000, 1'000, 5)->getSizeEstimate(), 5'000);
+  EXPECT_EQ(makeSpatialJoin(max / 2, 1'000, 5)->getSizeEstimate(), saturated);
 }
 
 // Test that no geometry of the larger side is added if the smaller side has no
@@ -1626,6 +1713,259 @@ TEST(SpatialJoin, libspatialjoinResultExceedsMemoryLimit) {
       std::dynamic_pointer_cast<SpatialJoin>(tree->getRootOperation());
   EXPECT_THROW(spatialJoin->computeResult(false),
                ad_utility::detail::AllocationExceedsLimitException);
+}
+
+// Test that `makeTreeWithStrippedColumns` strips the subtrees to the requested
+// variables plus the join variables and the bounding box columns, restricts the
+// payload variables and the distance column to the requested variables, and
+// adds a `StripColumns` for the variables that the parent did not request.
+TEST(SpatialJoin, makeTreeWithStrippedColumns) {
+  using ::column_stripping_test_helpers::hasVariables;
+  using ::column_stripping_test_helpers::isStrippedColumns;
+  using V = Variable;
+  auto* qec = ad_utility::testing::getQec();
+  auto I = ad_utility::testing::IntId;
+  auto p1 = ValueId::makeFromGeoPoint({1, 1});
+  auto p2 = ValueId::makeFromGeoPoint({50, 50});
+  auto q1 = ValueId::makeFromGeoPoint({1, 1});
+  auto q2 = ValueId::makeFromGeoPoint({50, 50.005});
+  auto [lowerLeft, upperRight] =
+      SpatialJoin::getBoundingBoxColumnNames(V{"?geo_a"});
+
+  // The left subtree with the geometry `?geo_a` and the variables `?b` and
+  // `?x`.
+  auto leftSubtree = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{p2, I(2), I(8)}, {p1, I(1), I(7)}}),
+      std::vector<std::optional<V>>{V{"?geo_a"}, V{"?b"}, V{"?x"}});
+  // The right subtree with the geometry `?geo_c` and the variables `?d` and
+  // `?e`. The matching rows are in a different order than in the left subtree,
+  // so that wrongly combined rows are detected.
+  auto rightSubtree = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{q1, I(3), I(4)}, {q2, I(5), I(6)}}),
+      std::vector<std::optional<V>>{V{"?geo_c"}, V{"?d"}, V{"?e"}});
+  // A left subtree that additionally provides bounding box columns for
+  // `?geo_a`.
+  auto leftSubtreeWithBoundingBoxes =
+      ad_utility::makeExecutionTree<ValuesForTesting>(
+          qec,
+          makeIdTableFromVector(
+              {{p2, I(2), I(8), p2, p2}, {p1, I(1), I(7), p1, p1}}),
+          std::vector<std::optional<V>>{V{"?geo_a"}, V{"?b"}, V{"?x"},
+                                        lowerLeft, upperRight});
+
+  // Return the rows of the result of `tree`, restricted to `variables`.
+  auto getRows = [](const QueryExecutionTree& tree,
+                    const std::vector<V>& variables) {
+    auto result = tree.getResult();
+    const auto& table = result->idTableView();
+    std::vector<std::vector<Id>> rows(table.numRows());
+    for (const auto& variable : variables) {
+      auto column = tree.getVariableColumn(variable);
+      for (size_t i = 0; i < table.numRows(); ++i) {
+        rows[i].push_back(table(i, column));
+      }
+    }
+    return rows;
+  };
+
+  // Strip the columns of a `SpatialJoin` with a maximum distance of 1000
+  // meters, so the result consists of the pairs (`p1`, `q1`) and (`p2`, `q2`).
+  // Also check that the result is the same as that of the original
+  // `SpatialJoin`, projected to the remaining variables.
+  auto strip = [&](std::set<V> requestedVariables,
+                   PayloadVariables payloadVariables = PayloadVariables::all(),
+                   std::optional<V> distanceVariable = std::nullopt,
+                   std::shared_ptr<QueryExecutionTree> left = nullptr,
+                   std::shared_ptr<QueryExecutionTree> right = nullptr,
+                   bool useLibspatialjoin = false) {
+    SpatialJoinConfiguration config{MaxDistanceConfig{1000}, V{"?geo_a"},
+                                    V{"?geo_c"}, distanceVariable,
+                                    std::move(payloadVariables)};
+    if (distanceVariable.has_value()) {
+      config.distanceUnit_ = UnitOfMeasurement::KILOMETERS;
+    }
+    if (useLibspatialjoin) {
+      config.task_ = LibSpatialJoinConfig{SpatialJoinType::WITHIN_DIST, 1000,
+                                          std::nullopt};
+      config.algo_ = SpatialJoinAlgorithm::LIBSPATIALJOIN;
+    }
+    auto original = ad_utility::makeExecutionTree<SpatialJoin>(
+        qec, std::move(config), left != nullptr ? left : leftSubtree,
+        right != nullptr ? right : rightSubtree);
+    original->getRootOperation()->addWarning("test warning");
+    auto tree = original->getRootOperation()->makeTreeWithStrippedColumns(
+        requestedVariables);
+    AD_CONTRACT_CHECK(tree.has_value() && tree.value() != nullptr);
+
+    std::vector<V> variables;
+    for (const auto& [variable, column] : tree.value()->getVariableColumns()) {
+      variables.push_back(variable);
+    }
+    auto expectedRows = getRows(*original, variables);
+    EXPECT_EQ(expectedRows.size(), 2);
+    EXPECT_THAT(getRows(*tree.value(), variables),
+                ::testing::UnorderedElementsAreArray(expectedRows));
+    return std::move(tree).value();
+  };
+
+  // Return the payload variables of the `SpatialJoin` at the root of `tree`.
+  auto getPayloadVariables = [](const QueryExecutionTree& tree) {
+    auto spatialJoin =
+        std::dynamic_pointer_cast<SpatialJoin>(tree.getRootOperation());
+    AD_CONTRACT_CHECK(spatialJoin != nullptr);
+    return spatialJoin->onlyForTestingGetPayloadVariables();
+  };
+
+  // `?geo_a`, `?b`, `?geo_c` and `?d` requested: `?x` and `?e` are stripped,
+  // the warnings are kept.
+  //
+  // NOTE: `ValuesForTesting` doesn't implement `makeTreeWithStrippedColumns`,
+  // so a stripped subtree is a `StripColumns`, which orders its columns by the
+  // variable names (`?b` before `?geo_a` and `?d` before `?geo_c`).
+  {
+    std::set<V> requestedVariables = {V{"?geo_a"}, V{"?b"}, V{"?geo_c"},
+                                      V{"?d"}};
+    auto tree = strip(requestedVariables);
+    EXPECT_THAT(tree.get(),
+                isStrippedColumns<SpatialJoin>(
+                    {V{"?geo_a"}, V{"?b"}, V{"?geo_c"}, V{"?d"}},
+                    matchesIdTableFromVector(
+                        {{I(1), p1, I(3), q1}, {I(2), p2, I(5), q2}})));
+    // `PayloadVariables::all()` is replaced by the requested variable `?d` of
+    // the right subtree (without the right join variable).
+    EXPECT_EQ(getPayloadVariables(*tree), PayloadVariables{{V{"?d"}}});
+    EXPECT_THAT(tree->getRootOperation()->collectWarnings(),
+                ::testing::Contains("test warning"));
+  }
+
+  // `?b` and `?d` requested: the `SpatialJoin` keeps the join variables
+  // `?geo_a` and `?geo_c`, a `StripColumns` on top removes them. The warnings
+  // are kept on the new `SpatialJoin`, so they are also found from the root.
+  {
+    auto tree = strip({V{"?b"}, V{"?d"}});
+    EXPECT_THAT(tree.get(),
+                isStrippedColumns<StripColumns>(
+                    {V{"?b"}, V{"?d"}},
+                    matchesIdTableFromVector({{I(1), I(3)}, {I(2), I(5)}})));
+    EXPECT_THAT(tree->getRootOperation()->collectWarnings(),
+                ::testing::Contains("test warning"));
+    EXPECT_THAT(tree->getRootOperation()->getChildren().at(0),
+                isStrippedColumns<SpatialJoin>(
+                    {V{"?geo_a"}, V{"?b"}, V{"?geo_c"}, V{"?d"}},
+                    matchesIdTableFromVector(
+                        {{I(1), p1, I(3), q1}, {I(2), p2, I(5), q2}})));
+    EXPECT_THAT(
+        tree->getRootOperation()->getChildren().at(0)->collectWarnings(),
+        ::testing::Contains("test warning"));
+    EXPECT_EQ(
+        getPayloadVariables(*(tree->getRootOperation()->getChildren().at(0))),
+        PayloadVariables{{V{"?d"}}});
+  }
+
+  // Only `?e` is a payload variable: the requested variable `?d` of the right
+  // subtree is not part of the result, because it is not part of the payload.
+  {
+    auto tree = strip({V{"?geo_a"}, V{"?geo_c"}, V{"?d"}, V{"?e"}},
+                      PayloadVariables{{V{"?e"}}});
+    EXPECT_THAT(
+        tree.get(),
+        isStrippedColumns<SpatialJoin>(
+            {V{"?geo_a"}, V{"?geo_c"}, V{"?e"}},
+            matchesIdTableFromVector({{p1, q1, I(4)}, {p2, q2, I(6)}})));
+    EXPECT_EQ(getPayloadVariables(*tree), PayloadVariables{{V{"?e"}}});
+  }
+
+  // `?d` and `?e` are payload variables, but only `?d` is requested: `?e` is
+  // stripped from the right subtree and removed from the payload variables.
+  {
+    auto cleanup = setRuntimeParameterForTest<
+        &RuntimeParameters::throwOnUnboundVariables_>(true);
+    auto tree = strip({V{"?geo_a"}, V{"?geo_c"}, V{"?d"}},
+                      PayloadVariables{{V{"?d"}, V{"?e"}}});
+    EXPECT_THAT(
+        tree.get(),
+        isStrippedColumns<SpatialJoin>(
+            {V{"?geo_a"}, V{"?geo_c"}, V{"?d"}},
+            matchesIdTableFromVector({{p1, I(3), q1}, {p2, I(5), q2}})));
+    EXPECT_EQ(getPayloadVariables(*tree), PayloadVariables{{V{"?d"}}});
+  }
+
+  // The distance variable is not requested: the distance is not computed.
+  {
+    auto tree =
+        strip({V{"?geo_a"}, V{"?geo_c"}}, PayloadVariables::all(), V{"?dist"});
+    EXPECT_THAT(tree.get(),
+                isStrippedColumns<SpatialJoin>(
+                    {V{"?geo_a"}, V{"?geo_c"}},
+                    matchesIdTableFromVector({{p1, q1}, {p2, q2}})));
+    EXPECT_FALSE(getPayloadVariables(*tree).isAll());
+    EXPECT_TRUE(getPayloadVariables(*tree).empty());
+  }
+
+  // The distance variable is requested: the distance is computed. The values
+  // are compared to the original `SpatialJoin` in `strip`.
+  {
+    auto tree = strip({V{"?geo_a"}, V{"?geo_c"}, V{"?dist"}},
+                      PayloadVariables::all(), V{"?dist"});
+    EXPECT_THAT(tree.get(),
+                isStrippedColumns<SpatialJoin>(
+                    {V{"?geo_a"}, V{"?geo_c"}, V{"?dist"}}, ::testing::_));
+  }
+
+  // The bounding box columns are not requested, but kept for the
+  // `SpatialJoin`; a `StripColumns` on top removes them.
+  {
+    auto tree = strip({V{"?b"}}, PayloadVariables::all(), std::nullopt,
+                      leftSubtreeWithBoundingBoxes);
+    EXPECT_THAT(tree.get(),
+                isStrippedColumns<StripColumns>(
+                    {V{"?b"}}, matchesIdTableFromVector({{I(1)}, {I(2)}})));
+    EXPECT_THAT(tree->getRootOperation()->getChildren().at(0),
+                hasVariables({V{"?geo_a"}, V{"?b"}, lowerLeft, upperRight,
+                              V{"?geo_c"}}));
+  }
+
+  // With `LIBSPATIALJOIN` and bounding box columns on both sides, the new
+  // `SpatialJoin` still finds the bounding box columns in its stripped
+  // children. They are now the first two columns (see the note on the order
+  // above) instead of the columns 3 and 4.
+  //
+  // NOTE: The indices have to be checked explicitly, because the bounding boxes
+  // don't affect the result for points. The result itself is only checked in
+  // `strip`, because the order of the rows is not deterministic here.
+  {
+    auto [lowerLeftRight, upperRightRight] =
+        SpatialJoin::getBoundingBoxColumnNames(V{"?geo_c"});
+    auto rightSubtreeWithBoundingBoxes =
+        ad_utility::makeExecutionTree<ValuesForTesting>(
+            qec,
+            makeIdTableFromVector(
+                {{q1, I(3), I(4), q1, q1}, {q2, I(5), I(6), q2, q2}}),
+            std::vector<std::optional<V>>{V{"?geo_c"}, V{"?d"}, V{"?e"},
+                                          lowerLeftRight, upperRightRight});
+    auto tree = strip({V{"?b"}, V{"?d"}}, PayloadVariables::all(), std::nullopt,
+                      leftSubtreeWithBoundingBoxes,
+                      rightSubtreeWithBoundingBoxes, true);
+    EXPECT_THAT(tree.get(), isStrippedColumns<StripColumns>({V{"?b"}, V{"?d"}},
+                                                            ::testing::_));
+    const auto* child = tree->getRootOperation()->getChildren().at(0);
+    auto newJoin =
+        std::dynamic_pointer_cast<SpatialJoin>(child->getRootOperation());
+    ASSERT_NE(newJoin, nullptr);
+    EXPECT_EQ(newJoin->getAlgorithm(), SpatialJoinAlgorithm::LIBSPATIALJOIN);
+    SpatialJoinBoundingBoxColumns firstTwoColumns{{0, 1}};
+    EXPECT_EQ(newJoin->onlyForTestingGetLibspatialjoinBoundingBoxCols(),
+              std::pair(firstTwoColumns, firstTwoColumns));
+  }
+
+  // A `SpatialJoin` that lacks a child cannot be stripped.
+  {
+    SpatialJoin incomplete{qec,
+                           SpatialJoinConfiguration{MaxDistanceConfig{1000},
+                                                    V{"?geo_a"}, V{"?geo_c"}},
+                           leftSubtree, std::nullopt};
+    EXPECT_ANY_THROW(incomplete.makeTreeWithStrippedColumns({V{"?b"}}));
+  }
 }
 
 }  // anonymous namespace

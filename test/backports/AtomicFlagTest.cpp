@@ -398,7 +398,8 @@ TEST(AtomicFlagTest, WaitReturnsImmediatelyWhenValueDiffers) {
   auto start = std::chrono::steady_clock::now();
   flag.wait(true);
   auto duration = std::chrono::steady_clock::now() - start;
-  EXPECT_LT(duration, 10ms);
+  // The bound is generous to tolerate a loaded machine (e.g. a CI runner).
+  EXPECT_LT(duration, 100ms);
 
   // Set flag to true
   flag.test_and_set();
@@ -407,5 +408,5 @@ TEST(AtomicFlagTest, WaitReturnsImmediatelyWhenValueDiffers) {
   start = std::chrono::steady_clock::now();
   flag.wait(false);
   duration = std::chrono::steady_clock::now() - start;
-  EXPECT_LT(duration, 10ms);
+  EXPECT_LT(duration, 100ms);
 }

@@ -13,7 +13,7 @@
 
 #include "backports/StartsWithAndEndsWith.h"
 #include "engine/CallFixedSize.h"
-#include "engine/ExportQueryExecutionTrees.h"
+#include "engine/ResultPrefix.h"
 #include "engine/VariableToColumnMap.h"
 #include "engine/binaryExport/BinaryImport.h"
 #include "engine/operation/Sort.h"
@@ -50,13 +50,24 @@ bool Service::isDeterministicImpl() const {
 // ____________________________________________________________________________
 qlm::string Service::getCacheKeyImpl() const {
   if (getRuntimeParameter<&RuntimeParameters::cacheServiceResults_>()) {
+    // The visible variables are part of the key, because
+    // `makeTreeWithStrippedColumns` creates a `Service` with the same graph
+    // pattern but fewer variables.
     return qlm::StrCat(
         allocator(), "SERVICE ", parsedServiceClause_.silent_ ? "SILENT " : "",
         parsedServiceClause_.serviceIri_.toStringRepresentation(), " {\n",
-        parsedServiceClause_.prologue_, "\n",
-        parsedServiceClause_.graphPatternAsString_, "\n}");
+        parsedServiceClause_.prologue_, "\nSELECT ", getSelectClauseVariables(),
+        " \n", parsedServiceClause_.graphPatternAsString_, "\n}");
   }
   return qlm::StrCat(allocator(), "SERVICE ", cacheBreaker_);
+}
+
+// ____________________________________________________________________________
+std::string Service::getSelectClauseVariables() const {
+  const auto& variables = parsedServiceClause_.visibleVariables_;
+  return variables.empty()
+             ? "*"
+             : absl::StrJoin(variables, " ", Variable::AbslFormatter);
 }
 
 // ____________________________________________________________________________
@@ -73,7 +84,7 @@ size_t Service::getResultWidth() const {
 
 // ____________________________________________________________________________
 VariableToColumnMap Service::computeVariableToColumnMap() const {
-  VariableToColumnMap map;
+  VariableToColumnMap map{allocator()};
   const auto& visibleVariables = parsedServiceClause_.visibleVariables_;
   for (size_t i = 0; i < visibleVariables.size(); i++) {
     // We do not know which of the columns in the subresult contain undefined
@@ -192,14 +203,9 @@ Result Service::computeResultImpl(bool requestLaziness) {
       parsedServiceClause_.serviceIri_.getContent()};
 
   // Construct the query to be sent to the SPARQL endpoint.
-  const auto& variables = parsedServiceClause_.visibleVariables_;
-  std::string variablesForSelectClause =
-      variables.empty()
-          ? "*"
-          : absl::StrJoin(variables, " ", Variable::AbslFormatter);
   std::string serviceQuery =
       absl::StrCat(parsedServiceClause_.prologue_, "\nSELECT ",
-                   variablesForSelectClause, " ", getGraphPattern());
+                   getSelectClauseVariables(), " ", getGraphPattern());
   AD_LOG_INFO << "Sending SERVICE query to remote endpoint "
               << "(protocol: " << serviceUrl.protocolAsString()
               << ", host: " << serviceUrl.host()
@@ -435,6 +441,18 @@ std::optional<std::string> Service::getSiblingValuesClause() const {
 
   checkCancellation();
 
+  const auto& idTable = siblingResult->idTableView();
+  // Columns that contain `UNDEF` are not pushed down (see the loop below).
+  //
+  // NOTE: A row with `UNDEF` matches the same remote rows as a row with a value
+  // in that column, so the remote endpoint would return these rows more than
+  // once (see #4010). This is conservative, only rows that can match the same
+  // remote row cause duplicates, and can be refined if there is a concrete
+  // need for it.
+  auto containsUndef = [&idTable](ColumnIndex columnIdx) {
+    return ql::ranges::any_of(idTable.getColumn(columnIdx), Id::isUndefinedL);
+  };
+
   std::vector<ColumnIndex> commonColumnIndices;
   std::string vars = "(";
   for (const auto& localVar : parsedServiceClause_.visibleVariables_) {
@@ -442,8 +460,18 @@ std::optional<std::string> Service::getSiblingValuesClause() const {
     if (it == siblingVars.end()) {
       continue;
     }
+    const auto& [columnIdx, undefStatus] = it->second;
+    if (undefStatus == ColumnIndexAndTypeInfo::PossiblyUndefined &&
+        containsUndef(columnIdx)) {
+      continue;
+    }
     absl::StrAppend(&vars, it->first.name(), " ");
-    commonColumnIndices.push_back(it->second.columnIndex_);
+    commonColumnIndices.push_back(columnIdx);
+    checkCancellation();
+  }
+  if (commonColumnIndices.empty()) {
+    runtimeInfo().addDetail("optimized-with-sibling-result", "no");
+    return std::nullopt;
   }
   vars.back() = ')';
 
@@ -453,9 +481,9 @@ std::optional<std::string> Service::getSiblingValuesClause() const {
   auto createValueRow = [&](size_t rowIndex) -> std::string {
     std::string row = "(";
     for (const auto& columnIdx : commonColumnIndices) {
-      const auto& optStr = idToValueForValuesClause(
-          getIndex(), siblingResult->idTableView()(rowIndex, columnIdx),
-          siblingResult->localVocab());
+      const auto& optStr =
+          idToValueForValuesClause(getIndex(), idTable(rowIndex, columnIdx),
+                                   siblingResult->localVocab());
 
       if (!optStr.has_value()) {
         return "";
@@ -468,8 +496,7 @@ std::optional<std::string> Service::getSiblingValuesClause() const {
 
   ad_utility::HashSet<std::string> rowSet;
   std::string values = " { ";
-  for (size_t rowIndex = 0; rowIndex < siblingResult->idTableView().size();
-       ++rowIndex) {
+  for (size_t rowIndex = 0; rowIndex < idTable.size(); ++rowIndex) {
     std::string row = createValueRow(rowIndex);
     if (row.empty() || rowSet.contains(row)) {
       continue;
@@ -743,55 +770,27 @@ void Service::precomputeSiblingResult(std::shared_ptr<Operation> left,
   }
 
   // Start materializing the lazy `siblingResult`.
-  size_t rows = 0;
-  std::vector<Result::IdTableVocabPair> resultPairs;
-  // We move the results into a `CachingTransformInputRange` because it will
-  // track the last accessed result and continue at the first unaccessed
-  // result with subsequent calls to get(). Therefore, we do not need to
-  // keep and pass an iterator to the sibling result if the max row threshold
-  // is exceeded
-  auto generator = moveToCachingInputRange(siblingResult->idTables());
   const size_t maxValueRows =
       getRuntimeParameter<&RuntimeParameters::serviceMaxValueRows_>();
-  while (auto pairOpt = generator.get()) {
-    auto& pair = pairOpt.value();
-    rows += pair.idTable_.size();
-    resultPairs.push_back(std::move(pair));
+  auto checkCancellation = sibling->cancellationChecker();
+  ResultPrefix prefix{*siblingResult, sibling->getResultWidth(), maxValueRows,
+                      sibling->allocator(), checkCancellation};
 
-    if (rows > maxValueRows) {
-      // Stop precomputation as the size of `siblingResult` exceeds the
-      // threshold it is not useful for the service operation. Pass the
-      // partially materialized result to the sibling.
-      std::vector<Result::LazyResult> viewCollection;
-      viewCollection.emplace_back(
-          moveToCachingInputRange(std::move(resultPairs)));
-      viewCollection.emplace_back(std::move(generator));
-      sibling->precomputedResultBecauseSiblingOfService() =
-          sibling->makeShared<const Result>(
-              Result::LazyResult{
-                  ad_utility::OwningViewNoConst{std::move(viewCollection)} |
-                  ql::views::join},
-              siblingResult->sortedBy());
-      addRuntimeInfo(false);
-      return;
-    }
+  if (!prefix.fitsIntoLimit(maxValueRows)) {
+    // Stop precomputation as the size of `siblingResult` exceeds the
+    // threshold it is not useful for the service operation. Pass the
+    // partially materialized result to the sibling.
+    sibling->precomputedResultBecauseSiblingOfService() =
+        sibling->makeShared<const Result>(std::move(prefix).toLazyResult());
+    addRuntimeInfo(false);
+    return;
   }
 
   // The `siblingResult` has been fully materialized, so it can now be
   // used in both sibling and service.
-  Result::IdTableVocabPair siblingPair(
-      IdTable{sibling->getResultWidth(), sibling->allocator()},
-      LocalVocab{sibling->allocator()});
-  siblingPair.idTable_.reserve(rows);
-
-  for (auto& pair : resultPairs) {
-    siblingPair.idTable_.insertAtEnd(pair.idTable_);
-    siblingPair.localVocab_.mergeWith(pair.localVocab_);
-  }
-
   service->siblingInfo_.emplace(
-      service->makeShared<Result>(std::move(siblingPair),
-                                  siblingResult->sortedBy()),
+      service->makeShared<Result>(
+          std::move(prefix).toFullyMaterializedResult(checkCancellation)),
       std::move(siblingVariables), std::string{sibling->getCacheKey()});
 
   sibling->precomputedResultBecauseSiblingOfService() =
@@ -805,6 +804,39 @@ std::unique_ptr<Operation> Service::cloneImpl() const {
       _executionContext, parsedServiceClause_, getResultFunction_);
   service->cacheBreaker_ = cacheBreaker_;
   return service;
+}
+
+// _____________________________________________________________________________
+std::optional<std::shared_ptr<QueryExecutionTree>>
+Service::makeTreeWithStrippedColumns(
+    const std::set<Variable>& requestedVariables) const {
+  // Keep only the visible variables that the parent requests.
+  auto contained = [&](const auto& var) {
+    return ad_utility::contains(requestedVariables, var);
+  };
+  auto visibleVariables = parsedServiceClause_.visibleVariables_ |
+                          ql::views::filter(contained) | ::ranges::to_vector;
+  if (parsedServiceClause_.visibleVariables_.size() ==
+      visibleVariables.size()) {
+    return std::nullopt;
+  }
+
+  // If the parent requests none of the variables, keep the `Service` as is and
+  // let the caller add a `StripColumns` on top (a `Service` without visible
+  // variables sends `SELECT *` and then rejects the response, because it
+  // contains variables that the `Service` does not expect).
+  if (visibleVariables.empty()) {
+    return std::nullopt;
+  }
+
+  // The new `Service` requests only the remaining variables from the remote
+  // endpoint.
+  parsedQuery::Service parsedServiceClause = parsedServiceClause_;
+  parsedServiceClause.visibleVariables_ = std::move(visibleVariables);
+
+  return ad_utility::makeExecutionTree<Service>(getExecutionContext(),
+                                                std::move(parsedServiceClause),
+                                                getResultFunction_);
 }
 
 #endif

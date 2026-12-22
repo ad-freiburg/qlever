@@ -825,6 +825,73 @@ class IdTable {
     erase(it, it + 1);
   }
 
+  // Keep only those of the rows `beginIdx + i` for which `isKept[i]` is true,
+  // and erase the others. The kept rows stay in the same order, the rows before
+  // `beginIdx` are not changed. Requires `beginIdx + isKept.size() == size()`.
+  CPP_member auto keepOnlyRows(size_t beginIdx, ql::span<const char> isKept)
+      -> CPP_ret(void)(requires(!isView)) {
+    AD_CONTRACT_CHECK(beginIdx + isKept.size() == size());
+    // The rows before the first erased row stay where they are, the following
+    // runs of kept rows are moved forward (as intervals of indices in
+    // `isKept`).
+    const auto end = isKept.end();
+    const auto firstErased = ql::ranges::find(isKept.begin(), end, 0);
+    struct Run {
+      size_t beginIdx_;
+      size_t endIdx_;
+    };
+    std::vector<Run> runs;
+    for (auto it = ql::ranges::find(firstErased, end, 1); it != end;) {
+      const auto runEnd = ql::ranges::find(it, end, 0);
+      runs.push_back(Run{static_cast<size_t>(it - isKept.begin()),
+                         static_cast<size_t>(runEnd - isKept.begin())});
+      it = ql::ranges::find(runEnd, end, 1);
+    }
+    for (auto& column : data()) {
+      auto target = column.begin() + beginIdx + (firstErased - isKept.begin());
+      for (const Run& run : runs) {
+        target = std::copy(column.begin() + beginIdx + run.beginIdx_,
+                           column.begin() + beginIdx + run.endIdx_, target);
+      }
+    }
+    resize(beginIdx + ql::ranges::count(isKept, 1));
+  }
+
+  // Insert the rows of the `table` into this `IdTable`: the row `i` of the
+  // `table` comes right before the row that is at index `beforeRowIdx[i]` so
+  // far, or at the end if that index is `size()`. Rows of the `table` with the
+  // same index keep their order. Requires one index per row of the `table`,
+  // sorted. The `table` must be some kind of `IdTable`.
+  //
+  // NOTE: The table is resized once. Then each column is filled in from its
+  // last row to its first. A row that is moved goes to a higher index, so its
+  // old place is only overwritten after it has been moved. The ranges that the
+  // inner loop moves follow each other without overlap, so each row is moved at
+  // most once per column, and the function is linear in the size of the table.
+  template <typename Table>
+  void insertRows(const Table& table, ql::span<const size_t> beforeRowIdx) {
+    AD_CONTRACT_CHECK(table.numColumns() == numColumns() &&
+                      beforeRowIdx.size() == table.size());
+    AD_CONTRACT_CHECK(ql::ranges::is_sorted(beforeRowIdx) &&
+                      (beforeRowIdx.empty() || beforeRowIdx.back() <= size()));
+    const size_t oldSize = size();
+    resize(oldSize + table.size());
+    for (auto&& [destination, source] :
+         ::ranges::views::zip(getColumns(), table.getColumns())) {
+      // The rows before `endOfUnmovedRows` are still at their old place, the
+      // rows from `target` on are at their new place.
+      auto endOfUnmovedRows = destination.begin() + oldSize;
+      auto target = destination.end();
+      for (size_t i :
+           ad_utility::integerRange(table.size()) | ql::views::reverse) {
+        auto firstMovedRow = destination.begin() + beforeRowIdx[i];
+        target = std::copy_backward(firstMovedRow, endOfUnmovedRows, target);
+        *--target = source[i];
+        endOfUnmovedRows = firstMovedRow;
+      }
+    }
+  }
+
   // Add all entries from the `table` at the end of this IdTable.
   // If `beginIdx` and/or `endIdx` are specified, then only the subrange
   // `[beginIdx, endIdx)` from the input is taken.
@@ -974,9 +1041,20 @@ class IdTable {
 namespace detail {
 using DefaultAllocator =
     ad_utility::default_init_allocator<Id, ad_utility::AllocatorWithLimit<Id>>;
+// An owning column of `Id`s with the given `Allocator`: a `std::vector<Id>`, or
+// with `USE_SPLIT_LAYOUT` an `IdColumnVector`, which stores the payloads and
+// the datatypes in two separate arrays.
+#ifndef QLEVER_USE_SPLIT_LAYOUT
+template <typename Allocator>
+using IdColumnStorage = std::vector<Id, Allocator>;
+#else
+template <typename Allocator>
+using IdColumnStorage =
+    columnBasedIdTable::splitLayout::IdColumnVector<Allocator>;
+#endif
 // The storage of a column of an `IdTable`. The types of its columns and
 // elements (`IdColumnRef`, `IdRef` etc. below) follow from it.
-using IdVector = std::vector<Id, DefaultAllocator>;
+using IdVector = IdColumnStorage<DefaultAllocator>;
 }  // namespace detail
 
 /// The general IdTable class. Can be modified and owns its data. If COLS > 0,
@@ -1089,10 +1167,12 @@ static_assert(!qlever::isProxy<IdTableView<3>>);
 // Type aliases for the columns of an `IdTable` (a mutable view, a read-only
 // view, and an owning column) and for the references to a single element (a
 // mutable and a const one). They follow from the column storage
-// `detail::IdVector`, so they are `ql::span<Id>`, `ql::span<const Id>`, `Id&`
-// and `const Id&`. `IdColumn` is an owning column with the default allocator
-// that is not part of an `IdTable`, a `std::vector<Id>`.
-using IdColumn = std::vector<Id>;
+// `detail::IdVector`: without `USE_SPLIT_LAYOUT` they are `ql::span<Id>`,
+// `ql::span<const Id>`, `Id&` and `const Id&`. With it, an `IdTable` stores the
+// payload and the datatype of each `Id` in two separate arrays, and they are
+// views of these two arrays and proxies. `IdColumn` is an owning column with
+// the default allocator that is not part of an `IdTable`.
+using IdColumn = detail::IdColumnStorage<std::allocator<Id>>;
 
 namespace detail {
 using IdVectorTraits = columnBasedIdTable::ColumnStorageTraits<IdVector, Id>;

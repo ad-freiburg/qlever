@@ -21,6 +21,7 @@
 #include "engine/idTable/splitLayout/IdColumnVector.h"
 #include "global/Id.h"
 #include "util/CompilerWarnings.h"
+#include "util/Forward.h"
 #include "util/TypeIdentity.h"
 
 using namespace ad_utility::testing;
@@ -612,6 +613,89 @@ TEST(IdTable, erase) {
 
   t1.erase(t1.begin(), t1.end());
   ASSERT_EQ(0u, t1.size());
+}
+
+// Test that the rows before `beginIdx` stay, of the others only the kept ones,
+// in order.
+TEST(IdTable, keepOnlyRows) {
+  auto table = makeIdTableFromVector(
+      {{1, 10}, {2, 20}, {3, 30}, {4, 40}, {5, 50}, {6, 60}});
+  table.keepOnlyRows(1, std::vector<char>{1, 0, 0, 1, 1});
+  EXPECT_EQ(table, makeIdTableFromVector({{1, 10}, {2, 20}, {5, 50}, {6, 60}}));
+}
+
+// Test that several runs of kept rows after the first removed row are moved
+// forward one after the other.
+TEST(IdTable, keepOnlyRowsSeveralRuns) {
+  auto table = makeIdTableFromVector({{1}, {2}, {3}, {4}, {5}, {6}, {7}});
+  table.keepOnlyRows(0, std::vector<char>{1, 0, 1, 1, 0, 0, 1});
+  EXPECT_EQ(table, makeIdTableFromVector({{1}, {3}, {4}, {7}}));
+}
+
+// Test that the table stays as it is if all rows are kept.
+TEST(IdTable, keepOnlyRowsAllKept) {
+  auto table = makeIdTableFromVector({{1}, {2}, {3}});
+  table.keepOnlyRows(0, std::vector<char>{1, 1, 1});
+  EXPECT_EQ(table, makeIdTableFromVector({{1}, {2}, {3}}));
+}
+
+// Test that only the rows before `beginIdx` stay.
+TEST(IdTable, keepOnlyRowsNoneKept) {
+  auto table = makeIdTableFromVector({{1}, {2}, {3}});
+  table.keepOnlyRows(1, std::vector<char>{0, 0});
+  EXPECT_EQ(table, makeIdTableFromVector({{1}}));
+}
+
+// Test that `isKept` has to cover all rows from `beginIdx` on.
+TEST(IdTable, keepOnlyRowsWrongSizeThrows) {
+  auto table = makeIdTableFromVector({{1}, {2}, {3}});
+  EXPECT_THROW(table.keepOnlyRows(0, std::vector<char>{1, 1}),
+               ad_utility::Exception);
+}
+
+// Test that each inserted row comes right before the row at its index: at the
+// beginning, in the middle (two rows with the same index, in their order), and
+// at the end.
+TEST(IdTable, insertRows) {
+  auto table = makeIdTableFromVector({{1, 10}, {2, 20}, {3, 30}});
+  table.insertRows(makeIdTableFromVector({{5, 50}, {6, 60}, {7, 70}, {8, 80}}),
+                   std::vector<size_t>{0, 2, 2, 3});
+  EXPECT_EQ(
+      table,
+      makeIdTableFromVector(
+          {{5, 50}, {1, 10}, {2, 20}, {6, 60}, {7, 70}, {3, 30}, {8, 80}}));
+}
+
+// Test that rows can be inserted into an empty table.
+TEST(IdTable, insertRowsIntoEmptyTable) {
+  IdTable table{1, makeAllocator()};
+  table.insertRows(makeIdTableFromVector({{5}, {6}}),
+                   std::vector<size_t>{0, 0});
+  EXPECT_EQ(table, makeIdTableFromVector({{5}, {6}}));
+}
+
+// Test that inserting no rows leaves the table as it is.
+TEST(IdTable, insertNoRows) {
+  auto table = makeIdTableFromVector({{1}, {2}});
+  table.insertRows(IdTable{1, makeAllocator()}, std::vector<size_t>{});
+  EXPECT_EQ(table, makeIdTableFromVector({{1}, {2}}));
+}
+
+// Test that the indices have to be one per row, sorted and at most `size()`,
+// and that the rows need the same number of columns as the table.
+TEST(IdTable, insertRowsThrows) {
+  auto table = makeIdTableFromVector({{1}, {2}});
+  auto rows = makeIdTableFromVector({{5}, {6}});
+  EXPECT_THROW(table.insertRows(rows, std::vector<size_t>{0}),
+               ad_utility::Exception);
+  EXPECT_THROW(table.insertRows(rows, std::vector<size_t>{1, 0}),
+               ad_utility::Exception);
+  EXPECT_THROW(table.insertRows(rows, std::vector<size_t>{0, 3}),
+               ad_utility::Exception);
+  EXPECT_THROW(table.insertRows(makeIdTableFromVector({{5, 50}}),
+                                std::vector<size_t>{0}),
+               ad_utility::Exception);
+  EXPECT_EQ(table, makeIdTableFromVector({{1}, {2}}));
 }
 
 TEST(IdTable, iterating) {
@@ -1254,6 +1338,52 @@ TEST(IdTable, addEmptyColumn) {
   // The new column is uninitialized, so we can't make any more specific
   // assertions about its content here.
   EXPECT_EQ(table.getColumn(1).size(), 2);
+}
+
+// Test that a range algorithm accepts a function that takes `IdRef`,
+// `ConstIdRef`, `auto&&` or `Id` for a column of an `IdTable` in both layouts
+// (see `std::indirectly_unary_invocable` and the comment above
+// `CanRangesForEach` in `IdColumnTest.cpp`). Without `USE_SPLIT_LAYOUT`,
+// `IdRef` and `ConstIdRef` are `Id&` and `const Id&`, with it they are proxies
+// that can also refer to an `Id` (see `IdRef.h`).
+TEST(IdTable, rangeAlgorithmOnColumnWithIdRef) {
+  // A table with one column and three rows, and a const reference to it.
+  IdTable table{1, ad_utility::makeUnlimitedAllocator<Id>()};
+  table.push_back({V(1)});
+  table.push_back({V(2)});
+  table.push_back({V(3)});
+  const auto& constTable = table;
+
+  // Write via `IdRef`.
+  ql::ranges::for_each(table.getColumn(0), [](IdRef id) { id = V(7); });
+  EXPECT_THAT(table.getColumn(0), ::testing::ElementsAre(V(7), V(7), V(7)));
+
+  // Read via `ConstIdRef`.
+  size_t numSevens = 0;
+  ql::ranges::for_each(constTable.getColumn(0), [&numSevens](ConstIdRef id) {
+    numSevens += (id == V(7)) ? 1 : 0;
+  });
+  EXPECT_EQ(numSevens, 3);
+
+  // Write via `auto&&`. This needs `AD_FWD`, because the proxy of the split
+  // layout can only be assigned to as an rvalue.
+  ql::ranges::for_each(table.getColumn(0),
+                       [](auto&& id) -> void { AD_FWD(id) = V(8); });
+  EXPECT_THAT(table.getColumn(0), ::testing::ElementsAre(V(8), V(8), V(8)));
+
+  // Read via `auto&&`.
+  size_t numEights = 0;
+  ql::ranges::for_each(
+      constTable.getColumn(0),
+      [&numEights](auto&& id) -> void { numEights += (id == V(8)) ? 1 : 0; });
+  EXPECT_EQ(numEights, 3);
+
+  // Read via `Id` (by value).
+  numEights = 0;
+  ql::ranges::for_each(table.getColumn(0), [&numEights](const Id id) {
+    numEights += (id == V(8)) ? 1 : 0;
+  });
+  EXPECT_EQ(numEights, 3);
 }
 
 // _____________________________________________________________________________

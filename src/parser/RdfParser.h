@@ -35,9 +35,12 @@
 #include "util/Iterators.h"
 #include "util/Log.h"
 #include "util/ParseException.h"
-#include "util/ParsedUri.h"
+#include "util/ParsedIri.h"
 #include "util/TaskQueue.h"
 #include "util/ThreadSafeQueue.h"
+
+// Syntax used for parsing the components of an RDF triple term.
+enum class TripleTermSyntax { Turtle, NQuads };
 
 enum class TurtleParserIntegerOverflowBehavior {
   Error,
@@ -179,7 +182,7 @@ class RdfParserBase {
 // transfers it to each of the workers that parse the actual triples.
 struct RdfParserHeader {
   ad_utility::HashMap<std::string, TripleComponent::Iri> prefixMap_;
-  std::optional<qlever::util::ParsedUri> baseIri_;
+  std::optional<qlever::util::ParsedIri> baseIri_;
 };
 
 /**
@@ -274,6 +277,12 @@ class TurtleParser : public RdfParserBase {
   // `TripleComponent` since it can hold any parsing result, not only objects.
   TripleComponent lastParseResult_;
 
+  // The raw text of the terminal that was parsed most recently (for example
+  // `12.3` or `@en`). For a prefixed name, this is only the local name, the
+  // prefix is stored in `activePrefix_`. Functions that need the text read it
+  // immediately after parsing the terminal.
+  std::string lastToken_;
+
   // The prefixes and the base IRI that were declared in the input (see
   // `RdfParserHeader`).
   RdfParserHeader header_;
@@ -283,7 +292,7 @@ class TurtleParser : public RdfParserBase {
     return header_.prefixMap_;
   }
 
-  std::optional<qlever::util::ParsedUri>& baseIri() { return header_.baseIri_; }
+  std::optional<qlever::util::ParsedIri>& baseIri() { return header_.baseIri_; }
 
   // There are turtle constructs that reuse prefixes, subjects and predicates
   // so we have to save the last seen ones.
@@ -292,6 +301,9 @@ class TurtleParser : public RdfParserBase {
   TripleComponent activePredicate_;
   TripleComponent defaultGraphIri_ = qlever::specialIds().at(DEFAULT_GRAPH_IRI);
   size_t numBlankNodes_ = 0;
+
+  // Number of nested `tripleTerm()` calls currently parsing a term.
+  size_t tripleTermDepth_ = 0;
 
   bool currentTripleIgnoredBecauseOfInvalidLiteral_ = false;
 
@@ -361,6 +373,11 @@ class TurtleParser : public RdfParserBase {
   bool blankNodePropertyList();
   bool objectList();
   bool object();
+  // Parse the triple-term grammar rules without asserting embedded triples.
+  // `syntax` selects the Turtle or stricter N-Triples/N-Quads component rules.
+  bool tripleTerm(TripleTermSyntax syntax);
+  bool ttSubject(TripleTermSyntax syntax);
+  bool ttObject(TripleTermSyntax syntax);
   bool verb();
   bool predicateSpecialA();
   bool predicate();
@@ -414,7 +431,7 @@ class TurtleParser : public RdfParserBase {
   }
 
   // if the prefix of the current input position matches the regex argument,
-  // put the matching prefix into lastParseResult_, move the input position
+  // put the matching prefix into `lastToken_`, move the input position
   // forward by the length of the match and return true else return false and do
   // not change the parser's state
   template <TurtleTokenId terminal, bool SkipWhitespaceBefore = true>
@@ -427,6 +444,13 @@ class TurtleParser : public RdfParserBase {
   // thrown this helps formulating the LL1 property in easily readable code
   bool check(bool result) const;
 
+  // Reject a triple term where the grammar does not allow one.
+  void rejectTripleTermInNonObjectPosition();
+
+  // Parse a predicate into `lastParseResult_` without changing
+  // `activePredicate_`.
+  bool verbImpl();
+
   // map a turtle prefix to its expanded form. Throws if the prefix was not
   // properly registered before
   // Look up the IRI that the given `prefix` was bound to by a `PREFIX` or
@@ -434,8 +458,8 @@ class TurtleParser : public RdfParserBase {
   // a reference into the prefix map, which stays valid until the map changes.
   const TripleComponent::Iri& expandPrefix(const std::string& prefix);
 
-  // create a new, unused, unique blank node string
-  std::string createAnonNode();
+  // Create a new, unused, unique blank node.
+  BlankNode createAnonNode();
 
  public:
   // To get consistent blank node labels when testing, we need to manually set
@@ -475,6 +499,7 @@ class TurtleParser : public RdfParserBase {
   FRIEND_TEST(RdfParserTest, prefixID);
   FRIEND_TEST(RdfParserTest, stringParse);
   FRIEND_TEST(RdfParserTest, rdfLiteral);
+  FRIEND_TEST(RdfParserTest, predicate);
   FRIEND_TEST(RdfParserTest, predicateObjectList);
   FRIEND_TEST(RdfParserTest, objectList);
   FRIEND_TEST(RdfParserTest, object);
@@ -488,6 +513,7 @@ class TurtleParser : public RdfParserBase {
   FRIEND_TEST(RdfParserTest, booleanLiteralLongForm);
   FRIEND_TEST(RdfParserTest, collection);
   FRIEND_TEST(RdfParserTest, iriref);
+  FRIEND_TEST(RdfParserTest, irirefWithBase);
   FRIEND_TEST(RdfParserTest, specialPredicateA);
   FRIEND_TEST(RdfParserTest, EncodedIriManagerUsage);
   FRIEND_TEST(RdfParserTest, EncodedIriManagerPrefixedNames);
@@ -566,6 +592,38 @@ class RdfStringParser : public Parser {
           "Parsing failed before end of input, remaining bytes: ", d.size()));
     }
     return std::move(this->triples_);
+  }
+
+  // Parse all triples of `content` (see `parseAndReturnAllTriples`) with a
+  // fresh parser that uses the `encodedIriManager` and the `settings`, and
+  // return them. If an `inputName` is given, it appears in the messages of
+  // parse errors (see `RdfParserBase::setInputName`).
+  // The `initialBaseIri` is the base IRI until the `content` declares its own.
+  static std::vector<TurtleTriple> parseTriplesFromString(
+      std::string_view content, const EncodedIriManager* encodedIriManager,
+      RdfParserSettings settings = {},
+      std::optional<std::string> inputName = std::nullopt,
+      std::optional<qlever::util::ParsedIri> initialBaseIri = std::nullopt) {
+    return parseTriplesFromString(
+        qlever::parser::ByteBlock(content.begin(), content.end()),
+        encodedIriManager, settings, std::move(inputName),
+        std::move(initialBaseIri));
+  }
+
+  // Same as above, but take ownership of the `content` instead of copying it.
+  static std::vector<TurtleTriple> parseTriplesFromString(
+      qlever::parser::ByteBlock&& content,
+      const EncodedIriManager* encodedIriManager,
+      RdfParserSettings settings = {},
+      std::optional<std::string> inputName = std::nullopt,
+      std::optional<qlever::util::ParsedIri> initialBaseIri = std::nullopt) {
+    RdfStringParser parser{encodedIriManager, settings};
+    if (inputName.has_value()) {
+      parser.setInputName(std::move(inputName.value()));
+    }
+    parser.header().baseIri_ = std::move(initialBaseIri);
+    parser.setInputStream(std::move(content));
+    return parser.parseAndReturnAllTriples();
   }
 
   // Parse only a single object.
@@ -756,14 +814,19 @@ class RdfParallelParsingState {
   std::string inputName_;
 
  public:
-  RdfParallelParsingState(const EncodedIriManager* encodedIriManager,
-                          TripleComponent defaultGraphIri,
-                          std::string inputName,
-                          RdfParserSettings settings = {})
+  // The `initialBaseIri` is the base IRI until the input declares its own
+  // (see `initialBaseIriFromSpec`).
+  RdfParallelParsingState(
+      const EncodedIriManager* encodedIriManager,
+      TripleComponent defaultGraphIri, std::string inputName,
+      RdfParserSettings settings = {},
+      std::optional<qlever::util::ParsedIri> initialBaseIri = std::nullopt)
       : encodedIriManager_{encodedIriManager},
         defaultGraphIri_{std::move(defaultGraphIri)},
         settings_{settings},
-        inputName_{std::move(inputName)} {}
+        inputName_{std::move(inputName)} {
+    header_.baseIri_ = std::move(initialBaseIri);
+  }
 
   // Parse the leading `@base`/`@prefix` declarations of the input. Feed the
   // blocks of the input one by one (`nullopt` meaning the end of the input);
@@ -817,6 +880,13 @@ class RdfParallelParsingState {
 // `makeStreamParserForSingleFile` (used by `RdfMultifileParser`) and
 // `RdfAsyncMultifileParser`.
 TripleComponent defaultGraphFromSpec(
+    const qlever::InputFileSpecification& spec);
+
+// Return the initial base IRI of `spec` (see
+// `InputFileSpecification::baseIri_`), or `std::nullopt` if it has none. Throw
+// if it is not absolute. Used by all the parsers that parse an
+// `InputFileSpecification`.
+std::optional<qlever::util::ParsedIri> initialBaseIriFromSpec(
     const qlever::InputFileSpecification& spec);
 
 // This class is an RDF parser that parses multiple files in parallel. Each

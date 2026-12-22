@@ -116,6 +116,10 @@ class Service : public Operation {
                                       std::shared_ptr<Operation> right,
                                       bool rightOnly, bool requestLaziness);
 
+  std::optional<std::shared_ptr<QueryExecutionTree>>
+  makeTreeWithStrippedColumns(
+      const std::set<Variable>& requestedVariables) const override;
+
  private:
   std::unique_ptr<Operation> cloneImpl() const override;
 
@@ -138,6 +142,10 @@ class Service : public Operation {
   // Return the optimized graph pattern derived from `parsedServiceClause_` and
   // an optional derived sibling.
   std::string getGraphPattern() const;
+
+  // Return the variables of the `SELECT` clause of the query sent to the
+  // remote endpoint (`*` if the SERVICE clause has no visible variables).
+  std::string getSelectClauseVariables() const;
 
   // Compute the result using `getResultFunction_` and `siblingInfo_`.
   Result computeResult(bool requestLaziness) override;
@@ -198,12 +206,12 @@ class Service : public Operation {
   FRIEND_TEST(ServiceTest, precomputeSiblingResult);
   FRIEND_TEST(ServiceTest, precomputeSiblingResultWithStripColumns);
   FRIEND_TEST(ServiceTest, pushDownValuesPlacesValuesAtEnd);
+  FRIEND_TEST(ServiceTest, siblingValuesClauseSkipsColumnsWithUndef);
 };
 #else
-// In the C++17 mode, where the If we disable the `Service` operation isled,
-// wemputeSiblingResult` function, which does still provide a dummy for the
-// `preco completely disabn completely in the C++17 mode, hen we canthen we
-// still can't// wffix  th
+// In the C++17 mode, the `Service` operation is disabled completely. This dummy
+// keeps the calls of `precomputeSiblingResult` in `Join`, `OptionalJoin` and
+// `Minus` compiling.
 struct Service {
   template <typename... Ts>
   static void precomputeSiblingResult(Ts&&...) {}

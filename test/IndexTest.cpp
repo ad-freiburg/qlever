@@ -485,15 +485,15 @@ TEST(IndexTest, buildPartialVocabulariesFirstPassNumThreads) {
   runWithNumThreads(3);
 }
 
-// Test that the `parser-integer-overflow-behavior` setting from the
-// `.settings.json` file reaches the parsers of the index build, for an input
-// that is parsed in parallel as well as for one that is parsed serially. With
+// Test that the `parser-integer-overflow-behavior` setting from the settings
+// JSON reaches the parsers of the index build, for an input that is parsed in
+// parallel as well as for one that is parsed serially. With
 // the default behavior, an integer literal that overflows QLever's 64-bit
 // integers is an error and the index build fails. With
 // `overflowing-integers-become-doubles`, the literal is stored as a double, and
 // with `all-integers-become-doubles`, all integer literals are.
 // _____________________________________________________________________________
-TEST(IndexTest, parserIntegerOverflowBehaviorFromSettingsFile) {
+TEST(IndexTest, parserIntegerOverflowBehaviorFromSettingsJson) {
   using enum Permutation::Enum;
   std::string kb = "<a> <b> 99999999999999999999999 .\n<a> <c> 42 .\n";
   auto makeConfig = [&kb](bool parseInParallel, std::string_view behavior) {
@@ -828,6 +828,105 @@ TEST(IndexTest, processTripleHasWordNormalization) {
               UnorderedElementsAre(Pair("cafe", 3), Pair("cafes", 1)));
 }
 
+// Test that a literal object of an RDF 1.2 triple term is prepared exactly like
+// the literal object of an ordinary triple, with the same language tag (for its
+// `ql:langtag` triple), but without the words for the `ql:has-word` triples,
+// because the components of a triple term are not asserted.
+TEST(IndexTest, processTripleWithLiteralInTripleTerm) {
+  IndexImpl index{ad_utility::makeUnlimitedAllocator<Id>()};
+  index.getNonConstVocabForTesting().initializeExternalizePrefixes(
+      std::vector{"\"ext"s});
+  index.getNonConstVocabForTesting().initializeInternalizedLangs(
+      nlohmann::json::array({"en"}));
+  index.addHasWordTriples() = true;
+  auto inTripleTerm = [](const TripleComponent& object) {
+    return TurtleTriple{
+        iri("<r>"), iri("<link>"),
+        TripleComponent::TripleTerm{iri("<s>"), iri("<p>"), object}};
+  };
+
+  // Each literal, and whether it is stored in the external vocabulary.
+  std::vector<std::pair<TripleComponent, bool>> literals{
+      {lit("\"internal word\""), false},
+      {lit("\"external word\""), true},
+      {lit("\"word\"", "@en"), false},
+      {lit("\"word\"", "@fr"), true},
+      {int64_t{42}, false},
+      {3.5, false},
+      {true, false}};
+  for (const auto& [literal, isExternal] : literals) {
+    SCOPED_TRACE(literal.toString());
+    ProcessedTriple ordinary =
+        index.processTriple(TurtleTriple{iri("<s>"), iri("<p>"), literal});
+    EXPECT_EQ(ordinary.triple_[2].isExternal_, isExternal);
+
+    ProcessedTriple term = index.processTriple(inTripleTerm(literal));
+    ASSERT_TRUE(term.tripleTermComponents_.has_value());
+    EXPECT_THAT(term.tripleTermComponents_.value()[2],
+                IsPossiblyExternalString(ordinary.triple_[2].tripleComponent_,
+                                         isExternal));
+    EXPECT_EQ(term.langtag_, ordinary.langtag_);
+    EXPECT_TRUE(term.wordFrequencies_.empty());
+  }
+
+  // The ordinary literal object with a language tag does get the words.
+  ProcessedTriple ordinary = index.processTriple(
+      TurtleTriple{iri("<s>"), iri("<p>"), lit("\"word\"", "@fr")});
+  EXPECT_EQ(ordinary.langtag_, "fr");
+  EXPECT_FALSE(ordinary.wordFrequencies_.empty());
+}
+
+// Test that the subject of an ordinary triple and of an RDF 1.2 triple term
+// must be an IRI (also an encoded one) or a blank node, and the predicate must
+// be an IRI. The parser already guarantees this, so violating it is a bug.
+TEST(IndexTest, processTripleChecksPositions) {
+  IndexImpl index{ad_utility::makeUnlimitedAllocator<Id>()};
+  index.setPrefixesForEncodedValues({"http://e/"});
+  TripleComponent encodedIri{
+      index.encodedIriManager().encode("<http://e/1>").value()};
+  // Make an ordinary triple, or a triple with a triple-term object, from the
+  // given subject and predicate.
+  using MakeTriple =
+      std::function<TurtleTriple(TripleComponent, TripleComponent)>;
+  std::vector<MakeTriple> makeTriples{
+      [](TripleComponent subject, TripleComponent predicate) {
+        return TurtleTriple{std::move(subject), std::move(predicate),
+                            iri("<o>")};
+      },
+      [](TripleComponent subject, TripleComponent predicate) {
+        return TurtleTriple{
+            iri("<r>"), iri("<link>"),
+            TripleComponent::TripleTerm{std::move(subject),
+                                        std::move(predicate), iri("<o>")}};
+      }};
+  std::vector<TripleComponent> validSubjects{
+      iri("<s>"), TripleComponent{blankNode("_:u_0_b")}, encodedIri};
+
+  // Valid subjects and predicates.
+  for (const auto& makeTriple : makeTriples) {
+    for (const auto& subject : validSubjects) {
+      EXPECT_NO_THROW(index.processTriple(makeTriple(subject, iri("<p>"))));
+    }
+    EXPECT_NO_THROW(index.processTriple(makeTriple(iri("<s>"), encodedIri)));
+  }
+
+  // A literal is not a valid subject or predicate, and a blank node is not a
+  // valid predicate.
+  for (const auto& makeTriple : makeTriples) {
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        index.processTriple(makeTriple(lit("\"x\""), iri("<p>"))),
+        ::testing::HasSubstr(
+            "The subject of a triple must be an IRI or a blank node"));
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        index.processTriple(makeTriple(iri("<s>"), lit("\"x\""))),
+        ::testing::HasSubstr("The predicate of a triple must be an IRI"));
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        index.processTriple(
+            makeTriple(iri("<s>"), TripleComponent{blankNode("_:u_0_b")})),
+        ::testing::HasSubstr("The predicate of a triple must be an IRI"));
+  }
+}
+
 // Test the names of the normalizations in the option of `qlever-index`.
 TEST(IndexTest, hasWordNormalizationNames) {
   using ad_utility::HasWordNormalization;
@@ -951,7 +1050,7 @@ TEST(IndexTest, NumDistinctEntities) {
   // `IndexTestHelpers.cpp` change.
   // TODO<joka921> Also check the number of triples and the number of
   // added things.
-  auto numSubjects = index.numDistinctSubjects();
+  auto numSubjects = index.numDistinctSubjects().value();
   EXPECT_EQ(numSubjects.normal, 3);
   // All literals with language tags are added numSubjects.
   EXPECT_EQ(numSubjects, index.numDistinctCol0(Permutation::SPO));
@@ -966,7 +1065,7 @@ TEST(IndexTest, NumDistinctEntities) {
   EXPECT_EQ(numPredicates, index.numDistinctCol0(Permutation::PSO));
   EXPECT_EQ(numPredicates, index.numDistinctCol0(Permutation::POS));
 
-  auto objects = index.numDistinctObjects();
+  auto objects = index.numDistinctObjects().value();
   EXPECT_EQ(objects.normal, 7);
   EXPECT_EQ(objects, index.numDistinctCol0(Permutation::OSP));
   EXPECT_EQ(objects, index.numDistinctCol0(Permutation::OPS));
@@ -995,10 +1094,8 @@ TEST(IndexTest, NumDistinctEntities) {
 
 TEST(IndexTest, NumDistinctEntitiesCornerCases) {
   const IndexImpl& index = makeQec("", false, false)->getIndex().getImpl();
-  AD_EXPECT_THROW_WITH_MESSAGE(index.numDistinctSubjects(),
-                               ::testing::ContainsRegex("if all 6"));
-  AD_EXPECT_THROW_WITH_MESSAGE(index.numDistinctObjects(),
-                               ::testing::ContainsRegex("if all 6"));
+  EXPECT_EQ(index.numDistinctSubjects(), std::nullopt);
+  EXPECT_EQ(index.numDistinctObjects(), std::nullopt);
   AD_EXPECT_THROW_WITH_MESSAGE(
       index.numDistinctCol0(
           static_cast<Permutation::Enum>(qlever::enumSize<Permutation::Enum>)),
@@ -1033,6 +1130,40 @@ TEST(IndexTest, trivialGettersAndSetters) {
   index.parserBufferSize() = 8_kB;
   EXPECT_EQ(index.parserBufferSize(), 8_kB);
   EXPECT_EQ(std::as_const(index).parserBufferSize(), 8_kB);
+}
+
+// Test that an index build with a locale other than the default `en_US` logs a
+// warning, and that an index build with the default locale does not.
+TEST(IndexTest, warningForNonDefaultLocale) {
+  ENFORCE_LOG_LEVEL_OR_SKIP(WARN);
+  // Build a small index with the given `language` and `country` of the locale
+  // and return the log of the build (built without `makeTestIndex`, which
+  // discards the log output).
+  std::string basename = gtestCurrentTestName();
+  absl::Cleanup cleanup = [&basename] { deleteTestIndexFiles(basename); };
+  ad_utility::makeOfstream(basename + ".ttl") << "<a> <b> <c> .";
+  auto buildAndGetLog = [&basename](std::string_view language,
+                                    std::string_view country) {
+    Index index = makeIndexWithTestSettings();
+    index.setOnDiskBase(basename);
+    index.setSettingsJson({{"locale",
+                            {{"language", language},
+                             {"country", country},
+                             {"ignore-punctuation", false}}}});
+    auto [logCleanup, logStream] = setGlobalLoggingStreamToStringStream();
+    index.createFromFiles(
+        {qlever::InputFileSpecification{
+            basename + ".ttl", qlever::Filetype::Turtle, std::nullopt}},
+        1);
+    return logStream.str();
+  };
+  auto warning = ::testing::HasSubstr(
+      "You are using a locale other than the default en_US");
+
+  // Only a language or a country other than the default gives the warning.
+  EXPECT_THAT(buildAndGetLog("en", "US"), ::testing::Not(warning));
+  EXPECT_THAT(buildAndGetLog("de", "US"), warning);
+  EXPECT_THAT(buildAndGetLog("en", "CA"), warning);
 }
 
 // _____________________________________________________________________________
@@ -1161,11 +1292,10 @@ TEST(IndexTest, updateInputFileSpecificationsAndLog) {
   }
 }
 
-// Test that `parallel-parsing` in the settings file is respected when building
+// Test that `parallel-parsing` in the settings JSON is respected when building
 // an index from a single input file that does not specify parallel parsing.
-TEST(IndexTest, parallelParsingFromSettingsFile) {
+TEST(IndexTest, parallelParsingFromSettingsJson) {
   std::string basename = gtestCurrentTestName();
-  std::string settingsFilename = basename + ".settings.json";
   absl::Cleanup cleanup = [&basename] { deleteTestIndexFiles(basename); };
   // An input file with a multiline literal, which the parallel parser does not
   // support.
@@ -1173,13 +1303,12 @@ TEST(IndexTest, parallelParsingFromSettingsFile) {
       << "<s> <p> \"\"\"multiline\nliteral\"\"\" .\n";
 
   // Build the index with `parallel-parsing` set to the given value in the
-  // settings file.
+  // settings JSON.
   auto buildIndex = [&](bool parallelParsing) {
-    ad_utility::makeOfstream(settingsFilename)
-        << nlohmann::json{{"parallel-parsing", parallelParsing}};
     Index index = makeIndexWithTestSettings();
     index.setOnDiskBase(basename);
-    index.setSettingsFile(settingsFilename);
+    index.setSettingsJson(
+        nlohmann::json{{"parallel-parsing", parallelParsing}});
     index.createFromFiles(
         {qlever::InputFileSpecification{
             basename + ".ttl", qlever::Filetype::Turtle, std::nullopt}},
@@ -1191,6 +1320,29 @@ TEST(IndexTest, parallelParsingFromSettingsFile) {
   EXPECT_NO_THROW(buildIndex(false));
   AD_EXPECT_THROW_WITH_MESSAGE(buildIndex(true),
                                ::testing::HasSubstr("multiline string"));
+}
+
+// Test that settings that are neither a JSON object nor `null` are rejected,
+// and that an empty object and `null` are accepted.
+TEST(IndexTest, settingsJsonMustBeAnObjectOrNull) {
+  Index index = makeIndexWithTestSettings();
+
+  // An empty object and `null` (which is what `nlohmann::json{}` is) are
+  // accepted.
+  EXPECT_NO_THROW(index.setSettingsJson(nlohmann::json::object()));
+  EXPECT_NO_THROW(index.setSettingsJson(nlohmann::json{}));
+
+  // Every other type is rejected, and the error message names the type.
+  for (const auto& [json, type] :
+       std::vector<std::pair<nlohmann::json, std::string>>{
+           {nlohmann::json::array({1, 2}), "array"},
+           {nlohmann::json(42), "number"},
+           {nlohmann::json("settings.json"), "string"}}) {
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        index.setSettingsJson(json),
+        ::testing::AllOf(::testing::HasSubstr("must be a JSON object"),
+                         ::testing::HasSubstr(absl::StrCat("`", type, "`"))));
+  }
 }
 
 // Test that an index can be built from a type-erased range of input files.
@@ -1255,10 +1407,11 @@ TEST(IndexImpl, recomputeStatistics) {
       executor());
   EXPECT_EQ(result, indexImpl.configurationJson_);
 
+  auto getId = makeGetId(index);
   // Now, modify the index by adding triples.
   Id blankNodeId = Id::makeFromBlankNodeIndex(BlankNodeIndex::make(42));
   index.deltaTriplesManager().modify<void>([&cancellationHandle, blankNodeId,
-                                            &indexImpl](
+                                            &indexImpl, &getId](
                                                DeltaTriples& deltaTriples) {
     LocalVocabEntry zzz =
         iriLocalVocabEntry("<zzz>", indexImpl.getLocalVocabContext());
@@ -1268,34 +1421,47 @@ TEST(IndexImpl, recomputeStatistics) {
     Id zzzId = getLocalVocabId(zzz);
     Id literalId = getLocalVocabId(literal);
     // Create duplicate in different graph.
-    Id x = Id::makeFromVocabIndex(VocabIndex::make(11));
-    Id label = Id::makeFromVocabIndex(VocabIndex::make(10));
-    Id alpha = Id::makeFromVocabIndex(VocabIndex::make(1));
+    Id x = getId("<x>");
+    Id label = getId("<label>");
+    Id alpha = getId("\"alpha\"");
     deltaTriples.insertTriples(
         cancellationHandle, {IdTriple{{x, label, alpha, x}},
                              IdTriple{{blankNodeId, zzzId, literalId, zzzId}}});
   });
 
-  for (bool loadAllPermutations : {true, false}) {
+  // Three scenarios, where each one unloads two more permutations: all
+  // permutations are loaded, then only one permutation that starts with the
+  // subject (`SOP`) and one that starts with the object (`OPS`), then none of
+  // them.
+  using Permutations = std::vector<Permutation::Enum>;
+  for (const Permutations& permutationsToUnload :
+       {Permutations{}, Permutations{Permutation::SPO, Permutation::OSP},
+        Permutations{Permutation::SOP, Permutation::OPS}}) {
     using NNAI = Index::NumNormalAndInternal;
 
-    // Simulate scenario where not all permutations are loaded.
-    if (!loadAllPermutations) {
-      // Overwrite with unloaded permutation.
-      indexImpl.SPOForTesting() = Permutation{
-          Permutation::SPO, ad_utility::makeUnlimitedAllocator<Id>()};
+    // Overwrite the `permutationsToUnload` with unloaded permutations.
+    for (auto permutation : permutationsToUnload) {
+      indexImpl.getPermutation(permutation) =
+          Permutation{permutation, ad_utility::makeUnlimitedAllocator<Id>()};
+    }
+    bool canCountSubjectsAndObjects =
+        indexImpl.hasPermutation(Permutation::SOP) &&
+        indexImpl.hasPermutation(Permutation::OPS);
+    if (!canCountSubjectsAndObjects) {
       // Zero out original values.
       indexImpl.configurationJson_["num-subjects"] = NNAI(0, 0);
       indexImpl.configurationJson_["num-objects"] = NNAI(0, 0);
     }
 
+    // The subjects and objects are counted as long as one permutation that
+    // starts with them is loaded, otherwise the old values are kept.
     auto newStats = indexImpl.recomputeStatistics(
         index.deltaTriplesManager().getCurrentLocatedTriplesSharedState(),
         executor());
     EXPECT_NE(newStats, indexImpl.configurationJson_);
     EXPECT_EQ(newStats["num-triples"], NNAI(6, 7));
     EXPECT_EQ(newStats["num-predicates"], NNAI(2, 4));
-    if (loadAllPermutations) {
+    if (canCountSubjectsAndObjects) {
       EXPECT_EQ(newStats["num-subjects"], NNAI(4, 0));
       EXPECT_EQ(newStats["num-objects"], NNAI(5, 0));
     } else {
@@ -1429,6 +1595,9 @@ TEST(IndexImpl, loadConfigFromOldIndex) {
   auto onDiskBase = directory + "/index";
   IndexImpl other{ad_utility::makeUnlimitedAllocator<Id>()};
   other.rowsPerBlock() = 1337;
+  other.avgNumDistinctPredicatesPerSubject_ = 3.14;
+  other.avgNumDistinctSubjectsPerPredicate_ = 1337.5;
+  other.numDistinctSubjectPredicatePairs_ = 42;
   nlohmann::json stats;
 
   Index::NumNormalAndInternal numTriples{42, 1337};
@@ -1441,6 +1610,10 @@ TEST(IndexImpl, loadConfigFromOldIndex) {
   stats["num-subjects"] = numSubjects;
   stats["num-objects"] = numObjects;
   stats["i-just-invented-this"] = "🤠";
+  // A rebuilt index keeps the critical settings of the old index and gets the
+  // index format version that matches them.
+  stats["critical-settings"]["future-setting"] = {{"value", "new"},
+                                                  {"legacy-value", "old"}};
 
   IndexImpl index{ad_utility::makeUnlimitedAllocator<Id>()};
   index.loadConfigFromOldIndex(onDiskBase, other, stats);
@@ -1451,11 +1624,15 @@ TEST(IndexImpl, loadConfigFromOldIndex) {
   EXPECT_EQ(index.numSubjects_, numSubjects);
   EXPECT_EQ(index.numObjects_, numObjects);
   EXPECT_EQ(index.rowsPerBlock(), other.rowsPerBlock());
+  EXPECT_EQ(index.avgNumDistinctPredicatesPerSubject_, 3.14);
+  EXPECT_EQ(index.avgNumDistinctSubjectsPerPredicate_, 1337.5);
+  EXPECT_EQ(index.numDistinctSubjectPredicatePairs_, 42);
   EXPECT_EQ(index.configurationJson_, stats);
 
   // The version written to disk will also have these fields.
   stats["git-hash"] = *qlever::version::gitShortHashWithoutLinking.wlock();
-  stats["index-format-version"] = qlever::indexFormatVersion;
+  stats["index-format-version"] =
+      qlever::indexFormatVersionWithCriticalSettings;
   stats["geo-point-encoding"] =
       ad_utility::GeoPointEncoding{GeoPoint::encoding()};
   stats["has-icu-support"] = ad_utility::useICUDefault;
@@ -1559,6 +1736,83 @@ TEST(IndexImpl, applyConfigurationGitHash) {
   }
 }
 
+// Test the keys of the configuration that store the permutations of an index.
+TEST(IndexImpl, applyConfigurationPermutations) {
+  // A freshly built index stores its permutations in the key `permutations`,
+  // and also in the key `has-all-permutations` of older versions of QLever.
+  for (bool loadAllPermutations : {true, false}) {
+    ad_utility::testing::TestIndexConfig config{"<a> <b> <c> ."};
+    config.loadAllPermutations = loadAllPermutations;
+    config.usePatterns = loadAllPermutations;
+    const auto& configuration = ad_utility::testing::getQec(std::move(config))
+                                    ->getIndex()
+                                    .getImpl()
+                                    .configurationJson();
+    auto expected =
+        loadAllPermutations
+            ? std::vector<std::string>{"PSO", "POS", "SPO", "SOP", "OPS", "OSP"}
+            : std::vector<std::string>{"PSO", "POS"};
+    EXPECT_EQ(configuration.at("permutations").get<std::vector<std::string>>(),
+              expected);
+    EXPECT_EQ(configuration.at("has-all-permutations").get<bool>(),
+              loadAllPermutations);
+  }
+
+  // Apply a configuration and return whether all permutations are loaded.
+  auto loadsAllPermutations = [](const nlohmann::json& configuration) {
+    IndexImpl indexImpl{ad_utility::makeUnlimitedAllocator<Id>()};
+    indexImpl.applyConfiguration(configuration);
+    return Permutation::isSameSet(indexImpl.permutationsToLoad(),
+                                  Permutation::PERMUTATIONS_WITHOUT_GRAPH);
+  };
+  // Without any of the keys, the index has all permutations.
+  EXPECT_TRUE(loadsAllPermutations(minimalValidConfiguration()));
+
+  // An index of an older version of QLever only has the key
+  // `has-all-permutations`.
+  for (bool hasAllPermutations : {true, false}) {
+    auto configuration = minimalValidConfiguration();
+    configuration["has-all-permutations"] = hasAllPermutations;
+    EXPECT_EQ(loadsAllPermutations(configuration), hasAllPermutations);
+  }
+
+  // The key `permutations` takes precedence, and its names are parsed with
+  // `Permutation::fromString`.
+  {
+    auto configuration = minimalValidConfiguration();
+    configuration["has-all-permutations"] = false;
+    configuration["permutations"] = {"pso", "POSG", "SPO", "SOP", "OPS", "OSP"};
+    EXPECT_TRUE(loadsAllPermutations(configuration));
+    configuration["permutations"] = {"PSO", "POS", "SOP", "OSP"};
+    EXPECT_FALSE(loadsAllPermutations(configuration));
+  }
+
+  // The permutations are loaded in the order of `Permutation::ALL` and without
+  // duplicates, whatever the order of the key `permutations`.
+  {
+    auto configuration = minimalValidConfiguration();
+    configuration["permutations"] = {"OSP", "POS", "pso", "SPO", "PSO", "OSP"};
+    IndexImpl indexImpl{ad_utility::makeUnlimitedAllocator<Id>()};
+    indexImpl.applyConfiguration(configuration);
+    using enum Permutation::Enum;
+    EXPECT_THAT(indexImpl.permutationsToLoad(),
+                ::testing::ElementsAre(PSO, POS, SPO, OSP));
+  }
+
+  // Every index has the PSO and POS permutations.
+  {
+    auto configuration = minimalValidConfiguration();
+    configuration["permutations"] = {"PSO", "SPO"};
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        loadsAllPermutations(configuration),
+        ::testing::HasSubstr("The configuration of the index is corrupt"));
+    configuration["permutations"] = {"PSO", "POS", "XYZ"};
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        loadsAllPermutations(configuration),
+        ::testing::HasSubstr("is not the name of a permutation"));
+  }
+}
+
 // _____________________________________________________________________________
 TEST(IndexImpl, applyConfigurationIndexFormatVersion) {
   // Apply the `minimalValidConfiguration()`, but with the
@@ -1594,6 +1848,11 @@ TEST(IndexImpl, applyConfigurationIndexFormatVersion) {
     auto configuration = minimalValidConfiguration();
     configuration["index-format-version"] =
         qlever::indexFormatVersionWithLatMajorGeoPoints;
+    EXPECT_EQ(indexImpl.checkIndexFormatVersion(configuration), std::nullopt);
+    // The format of an index with critical settings is accepted as well.
+    configuration = minimalValidConfiguration();
+    configuration["index-format-version"] =
+        qlever::indexFormatVersionWithCriticalSettings;
     EXPECT_EQ(indexImpl.checkIndexFormatVersion(configuration), std::nullopt);
   }
 
@@ -1696,6 +1955,193 @@ TEST(IndexImpl, applyConfigurationGeoPointEncoding) {
   configuration["geo-point-encoding"] = "lng-major";
   AD_EXPECT_THROW_WITH_MESSAGE(apply(configuration),
                                ::testing::HasSubstr("lng-major"));
+}
+
+// Test that an index is refused iff it has a critical setting that this version
+// of QLever does not know and that differs from its legacy value, or a known
+// one with a value that is not supported, and that an index gets the format
+// version `indexFormatVersionWithCriticalSettings` iff a critical setting
+// differs from its legacy value.
+TEST(IndexImpl, criticalSettings) {
+  // The setting `iri-order` with the two values `old` (legacy) and `new`, of
+  // which the checks below support either both or only `new`. The setting
+  // `id-layout` is not known in the checks below.
+  static constexpr std::array<std::string_view, 2> bothValues{"old", "new"};
+  static constexpr std::array<std::string_view, 1> onlyNew{"new"};
+  qlever::CriticalSetting iriOrder{"iri-order", "old", bothValues};
+  std::array known{iriOrder};
+  std::array knownWithoutLegacy{
+      qlever::CriticalSetting{"iri-order", "old", onlyNew}};
+  auto entry = [](std::string_view value, std::string_view legacyValue) {
+    return nlohmann::json{{"value", std::string{value}},
+                          {"legacy-value", std::string{legacyValue}}};
+  };
+  auto withSettings = [](const nlohmann::json& settings) {
+    auto configuration = minimalValidConfiguration();
+    configuration["critical-settings"] = settings;
+    return configuration;
+  };
+  using namespace ::testing;
+
+  // The version for an index with a critical setting that differs from its
+  // legacy value is only correct for the current binary format of the index.
+  EXPECT_EQ(qlever::indexFormatVersion.prNumber_, 3470)
+      << "The index format version has changed. Remove "
+         "`indexFormatVersionWithCriticalSettings` (see the note there) and "
+         "then this check.";
+
+  // Without critical settings (an index from before the settings), the check
+  // passes, the version is the one from before the settings, and a known
+  // setting has its legacy value.
+  for (const auto& configuration :
+       {minimalValidConfiguration(), withSettings(nlohmann::json::object())}) {
+    EXPECT_EQ(qlever::checkCriticalSettings(configuration), std::nullopt);
+    EXPECT_EQ(qlever::checkCriticalSettings(configuration, known),
+              std::nullopt);
+    EXPECT_EQ(qlever::indexFormatVersionForConfiguration(configuration),
+              qlever::indexFormatVersion);
+    EXPECT_EQ(qlever::getCriticalSetting(configuration, iriOrder), "old");
+  }
+
+  // `setCriticalSetting` writes the value together with the legacy value, and
+  // `getCriticalSetting` reads the value back. A value that is not supported
+  // cannot be set.
+  auto legacyConfiguration = minimalValidConfiguration();
+  qlever::setCriticalSetting(legacyConfiguration, iriOrder, "old");
+  EXPECT_EQ(legacyConfiguration["critical-settings"]["iri-order"],
+            entry("old", "old"));
+  EXPECT_EQ(qlever::getCriticalSetting(legacyConfiguration, iriOrder), "old");
+  auto newConfiguration = minimalValidConfiguration();
+  qlever::setCriticalSetting(newConfiguration, iriOrder, "new");
+  EXPECT_EQ(newConfiguration["critical-settings"]["iri-order"],
+            entry("new", "old"));
+  EXPECT_EQ(qlever::getCriticalSetting(newConfiguration, iriOrder), "new");
+  EXPECT_ANY_THROW(
+      qlever::setCriticalSetting(newConfiguration, iriOrder, "newer"));
+
+  // A setting with its legacy value keeps the version from before the
+  // settings, and the index is loaded by a version of QLever whether it knows
+  // the setting or not.
+  EXPECT_EQ(qlever::indexFormatVersionForConfiguration(legacyConfiguration),
+            qlever::indexFormatVersion);
+  EXPECT_EQ(qlever::checkCriticalSettings(legacyConfiguration), std::nullopt);
+  EXPECT_EQ(qlever::checkCriticalSettings(legacyConfiguration, known),
+            std::nullopt);
+
+  // A setting that differs from its legacy value gets the version that older
+  // versions of QLever refuse. The index is loaded by a version that knows the
+  // setting, and refused with the legacy value as a hint by one that does not.
+  EXPECT_EQ(qlever::indexFormatVersionForConfiguration(newConfiguration),
+            qlever::indexFormatVersionWithCriticalSettings);
+  EXPECT_EQ(qlever::checkCriticalSettings(newConfiguration, known),
+            std::nullopt);
+  auto unknownSetting = Optional(
+      AllOf(HasSubstr("the setting \"iri-order\" = \"new\""),
+            HasSubstr("which this version of QLever does not know"),
+            HasSubstr("rebuild the index with \"iri-order\" = \"old\".")));
+  EXPECT_THAT(qlever::checkCriticalSettings(newConfiguration), unknownSetting);
+
+  // With several settings, one unknown setting that differs from its legacy
+  // value is enough for a refusal.
+  auto twoSettings = withSettings(
+      {{"iri-order", entry("new", "old")}, {"id-layout", entry("a", "a")}});
+  EXPECT_EQ(qlever::checkCriticalSettings(twoSettings, known), std::nullopt);
+  twoSettings["critical-settings"]["id-layout"] = entry("b", "a");
+  EXPECT_THAT(
+      qlever::checkCriticalSettings(twoSettings, known),
+      Optional(HasSubstr("rebuild the index with \"id-layout\" = \"a\".")));
+  EXPECT_EQ(qlever::indexFormatVersionForConfiguration(twoSettings),
+            qlever::indexFormatVersionWithCriticalSettings);
+
+  // A known setting with a value that is not supported is refused. This
+  // includes an index without the setting when the legacy value is no longer
+  // supported.
+  auto unsupportedValue = [](std::string_view value) {
+    return Optional(
+        AllOf(HasSubstr(absl::StrCat("\"iri-order\" = \"", value, "\"")),
+              HasSubstr("which this version of QLever does not support")));
+  };
+  EXPECT_THAT(qlever::checkCriticalSettings(
+                  withSettings({{"iri-order", entry("newer", "old")}}), known),
+              unsupportedValue("newer"));
+  EXPECT_THAT(qlever::checkCriticalSettings(
+                  withSettings(
+                      {{"iri-order", {{"value", 5}, {"legacy-value", "old"}}}}),
+                  known),
+              Optional(AllOf(
+                  HasSubstr("\"iri-order\" = 5"),
+                  HasSubstr("which this version of QLever does not support"))));
+  EXPECT_EQ(qlever::checkCriticalSettings(newConfiguration, knownWithoutLegacy),
+            std::nullopt);
+  for (const auto& configuration :
+       {legacyConfiguration, minimalValidConfiguration()}) {
+    EXPECT_THAT(
+        qlever::checkCriticalSettings(configuration, knownWithoutLegacy),
+        AllOf(unsupportedValue("old"),
+              Optional(HasSubstr("The supported values are \"new\"."))));
+  }
+
+  // A known setting with a legacy value other than the one that this version
+  // knows is refused, also when the value itself is supported.
+  for (std::string_view value : {"old", "new"}) {
+    EXPECT_THAT(qlever::checkCriticalSettings(
+                    withSettings({{"iri-order", entry(value, "new")}}), known),
+                Optional(AllOf(HasSubstr("has the legacy value \"new\""),
+                               HasSubstr("with the legacy value \"old\""))));
+  }
+  EXPECT_THAT(qlever::checkCriticalSettings(
+                  withSettings(
+                      {{"iri-order", {{"value", "new"}, {"legacy-value", 5}}}}),
+                  known),
+              Optional(HasSubstr("has the legacy value 5")));
+
+  // Malformed critical settings are refused and get the version that older
+  // versions of QLever refuse: settings that are not an object, and an entry
+  // without a value or a legacy value.
+  for (const nlohmann::json& settings :
+       {nlohmann::json("new"), nlohmann::json{{"iri-order", "new"}},
+        nlohmann::json{{"iri-order", {{"value", "new"}}}},
+        nlohmann::json{{"iri-order", {{"legacy-value", "old"}}}}}) {
+    EXPECT_THAT(qlever::checkCriticalSettings(withSettings(settings), known),
+                Optional(HasSubstr("is malformed")));
+    EXPECT_EQ(
+        qlever::indexFormatVersionForConfiguration(withSettings(settings)),
+        qlever::indexFormatVersionWithCriticalSettings);
+  }
+
+  // An unknown setting that differs from its legacy value is refused when an
+  // index is loaded, with each format version that can be loaded.
+  for (const auto& version : {qlever::indexFormatVersion,
+                              qlever::indexFormatVersionWithCriticalSettings}) {
+    auto configuration = newConfiguration;
+    configuration["index-format-version"] = version;
+    IndexImpl indexImpl{ad_utility::makeUnlimitedAllocator<Id>()};
+    EXPECT_THAT(indexImpl.checkIndexFormatVersion(configuration),
+                unknownSetting);
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        indexImpl.applyConfiguration(configuration),
+        HasSubstr("which this version of QLever does not know"));
+  }
+
+  // The written configuration of an index keeps its critical settings and has
+  // the version that matches them.
+  for (const auto& [configuration, version] :
+       {std::pair{legacyConfiguration, qlever::indexFormatVersion},
+        std::pair{newConfiguration,
+                  qlever::indexFormatVersionWithCriticalSettings}}) {
+    std::string basename = "criticalSettings.written";
+    absl::Cleanup cleanup{
+        [&basename] { ad_utility::deleteFile(basename + CONFIGURATION_FILE); }};
+    IndexImpl indexImpl{ad_utility::makeUnlimitedAllocator<Id>()};
+    indexImpl.setOnDiskBase(basename);
+    indexImpl.configurationJson_ = configuration;
+    indexImpl.writeConfiguration();
+    nlohmann::json written;
+    ad_utility::makeIfstream(basename + CONFIGURATION_FILE) >> written;
+    EXPECT_EQ(written["critical-settings"], configuration["critical-settings"]);
+    EXPECT_EQ(written["index-format-version"].get<qlever::IndexFormatVersion>(),
+              version);
+  }
 }
 
 // Test the encoding of the geo points of a built index and of a loaded index in
@@ -2160,8 +2606,8 @@ TEST(IndexImpl, allIndexFilesAreListed) {
   // Exhaustiveness: every regular file in the directory that shares the base
   // name is either listed as an index file or one of the files that are
   // deliberately left out: the build/rebuild logs, the materialized-view files
-  // (`.view.` infix), and the input files left over from the build
-  // (`<base>.ttl` and the settings input `<base>.ttl.settings.json`).
+  // (`.view.` infix), and the input file left over from the build
+  // (`<base>.ttl`).
   std::string baseName = ql::pathFilename(base).string();
   for (const auto& entry : ql::directoryRange(directory)) {
     if (!ql::isRegularFile(entry)) {
