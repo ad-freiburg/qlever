@@ -89,7 +89,7 @@ class SplitLayoutId
 
   // Get the datatype bits.
   [[nodiscard]] constexpr DatatypeType getDatatypeBits() const noexcept {
-    return bits_.datatype_;
+    return bits_.datatype();
   }
 
   // Get the payload bits (without the datatype byte).

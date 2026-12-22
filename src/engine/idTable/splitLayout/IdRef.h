@@ -296,6 +296,20 @@ class BasicIdRef
   /*implicit*/
   BasicIdRef(Base base) : Base{std::move(base)} {}
 
+ private:
+  // Return a pointer to the datatype byte of the `id`. This is the first byte
+  // of the word that stores the datatype and the padding (see
+  // `SplitLayoutIdBitRepresentation::datatypeAndPadding_`), so writing a
+  // datatype via this pointer leaves the padding zero.
+  template <typename IdT>
+  static auto datatypePointer(IdT& id) {
+    using Byte = std::conditional_t<std::is_const_v<IdT>,
+                                    const Id::DatatypeType, Id::DatatypeType>;
+    static_assert(sizeof(Byte) == 1);
+    return reinterpret_cast<Byte*>(&id.bits_.datatypeAndPadding_);
+  }
+
+ public:
   // Refer to an existing `Id`, like `Id&` does. Range algorithms need this to
   // accept a function that takes an `IdRef` (see
   // `std::indirectly_unary_invocable`). Without `USE_SPLIT_LAYOUT`, an `IdRef`
@@ -308,7 +322,7 @@ class BasicIdRef
   QL_EXPLICIT(false)
   BasicIdRef(
       std::conditional_t<IsConst, const SplitLayoutId&, SplitLayoutId&> id)
-      : Base{&id.bits_.payload_, &id.bits_.datatype_} {}
+      : Base{&id.bits_.payload_, datatypePointer(id)} {}
 
   // Not from a temporary, the reference would dangle. Without this, a
   // temporary would bind to the `const SplitLayoutId&` of a `ConstIdRef`, and

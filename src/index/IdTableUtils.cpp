@@ -4,11 +4,7 @@
 
 #include "index/IdTableUtils.h"
 
-#include "backports/three_way_comparison.h"
 #include "engine/CallFixedSize.h"
-#ifdef QLEVER_USE_SPLIT_LAYOUT
-#include "engine/idTable/splitLayout/IdColumnAlgorithms.h"
-#endif
 #include "util/ChunkedForLoop.h"
 #include "util/Exception.h"
 #include "util/VectorWithMemoryLimit.h"
@@ -17,8 +13,6 @@
 // `sortCols`.
 void IdTableUtils::sort(IdTable& idTable, ql::span<const ColumnIndex> sortCols,
                         const SortConfig& sortConfig) {
-  AD_CORRECTNESS_CHECK(!sortCols.empty());
-
   size_t width = idTable.numColumns();
 
   // Instantiate specialized comparison lambdas for one and two sort columns
@@ -30,37 +24,18 @@ void IdTableUtils::sort(IdTable& idTable, ql::span<const ColumnIndex> sortCols,
   // TODO<joka921> Also experiment with sorting algorithms that take the
   // column-based structure of the `IdTable` into account.
   if (sortCols.size() == 1) {
-#ifdef QLEVER_USE_SPLIT_LAYOUT
-    // Fast path for the split layout: If the key column contains no
-    // `LocalVocabIndex` IDs (which don't compare bitwise), sort a (payload,
-    // rowIndex) permutation (partitioned by datatype) and apply it to the
-    // columns. This is much faster than the comparison sort on the row proxies,
-    // which has to touch all payload and datatype arrays for every swap.
-    auto sortPartition = [&sortConfig](auto partition, auto comparator) {
-      sortConfig.sort(partition, comparator);
-    };
-    auto checkCancellation = [&sortConfig]() {
-      sortConfig.cancellationHandle_->throwIfCancelled();
-    };
-    if (columnBasedIdTable::splitLayout::trySortBySingleKeyColumn(
-            idTable, sortCols[0], sortPartition, checkCancellation)) {
-      return;
-    }
-#endif
     ad_utility::callFixedSizeVi(
         width, [&idTable, col = sortCols[0], &sortConfig](auto numColumns) {
           IdTableUtils::sort<numColumns>(&idTable, col, sortConfig);
         });
   } else if (sortCols.size() == 2) {
-    // Compare the first column via `compareThreeWay`, which is a single
-    // comparison, while `!=` followed by `<` is two of them.
     auto comparison = [c0 = sortCols[0], c1 = sortCols[1]](const auto& row1,
                                                            const auto& row2) {
-      auto order = ql::compareThreeWay(row1[c0], row2[c0]);
-      if (order != 0) {
-        return order < 0;
+      if (row1[c0] != row2[c0]) {
+        return row1[c0] < row2[c0];
+      } else {
+        return row1[c1] < row2[c1];
       }
-      return row1[c1] < row2[c1];
     };
     ad_utility::callFixedSizeVi(
         idTable.numColumns(),
@@ -68,17 +43,13 @@ void IdTableUtils::sort(IdTable& idTable, ql::span<const ColumnIndex> sortCols,
           IdTableUtils::sort<numColumns>(&idTable, comparison, sortConfig);
         });
   } else {
-    // Compare all but the last column via `compareThreeWay`, which is a single
-    // comparison per column, while `!=` followed by `<` is two of them.
     auto comparison = [&sortCols](const auto& row1, const auto& row2) {
-      for (auto col : sortCols.first(sortCols.size() - 1)) {
-        auto order = ql::compareThreeWay(row1[col], row2[col]);
-        if (order != 0) {
-          return order < 0;
+      for (auto& col : sortCols) {
+        if (row1[col] != row2[col]) {
+          return row1[col] < row2[col];
         }
       }
-      const auto lastCol = sortCols.back();
-      return row1[lastCol] < row2[lastCol];
+      return false;
     };
     ad_utility::callFixedSizeVi(
         idTable.numColumns(),
