@@ -32,12 +32,70 @@ namespace detail {
 // This is needed for aggregation together with the `DISTINCT` keyword. For
 // example, `COUNT(DISTINCT ?x)` should count the number of distinct values for
 // `?x`.
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+// A set of `Id`s for `getUniqueElements` below. With the split layout, an `Id`
+// has 16 bytes, of which only 9 are used, so a hash set of `Id`s needs twice
+// the memory of a hash set of 64-bit words (and is slower to fill, because the
+// memory of a large hash set is accessed randomly). Typically, almost all the
+// `Id`s of an expression result have the same datatype, so this class stores
+// only the payloads of the `Id`s with the datatype of the first `Id`, and the
+// complete `Id`s only for all the other `Id`s.
+//
+// NOTE: `Id`s of type `LocalVocabIndex` are never compared by their payload
+// (which is a pointer), so they are always stored as complete `Id`s.
+class HashSetOfIds {
+  ad_utility::HashSetWithMemoryLimit<Id::PayloadType> payloadsOfMainDatatype_;
+  ad_utility::HashSetWithMemoryLimit<Id> otherIds_;
+  std::optional<Id::DatatypeType> mainDatatype_;
+
+ public:
+  // Construct a set that is expected to store about `expectedSize` `Id`s.
+  HashSetOfIds(size_t expectedSize,
+               const ad_utility::AllocatorWithLimit<Id>& allocator)
+      : payloadsOfMainDatatype_(expectedSize, allocator),
+        otherIds_(0, allocator) {}
+
+  // Insert the `id` and return true iff it was not yet contained.
+  bool insert(Id id) {
+    const auto datatype = id.getDatatypeBits();
+    if (datatype != static_cast<Id::DatatypeType>(Datatype::LocalVocabIndex)) {
+      if (!mainDatatype_.has_value()) {
+        mainDatatype_ = datatype;
+      }
+      if (datatype == mainDatatype_.value()) {
+        return payloadsOfMainDatatype_.insert(id.getPayloadBits()).second;
+      }
+    }
+    return otherIds_.insert(id).second;
+  }
+};
+#endif
+
+// The set that `getUniqueElements` below uses for the elements of type `T`:
+// `insert` returns true iff the element was not yet contained.
+template <typename T>
+class SetOfUniqueElements {
+  ad_utility::HashSetWithMemoryLimit<T> set_;
+
+ public:
+  template <typename Allocator>
+  SetOfUniqueElements(size_t expectedSize, const Allocator& allocator)
+      : set_(expectedSize, allocator) {}
+  bool insert(const T& element) { return set_.insert(element).second; }
+};
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+template <>
+class SetOfUniqueElements<Id> : public HashSetOfIds {
+ public:
+  using HashSetOfIds::HashSetOfIds;
+};
+#endif
+
 inline auto getUniqueElements = [](const EvaluationContext* context,
                                    size_t inputSize, auto operandGenerator) {
   using OperandGenerator = decltype(operandGenerator);
-  ad_utility::HashSetWithMemoryLimit<
-      ql::ranges::range_value_t<OperandGenerator>>
-      uniqueHashSet(inputSize, context->_allocator);
+  using Value = ql::ranges::range_value_t<OperandGenerator>;
+  SetOfUniqueElements<Value> uniqueHashSet(inputSize, context->_allocator);
   // Note: The `filter` below is technically undefined behavior for
   // `std::views::filter`, because in a second iteration the values would
   // all be filtered out, because they are already contained in the hash map.
@@ -51,7 +109,7 @@ inline auto getUniqueElements = [](const EvaluationContext* context,
       ::ranges::views::filter([set = std::move(uniqueHashSet),
                                context](const auto& operand) mutable {
         context->cancellationHandle_->throwIfCancelled();
-        return set.insert(operand).second;
+        return set.insert(operand);
       }));
 };
 

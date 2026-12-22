@@ -21,6 +21,7 @@
 #include "global/Id.h"
 #include "util/CompilerWarnings.h"
 #include "util/Exception.h"
+#include "util/TypeTraits.h"
 
 namespace columnBasedIdTable::splitLayout {
 
@@ -197,6 +198,26 @@ class IdColumnVector {
   }
   template <typename InputIt>
   void insertImpl(ptrdiff_t offset, InputIt first, InputIt last) {
+    // The elements of another column (which is the typical case, for example
+    // when a table is cloned) are inserted directly from the two arrays of
+    // that column, which compiles to two calls of `std::memmove`.
+    if constexpr (ad_utility::SameAsAny<InputIt, BasicIdColumnIterator<true>,
+                                        BasicIdColumnIterator<false>>) {
+      const auto numInserted = last - first;
+      payloads_.insert(payloads_.begin() + offset, first.payloadPointer(),
+                       first.payloadPointer() + numInserted);
+      try {
+        datatypes_.insert(datatypes_.begin() + offset, first.datatypePointer(),
+                          first.datatypePointer() + numInserted);
+      } catch (...) {
+        // Roll back the insert into `payloads_`, so that the two arrays stay
+        // consistent.
+        payloads_.erase(payloads_.begin() + offset,
+                        payloads_.begin() + offset + numInserted);
+        throw;
+      }
+      return;
+    }
     std::vector<Id::PayloadType> newPayloads;
     std::vector<Id::DatatypeType> newDatatypes;
     for (; first != last; ++first) {

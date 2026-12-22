@@ -9,6 +9,7 @@
 
 #include "engine/sparqlExpressions/SparqlExpression.h"
 #include "global/ValueIdComparators.h"
+#include "util/CompilerExtensions.h"
 
 namespace sparqlExpression {
 using valueIdComparators::Comparison;
@@ -137,9 +138,13 @@ Id makeValueId(const S& value, const EvaluationContext*) {
 // `StoresStringOrId`), and return the result. If the `value` is (or holds) a
 // `LocalVocabEntry`, then that `ValueId` points to a `LocalVocabEntryView` of
 // it, which is only valid during the call.
+//
+// NOTE: This function and `withValueIds` below are always inlined, because
+// they are called for each element in the loops over the expression results.
 CPP_template(typename S, typename F)(requires StoresStringOrId<S>)
-decltype(auto) withValueId(const S& value, const EvaluationContext* context,
-                           const F& function) {
+AD_ALWAYS_INLINE decltype(auto)
+    withValueId(const S& value, const EvaluationContext* context,
+                const F& function) {
   if constexpr (ad_utility::isSimilar<S, IdOrLocalVocabEntry>) {
     return std::visit(
         [context, &function](const auto& x) -> decltype(auto) {
@@ -158,12 +163,14 @@ decltype(auto) withValueId(const S& value, const EvaluationContext* context,
 // same order), see `withValueId` above for the details and the lifetime of
 // these `ValueId`s.
 template <typename F>
-decltype(auto) withValueIds(const EvaluationContext*, const F& function) {
+AD_ALWAYS_INLINE decltype(auto) withValueIds(const EvaluationContext*,
+                                             const F& function) {
   return function();
 }
 template <typename F, typename S, typename... Ss>
-decltype(auto) withValueIds(const EvaluationContext* context, const F& function,
-                            const S& value, const Ss&... values) {
+AD_ALWAYS_INLINE decltype(auto) withValueIds(const EvaluationContext* context,
+                                             const F& function, const S& value,
+                                             const Ss&... values) {
   return withValueId(value, context,
                      [context, &function, &values...](Id id) -> decltype(auto) {
                        return withValueIds(

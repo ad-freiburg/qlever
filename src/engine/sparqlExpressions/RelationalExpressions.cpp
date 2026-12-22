@@ -234,8 +234,12 @@ ExpressionResult
     }
   }
 
+  // NOTE: The result is first resized and then written via `resultIt`
+  // (instead of `reserve` and `push_back`), because the `push_back` is not
+  // always inlined into the loop below.
   VectorWithMemoryLimit<Id> result{context->_allocator};
-  result.reserve(resultSize);
+  result.resize(resultSize);
+  auto resultIt = result.begin();
   auto [generatorA, generatorB] =
       getGenerators(AD_FWD(value1), AD_FWD(value2), resultSize, context);
   auto itA = generatorA.begin();
@@ -246,15 +250,16 @@ ExpressionResult
       using X = std::decay_t<decltype(x)>;
       using Y = std::decay_t<decltype(y)>;
       if constexpr (AreIncomparable<X, Y>) {
-        result.push_back(Id::makeUndefined());
+        *resultIt = Id::makeUndefined();
       } else {
-        result.push_back(toValueId(
-            sparqlExpression::compareIdsOrStrings<Comp>(x, y, context)));
+        *resultIt = toValueId(
+            sparqlExpression::compareIdsOrStrings<Comp>(x, y, context));
       }
     };
     ad_utility::visitWithVariantsAndParameters(impl, *itA, *itB);
     ++itA;
     ++itB;
+    ++resultIt;
     context->cancellationHandle_->throwIfCancelled();
   }
 

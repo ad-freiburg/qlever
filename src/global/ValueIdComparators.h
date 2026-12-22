@@ -598,6 +598,18 @@ ComparisonResult compareIdsImpl(ValueId a, ValueId b, Comparator comparator) {
 inline ComparisonResult compareIds(ValueId a, ValueId b,
                                    Comparison comparison) {
   auto compare = [&](auto comparator) {
+    // Handle the two most common cases directly here, such that they are
+    // inlined into the loops over many `Id`s: `Id`s that can't be compared
+    // because of their datatypes, and two entries of the vocabulary. The
+    // result is the same as that of `compareIdsImpl`, which is not inlined.
+    if (!detail::areTypesCompatible(a.getDatatype(), b.getDatatype())) {
+      return ComparisonResult::Undef;
+    }
+    if (a.getDatatype() == Datatype::VocabIndex &&
+        b.getDatatype() == Datatype::VocabIndex) {
+      return fromBool(
+          std::invoke(comparator, a.getVocabIndex(), b.getVocabIndex()));
+    }
     return detail::compareIdsImpl(a, b, comparator);
   };
 

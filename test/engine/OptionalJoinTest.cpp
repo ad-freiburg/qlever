@@ -1819,4 +1819,71 @@ TEST(IndexNestedLoopJoin, matchLeftStopsEarlyAndResumes) {
         ::testing::HasSubstr("beginIdx <= rightTable.size()"));
   }
 }
+
+// Test that `matchLeft` finds the same matches with and without the
+// `UniformDatatypes` of the left table, in particular for `Id`s with the same
+// payload but different datatypes.
+TEST(IndexNestedLoopJoin, matchLeftWithUniformDatatypes) {
+  using ad_utility::testing::IntId;
+  using ad_utility::testing::LocalVocabId;
+  using ad_utility::testing::VocabId;
+  // The arguments `offset`, `size` and `rightIndex` of a call to `track`. The
+  // offset of a row without a match is not specified, so it is set to zero.
+  using TrackCall = std::array<size_t, 3>;
+  struct Tracker {
+    std::vector<TrackCall> tracked_;
+    void track(size_t offset, size_t size, size_t rightIndex) {
+      tracked_.push_back({size == 0 ? 0 : offset, size, rightIndex});
+    }
+    bool isFull() const { return false; }
+  };
+  auto V = [](int64_t i) { return IntOrId{VocabId(i)}; };
+  auto I = [](int64_t i) { return IntOrId{IntId(i)}; };
+  // The first column only consists of `VocabIndex` `Id`s, the second column
+  // has two datatypes. The rows are sorted (an `Int` is smaller than a
+  // `VocabIndex`).
+  auto left = makeIdTableFromVector(
+      {{V(1), I(5)}, {V(2), I(3)}, {V(2), V(3)}, {V(2), V(3)}, {V(4), V(1)}});
+  auto right = makeIdTableFromVector({{V(2), V(3)},
+                                      {I(2), V(3)},
+                                      {V(2), I(3)},
+                                      {V(4), I(1)},
+                                      {V(1), I(5)},
+                                      {V(9), V(9)}});
+  std::vector<TrackCall> expected{{2, 2, 0}, {0, 0, 1}, {1, 1, 2},
+                                  {0, 0, 3}, {0, 1, 4}, {0, 0, 5}};
+  auto leftView = left.asStaticView<0>();
+  auto rightView = right.asStaticView<0>();
+  auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
+
+  auto uniformDatatypes =
+      IndexNestedLoopJoin::computeUniformDatatypes(leftView);
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+  EXPECT_THAT(uniformDatatypes.datatypes_,
+              ::testing::ElementsAre(
+                  std::optional{VocabId(0).getDatatypeBits()}, std::nullopt));
+#endif
+  for (const auto& datatypes :
+       {IndexNestedLoopJoin::UniformDatatypes{}, uniformDatatypes}) {
+    Tracker tracker;
+    EXPECT_EQ(IndexNestedLoopJoin::matchLeft(tracker, leftView, rightView,
+                                             handle, 0, datatypes),
+              right.numRows());
+    EXPECT_EQ(tracker.tracked_, expected);
+  }
+
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+  // A column with `Id`s of a local vocabulary and the columns of an empty
+  // table are never uniform.
+  auto localVocabTable =
+      makeIdTableFromVector({{LocalVocabId(1)}, {LocalVocabId(1)}});
+  EXPECT_THAT(
+      IndexNestedLoopJoin::computeUniformDatatypes(localVocabTable).datatypes_,
+      ::testing::ElementsAre(std::nullopt));
+  IdTable emptyTable{2, ad_utility::testing::makeAllocator()};
+  EXPECT_THAT(
+      IndexNestedLoopJoin::computeUniformDatatypes(emptyTable).datatypes_,
+      ::testing::ElementsAre(std::nullopt, std::nullopt));
+#endif
+}
 }  // namespace joinAlgorithms::indexNestedLoop

@@ -232,9 +232,24 @@ void Filter::computeFilterImpl(IdTable& dynamicResultTable, Table&& inputTable,
         resultTable.insertSubsetAtEnd(input, matchingIndices);
         matchingIndices.clear();
       };
+      // Return true iff the effective boolean value of `value` is `true`. The
+      // by far most common cases of a boolean or undefined `Id` (for example
+      // the result of a comparison) are handled directly, the `valueGetter`
+      // is not inlined.
+      auto isTrue = [&valueGetter, &evaluationContext](const auto& value) {
+        if constexpr (ad_utility::isSimilar<decltype(value), Id>) {
+          if (value.getDatatype() == Datatype::Bool) {
+            return value.getBool();
+          }
+          if (value.getDatatype() == Datatype::Undefined) {
+            return false;
+          }
+        }
+        return valueGetter(value, &evaluationContext) ==
+               ValueGetter::Result::True;
+      };
       for (auto&& resultValue : resultGenerator) {
-        if (valueGetter(resultValue, &evaluationContext) ==
-            ValueGetter::Result::True) {
+        if (isTrue(resultValue)) {
           matchingIndices.push_back(i);
           if (matchingIndices.size() >= maxNumBufferedIndices) {
             flushMatchingIndices();

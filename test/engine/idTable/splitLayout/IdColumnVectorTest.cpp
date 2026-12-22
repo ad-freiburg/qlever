@@ -108,6 +108,31 @@ TEST(IdColumnVectorTest, eraseAndInsert) {
   EXPECT_EQ(vec[1], toInsert.at(0));
 }
 
+// Test `insert` with the iterators of another column, which copies the two
+// arrays of that column directly.
+TEST(IdColumnVectorTest, insertFromColumnIterators) {
+  auto ids = sampleIds();
+  IdColumnVector source{ids.begin(), ids.end(), testAllocator()};
+  std::vector<Id> expected{Id::makeFromInt(1), Id::makeFromInt(2)};
+  IdColumnVector vec{expected.begin(), expected.end(), testAllocator()};
+
+  // Insert the complete column in the middle, via const iterators.
+  auto constView = source.asConstView();
+  vec.insert(vec.asConstView().begin() + 1, constView.begin(), constView.end());
+  expected.insert(expected.begin() + 1, ids.begin(), ids.end());
+  // Insert a part of the column at the end, via mutable iterators.
+  auto view = source.asView();
+  vec.insert(vec.asConstView().end(), view.begin() + 1, view.end());
+  expected.insert(expected.end(), ids.begin() + 1, ids.end());
+  // Insert an empty range.
+  vec.insert(vec.asConstView().begin(), view.begin(), view.begin());
+
+  ASSERT_EQ(vec.size(), expected.size());
+  for (size_t i = 0; i < expected.size(); ++i) {
+    EXPECT_EQ(vec[i], expected.at(i)) << i;
+  }
+}
+
 // Test the construction from a list of `Id`s and the comparison of two
 // vectors, which compares their elements.
 TEST(IdColumnVectorTest, initializerListAndEquality) {

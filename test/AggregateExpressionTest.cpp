@@ -124,10 +124,52 @@ TEST(AggregateExpression, count) {
   testCountId({U, I(3), U}, I(1));
   testCountId({I(3), NaN, NaN}, I(2), true);
   testCountId({}, I(0));
+  // Distinct counts of `Id`s with several datatypes, where the same payload
+  // occurs with different datatypes, and of `Id`s from a local vocabulary.
+  testCountId({V(1), V(1), I(1), I(1), V(2), D(1.0), I(1), V(1), I(2)}, I(5),
+              true);
+  using ad_utility::testing::LocalVocabId;
+  testCountId({LocalVocabId(7), V(1), LocalVocabId(7), LocalVocabId(8), V(1)},
+              I(3), true);
+  testCountId({LocalVocabId(7), LocalVocabId(7)}, I(1), true);
 
   auto testCountString = testAggregate<CountExpression, IdOrLiteralOrIri, Id>;
   testCountString({lit("alpha"), lit("äpfel"), lit(""), lit("unfug")}, I(4));
 }
+
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+// Test the set of `Id`s that the DISTINCT aggregates use with the split
+// layout.
+TEST(AggregateExpression, hashSetOfIds) {
+  using ad_utility::testing::LocalVocabId;
+  sparqlExpression::detail::HashSetOfIds set{10, makeAllocator()};
+  // The datatype of the first `Id` is the one for which only the payloads are
+  // stored.
+  EXPECT_TRUE(set.insert(V(3)));
+  EXPECT_FALSE(set.insert(V(3)));
+  EXPECT_TRUE(set.insert(V(4)));
+  // The same payloads with other datatypes are different `Id`s.
+  EXPECT_TRUE(set.insert(I(3)));
+  EXPECT_TRUE(set.insert(I(4)));
+  EXPECT_FALSE(set.insert(I(3)));
+  EXPECT_TRUE(set.insert(Id::makeUndefined()));
+  EXPECT_FALSE(set.insert(Id::makeUndefined()));
+  EXPECT_FALSE(set.insert(V(4)));
+  // `Id`s from a local vocabulary are compared by the words they stand for.
+  EXPECT_TRUE(set.insert(LocalVocabId(3)));
+  EXPECT_FALSE(set.insert(LocalVocabId(3)));
+  EXPECT_TRUE(set.insert(LocalVocabId(4)));
+
+  // The same if the first `Id` is from a local vocabulary.
+  sparqlExpression::detail::HashSetOfIds set2{0, makeAllocator()};
+  EXPECT_TRUE(set2.insert(LocalVocabId(3)));
+  EXPECT_FALSE(set2.insert(LocalVocabId(3)));
+  EXPECT_TRUE(set2.insert(V(3)));
+  EXPECT_FALSE(set2.insert(V(3)));
+  EXPECT_TRUE(set2.insert(I(3)));
+  EXPECT_FALSE(set2.insert(I(3)));
+}
+#endif
 
 // Test the behavior of COUNT for variables.
 TEST(AggregateExpression, countForVariables) {
