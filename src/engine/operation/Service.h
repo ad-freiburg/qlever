@@ -116,6 +116,11 @@ class Service : public Operation {
                                       std::shared_ptr<Operation> right,
                                       bool rightOnly, bool requestLaziness);
 
+  // Return true if `op` is a `Service`, looking through `Sort` and
+  // `StripColumns` like `precomputeSiblingResult`. Then the sibling of `op` may
+  // be computed by `precomputeSiblingResult` before the join reads it.
+  static bool mayPrecomputeSibling(std::shared_ptr<Operation> op);
+
   std::optional<std::shared_ptr<QueryExecutionTree>>
   makeTreeWithStrippedColumns(
       const std::set<Variable>& requestedVariables) const override;
@@ -210,11 +215,14 @@ class Service : public Operation {
 };
 #else
 // In the C++17 mode, the `Service` operation is disabled completely. This dummy
-// keeps the calls of `precomputeSiblingResult` in `Join`, `OptionalJoin` and
-// `Minus` compiling.
+// keeps the calls of its static functions in other operations compiling.
 struct Service {
   template <typename... Ts>
   static void precomputeSiblingResult(Ts&&...) {}
+  template <typename T>
+  static bool mayPrecomputeSibling(T&&) {
+    return false;
+  }
 };
 #endif  // QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
 

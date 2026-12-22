@@ -62,6 +62,11 @@ class StripColumns : public Operation {
   qlm::vector<QueryExecutionTree*> getChildrenImpl() const override;
   [[nodiscard]] bool isDeterministicImpl() const override { return true; }
   std::unique_ptr<Operation> cloneImpl() const override;
+
+  // Forward to the child, whose rows are passed on one by one and in the same
+  // order, only with fewer columns.
+  std::optional<TreeWithStreamedScan> copyPathToStreamedScan(
+      const Variable& variable) const override;
   [[nodiscard]] qlm::vector<ColumnIndex> resultSortedOn() const override;
   Result computeResult(bool requestLaziness) override;
   VariableToColumnMap computeVariableToColumnMap() const override;

@@ -31,6 +31,7 @@
 
 // forward declaration needed to break dependencies
 class QueryExecutionTree;
+class IndexScan;
 class ExternalValues;
 namespace parsedQuery {
 struct Bind;
@@ -220,6 +221,92 @@ class Operation : public std::enable_shared_from_this<Operation> {
     return std::nullopt;
   }
 
+  // Runtime join filters: A lazy join of a computed input `left` with an
+  // uncomputed subtree `right` restricts an `IndexScan` in `right` to the
+  // blocks that can match `left` (see `RuntimeJoinFilter` and
+  // `getLazyResultWithRuntimeJoinFilter`). This only works well if the scan is
+  // *streamed* in `right` on the join variable: computing `right` lazily reads
+  // the scan lazily, in the order of the join variable, and in step with the
+  // result of `right`. That is, each operation from the root of `right` down to
+  // the scan is sorted on the join variable and passes the rows of its child on
+  // as soon as it has read them, without blocking on, re-sorting, or fully
+  // materializing its child. Then the join reads `left` in step with the scan,
+  // and the filter only has to buffer a few tables of `left` and blocks of the
+  // scan.
+  //
+  // Otherwise the filter has to buffer the tables of `left` that it reads to
+  // find the blocks of the scan, until the join reads them. This is no problem
+  // if `left` is small or fully materialized (then nothing is buffered). But if
+  // `left` is large and lazy, and the scan is consumed far ahead of the join,
+  // e.g. because an operation on the path to the scan reads it completely
+  // first, or discards all rows of many blocks (a selective `FILTER`), then a
+  // large part of `left` would be buffered. This is guarded by a memory limit
+  // in `RuntimeJoinFilter`, which disables the filter.
+  //
+  // The functions below find such a scan and copy the path to it.
+  //
+  // TODO<RobinTF> It might still pay off to add the filter to a scan that is
+  // not streamed, e.g. below a `Sort` or in the right child of an `OPTIONAL`,
+  // and rely on the memory limit if it fails.
+
+  // A plain pair of an execution tree and an `IndexScan` in it (possibly deep
+  // below its root), such that the scan is streamed in `tree_` (see above).
+  // Returned by `tryCopyPathToStreamedScan` and `copyPathToStreamedScan`. The
+  // operations from the root of `tree_` down to `scan_` are new copies, all
+  // other operations are shared with the original tree. The copies are needed
+  // because restricting the scan changes the results of all operations on this
+  // path (but not their cache keys), so they must not share the state of the
+  // original operations, and must not store their results in the cache.
+  struct TreeWithStreamedScan {
+    std::shared_ptr<QueryExecutionTree> tree_;
+    std::shared_ptr<IndexScan> scan_;
+  };
+
+  // Return a copy of `tree` with a new scan that is streamed in it on
+  // `variable` (see above), or `std::nullopt` if there is none. This checks the
+  // conditions that hold for every operation on the path and then calls the
+  // override of `copyPathToStreamedScan` of the root of `tree`, which checks
+  // the conditions that are specific to the operation, and calls this function
+  // again for the child that contains the scan. The common conditions are:
+  // - `tree` is sorted on `variable` (else it can't stream the scan in the
+  //   order of `variable`; e.g. a `Sort` on top of the scan, or a `Join` on
+  //   another variable, would have to read the scan completely first),
+  // - `tree` has no `LIMIT`/`OFFSET` (the restricted tree would yield other
+  //   rows),
+  // - `tree` is not the precomputed sibling of a `SERVICE`, and
+  // - the result of `tree` is not in the cache (else it is read from there, and
+  //   the scan is never computed).
+  // The result has the same visible columns as `tree`. Its new operations don't
+  // store their results in the cache, as these only contain the rows that can
+  // match the other input of the join.
+  static std::optional<TreeWithStreamedScan> tryCopyPathToStreamedScan(
+      const QueryExecutionTree& tree, const Variable& variable);
+
+ private:
+  // Return a copy of this operation with a new scan that is streamed in it on
+  // `variable`, or `std::nullopt` if there is none. Only call this via
+  // `tryCopyPathToStreamedScan`, which has already checked the common
+  // conditions. An operation may forward this to a child (via
+  // `copyPathToStreamedScanInChild`) if
+  // 1. removing the rows of the child whose `variable` doesn't match the other
+  //    input of the join only removes rows of its own result whose `variable`
+  //    doesn't match, and leaves the other rows unchanged, and
+  // 2. it computes that child lazily whenever it is computed lazily itself, and
+  //    passes on the rows of the child in step (see above).
+  // The default implementation doesn't forward, which is correct for every
+  // operation.
+  //
+  // NOTE: Only one scan gets the filter, and a scan only takes one filter. For
+  // the joins, which forward to their left child and restrict the right one
+  // themselves, see `JoinImpl::copyPathToStreamedScan`.
+  // TODO<RobinTF> Restrict several scans with the same filter, e.g. all scans
+  // of a star of joins on the same variable.
+  virtual std::optional<TreeWithStreamedScan> copyPathToStreamedScan(
+      [[maybe_unused]] const Variable& variable) const {
+    return std::nullopt;
+  }
+
+ public:
   // Get a unique, not ambiguous string representation for a subtree.
   // This should act like an ID for each subtree.
   // Calls  `getCacheKeyImpl` and adds the information about the `LIMIT` clause.
@@ -481,9 +568,14 @@ class Operation : public std::enable_shared_from_this<Operation> {
                         bool childrenAreExclusivelyOwned);
 
   // Create and return the runtime information wrt the size and cost estimates
-  // without actually executing the query.
+  // without actually executing the query. If `skipExistingChildren` is true,
+  // the subtrees that are already set up for `root` are skipped. This is for a
+  // rebuilt tree that shares most of its subtrees with the tree it replaces
+  // (see `getLazyResultWithRuntimeJoinFilter`): only the new operations are set
+  // up, so repeated rebuilds don't take time quadratic in the size of the tree.
   virtual void createRuntimeInfoFromEstimates(
-      std::shared_ptr<const RuntimeInformation> root) final;
+      std::shared_ptr<const RuntimeInformation> root,
+      bool skipExistingChildren = false) final;
 
   QueryExecutionContext* getExecutionContext() const {
     return _executionContext;
@@ -699,6 +791,34 @@ class Operation : public std::enable_shared_from_this<Operation> {
       const parsedQuery::Bind& bind,
       qlm::vector<std::shared_ptr<QueryExecutionTree>> children,
       size_t childIndex) const;
+
+  // Helper for implementing `copyPathToStreamedScan`: Call
+  // `tryCopyPathToStreamedScan` on `children.at(childIndex)` and return
+  // `cloneWithNewChildren` of the result. The other `children` must be the
+  // unchanged children of this operation, in the order of `getChildren()`.
+  std::optional<TreeWithStreamedScan> copyPathToStreamedScanInChild(
+      const Variable& variable,
+      qlm::vector<std::shared_ptr<QueryExecutionTree>> children,
+      size_t childIndex) const;
+
+  // Return the lazy result of `right` for a lazy join with `left` on
+  // `joinVariable`, where `right` is a child of this operation that hasn't been
+  // computed yet, and `left` is the result of the other child, with the join
+  // column `leftJoinColumn`. Before computing `right`, try to restrict a scan
+  // that is streamed in `right` to the blocks that can match `left` (see
+  // `RuntimeJoinFilter`). Then `right` is replaced by the copy with the
+  // restricted scan, and `left` by what the join has to read instead (see
+  // `IndexScan::addRuntimeJoinFilterIfPresent`). Set `filterJoinSide` only for
+  // an inner join: then the rows of `left` that can't match the scan are
+  // dropped as well. This is in the base class, because all the lazy joins
+  // (`Join`, `OptionalJoin`, `Minus`, `ExistsJoin`) use it.
+  std::shared_ptr<const Result> getLazyResultWithRuntimeJoinFilter(
+      std::shared_ptr<const Result>& left, ColumnIndex leftJoinColumn,
+      std::shared_ptr<QueryExecutionTree>& right, const Variable& joinVariable,
+      bool filterJoinSide);
+
+  // Return true if the result of this operation is in the cache.
+  bool isResultInCache() const;
 
   // Opt-in helper for implementing `makeTreeWithBindColumn`: Push the `bind`
   // into the first of the `children` that accepts it (see

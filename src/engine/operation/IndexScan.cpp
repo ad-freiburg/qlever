@@ -15,6 +15,7 @@
 #include "engine/QueryExecutionTree.h"
 #include "engine/VariableToColumnMap.h"
 #include "engine/operation/RuntimeJoinFilter.h"
+#include "global/RuntimeParameters.h"
 #include "index/IndexImpl.h"
 #include "index/TripleComponentConversions.h"
 #include "util/Exception.h"
@@ -484,6 +485,23 @@ IdTable IndexScan::materializedIndexScan() const {
 // _____________________________________________________________________________
 Result IndexScan::computeResult(bool requestLaziness) {
   AD_LOG_DEBUG << "IndexScan result computation...\n";
+  // A materialized scan ignores the filter, as the join side would have to be
+  // buffered completely. The join side then yields its input unfiltered.
+  auto filter = std::exchange(runtimeJoinFilter_, nullptr);
+  if (filter && !requestLaziness) {
+    filter->disable();
+  } else if (filter) {
+    using enum LazyScanRuntimeInfo;
+    runtimeInfo().addDetail("runtime-join-filter", true);
+    if (auto column = filter->materializedJoinColumn()) {
+      auto scan = lazyScanForJoinOfColumnWithBlocks(
+          column.value(), filter->metadataAndBlocks(), filter->numBlocksAll());
+      return {lazyScanWithRuntimeInfo(std::move(scan), DetailsOnly),
+              resultSortedOn()};
+    }
+    return {createPrefilteredIndexScanSide(std::move(filter), DetailsOnly),
+            resultSortedOn()};
+  }
   if (requestLaziness) {
     return {chunkedIndexScan(), resultSortedOn()};
   }
@@ -819,11 +837,23 @@ IndexScan::lazyScanForJoinOfTwoScans(const IndexScan& s1, const IndexScan& s2) {
 // _____________________________________________________________________________
 CompressedRelationReader::IdTableGeneratorInputRange
 IndexScan::lazyScanForJoinOfColumnWithScan(ConstIdColumnRef joinColumn) const {
+  auto metaBlocks = getMetadataForScan();
+  if (!metaBlocks.has_value()) {
+    return {};
+  }
+  return lazyScanForJoinOfColumnWithBlocks(joinColumn, metaBlocks.value(),
+                                           metaBlocks->sizeBlockMetadata_);
+}
+
+// _____________________________________________________________________________
+CompressedRelationReader::IdTableGeneratorInputRange
+IndexScan::lazyScanForJoinOfColumnWithBlocks(
+    ConstIdColumnRef joinColumn,
+    const Permutation::MetadataAndBlocks& metaBlocks,
+    size_t numBlocksAll) const {
   AD_EXPENSIVE_CHECK(ql::ranges::is_sorted(joinColumn));
   AD_CORRECTNESS_CHECK(numVariables_ <= 3 && numVariables_ > 0);
-
-  auto metaBlocks = getMetadataForScan();
-  if (!metaBlocks.has_value() || joinColumn.empty()) {
+  if (joinColumn.empty()) {
     return {};
   }
   auto matchingBlocks =
@@ -832,23 +862,26 @@ IndexScan::lazyScanForJoinOfColumnWithScan(ConstIdColumnRef joinColumn) const {
     if (hasUndef) {
       return std::nullopt;
     }
-    auto blocks = CompressedRelationReader::getBlocksForJoin(
-        joinColumn, metaBlocks.value());
+    auto blocks =
+        CompressedRelationReader::getBlocksForJoin(joinColumn, metaBlocks);
     return std::move(blocks.matchingBlocks_);
   }();
   auto result = getLazyScan(std::move(matchingBlocks));
-  result.details().numBlocksAll_ = metaBlocks.value().sizeBlockMetadata_;
+  result.details().numBlocksAll_ = numBlocksAll;
   return result;
 }
 
 // _____________________________________________________________________________
 void IndexScan::updateRuntimeInfoForLazyScan(
     const LazyScanMetadata& metadata,
-    RuntimeInformation::SendPriority sendPriority) {
+    RuntimeInformation::SendPriority sendPriority,
+    LazyScanRuntimeInfo runtimeInfoMode) {
   auto& rti = runtimeInfo();
-  rti.status_ = RuntimeInformation::Status::lazilyMaterializedInProgress;
-  rti.numRows_ = metadata.numElementsYielded_;
-  rti.totalTime_ = metadata.blockingTime_;
+  if (runtimeInfoMode == LazyScanRuntimeInfo::Full) {
+    rti.status_ = RuntimeInformation::Status::lazilyMaterializedInProgress;
+    rti.numRows_ = metadata.numElementsYielded_;
+    rti.totalTime_ = metadata.blockingTime_;
+  }
   rti.addDetail("num-blocks-read", metadata.numBlocksRead_);
   rti.addDetail("num-blocks-all", metadata.numBlocksAll_);
   rti.addDetail("num-elements-read", metadata.numElementsRead_);
@@ -864,20 +897,32 @@ void IndexScan::updateRuntimeInfoForLazyScan(
   updateIfPositive(metadata.numBlocksPostprocessed_,
                    "num-blocks-postprocessed");
   updateIfPositive(metadata.numBlocksWithUpdate_, "num-blocks-with-update");
-  signalQueryUpdate(sendPriority);
+  // `Operation::getResult` already sends an update at the start and at the end
+  // of the computation.
+  signalQueryUpdate(runtimeInfoMode == LazyScanRuntimeInfo::Full
+                        ? sendPriority
+                        : RuntimeInformation::SendPriority::IfDue);
 }
 
 // _____________________________________________________________________________
 Result::LazyResult IndexScan::chunkedIndexScanWithRuntimeInfo(
-    size_t numBlocksAll) {
+    size_t numBlocksAll, LazyScanRuntimeInfo runtimeInfoMode) {
+  auto scan = getLazyScan();
+  scan.details().numBlocksAll_ = numBlocksAll;
+  return lazyScanWithRuntimeInfo(std::move(scan), runtimeInfoMode);
+}
+
+// _____________________________________________________________________________
+Result::LazyResult IndexScan::lazyScanWithRuntimeInfo(
+    CompressedRelationReader::IdTableGeneratorInputRange lazyScan,
+    LazyScanRuntimeInfo runtimeInfoMode) {
   using enum RuntimeInformation::SendPriority;
   auto scan = makeShared<CompressedRelationReader::IdTableGeneratorInputRange>(
-      getLazyScan());
-  scan->details().numBlocksAll_ = numBlocksAll;
-  updateRuntimeInfoForLazyScan(scan->details(), Always);
+      std::move(lazyScan));
+  updateRuntimeInfoForLazyScan(scan->details(), Always, runtimeInfoMode);
   return Result::LazyResult{ad_utility::CachingTransformInputRange(
-      *scan, [this, scan](auto& table) mutable {
-        updateRuntimeInfoForLazyScan(scan->details(), IfDue);
+      *scan, [this, scan, runtimeInfoMode](auto& table) mutable {
+        updateRuntimeInfoForLazyScan(scan->details(), IfDue, runtimeInfoMode);
         return Result::IdTableVocabPair{std::move(table),
                                         LocalVocab{allocator()}};
       })};
@@ -885,28 +930,29 @@ Result::LazyResult IndexScan::chunkedIndexScanWithRuntimeInfo(
 
 // _____________________________________________________________________________
 Result::LazyResult IndexScan::createPrefilteredIndexScanSide(
-    std::shared_ptr<RuntimeJoinFilter> filter) {
+    std::shared_ptr<RuntimeJoinFilter> filter,
+    LazyScanRuntimeInfo runtimeInfoMode) {
   using LoopControl = ad_utility::LoopControl<Result::IdTableVocabPair>;
   using enum RuntimeInformation::SendPriority;
 
   auto range = ad_utility::InputRangeFromLoopControlGet{
-      [this, filter = std::move(filter),
+      [this, filter = std::move(filter), runtimeInfoMode,
        metadata = LazyScanMetadata{}]() mutable {
         metadata.numBlocksAll_ = filter->numBlocksAll();
         // Handle UNDEF case using LoopControl pattern
         if (filter->hasUndef()) {
-          return LoopControl::breakWithYieldAll(
-              chunkedIndexScanWithRuntimeInfo(metadata.numBlocksAll_));
+          return LoopControl::breakWithYieldAll(chunkedIndexScanWithRuntimeInfo(
+              metadata.numBlocksAll_, runtimeInfoMode));
         }
 
         // This generator also ends when only the scan side is exhausted, as it
         // represents the scan side.
         auto pendingBlocks = filter->nextBlocksForScan();
         if (pendingBlocks.empty()) {
-          updateRuntimeInfoForLazyScan(metadata, Always);
+          updateRuntimeInfoForLazyScan(metadata, Always, runtimeInfoMode);
           return LoopControl::makeBreak();
         }
-        updateRuntimeInfoForLazyScan(metadata, IfDue);
+        updateRuntimeInfoForLazyScan(metadata, IfDue, runtimeInfoMode);
 
         auto scan = getLazyScan(std::move(pendingBlocks));
 
@@ -919,11 +965,11 @@ Result::LazyResult IndexScan::createPrefilteredIndexScanSide(
         auto transformedScan = ad_utility::CachingTransformInputRange(
             std::move(scan),
             [this, &metadata, &scanDetails, originalMetadata = metadata,
-             allocator = allocator()](auto& table) mutable {
+             runtimeInfoMode, allocator = allocator()](auto& table) mutable {
               // Make sure we don't add everything more than once.
               metadata = originalMetadata;
               metadata.aggregate(scanDetails);
-              updateRuntimeInfoForLazyScan(metadata, IfDue);
+              updateRuntimeInfoForLazyScan(metadata, IfDue, runtimeInfoMode);
               return Result::IdTableVocabPair{std::move(table),
                                               LocalVocab{allocator}};
             });
@@ -952,9 +998,9 @@ std::pair<Result::LazyResult, Result::LazyResult> IndexScan::prefilterTables(
                                   metaBlocks.value().sizeBlockMetadata_)};
   }
 
-  auto filter = makeShared<RuntimeJoinFilter>(std::move(input), joinColumn,
-                                              std::move(metaBlocks.value()),
-                                              filterJoinSide);
+  auto filter =
+      makeRuntimeJoinFilter(std::move(input), joinColumn,
+                            std::move(metaBlocks.value()), filterJoinSide);
   return {RuntimeJoinFilter::joinSide(filter),
           createPrefilteredIndexScanSide(std::move(filter))};
 }
@@ -963,7 +1009,80 @@ std::pair<Result::LazyResult, Result::LazyResult> IndexScan::prefilterTables(
 std::shared_ptr<IndexScan> IndexScan::getIfSupportsPrefilteredJoin(
     const QueryExecutionTree& tree) {
   auto scan = std::dynamic_pointer_cast<IndexScan>(tree.getRootOperation());
-  return scan && scan->numVariables() > 0 ? scan : nullptr;
+  return scan && scan->numVariables() > 0 && !scan->runtimeJoinFilter_
+             ? scan
+             : nullptr;
+}
+
+// _____________________________________________________________________________
+std::optional<Operation::TreeWithStreamedScan>
+IndexScan::copyPathToStreamedScan(const Variable& variable) const {
+  // A scan without variables reads at most one block (but may be sorted on its
+  // graph column). Small scans are fully materialized by most joins, which
+  // ignores the filter, so don't bother. A scan restricted by another filter
+  // keeps that one.
+  size_t minSize = getRuntimeParameter<
+      &RuntimeParameters::lazyIndexScanMaxSizeMaterialization_>();
+  if (numVariables_ == 0 || runtimeJoinFilter_ || sizeEstimate_ < minSize) {
+    return std::nullopt;
+  }
+  // `tryCopyPathToStreamedScan` has checked that this scan is sorted on
+  // `variable`, so it is the first variable of the scan, by which the blocks
+  // can be restricted.
+  AD_CORRECTNESS_CHECK(getPermutedTriple()[3 - numVariables_]->getVariable() ==
+                       variable);
+  auto tree = _executionContext->makeShared<QueryExecutionTree>(
+      _executionContext, cloneImpl());
+  auto scan = std::dynamic_pointer_cast<IndexScan>(tree->getRootOperation());
+  AD_CORRECTNESS_CHECK(scan != nullptr);
+  return TreeWithStreamedScan{std::move(tree), std::move(scan)};
+}
+
+// _____________________________________________________________________________
+template <typename Input>
+std::shared_ptr<RuntimeJoinFilter> IndexScan::makeRuntimeJoinFilter(
+    Input input, ColumnIndex joinColumn,
+    Permutation::MetadataAndBlocks metaBlocks, bool filterJoinSide) {
+  auto blocksOfOtherScan =
+      otherScanOfJoin_ ? otherScanOfJoin_->getMetadataForScan() : std::nullopt;
+  // The scan outlives the filter, which is only used while the scan or the join
+  // that reads it is computed.
+  auto addWarningToScan = [this](std::string warning) {
+    runtimeInfo().addDetail("runtime-join-filter-disabled", true);
+    addWarning(std::move(warning));
+  };
+  return makeShared<RuntimeJoinFilter>(
+      std::move(input), joinColumn, std::move(metaBlocks), filterJoinSide,
+      allocator(), std::move(blocksOfOtherScan), std::move(addWarningToScan));
+}
+
+// _____________________________________________________________________________
+void IndexScan::disableRuntimeJoinFilterIfPresent() {
+  if (auto filter = std::exchange(runtimeJoinFilter_, nullptr)) {
+    filter->disable();
+  }
+}
+
+// _____________________________________________________________________________
+std::shared_ptr<const Result> IndexScan::addRuntimeJoinFilterIfPresent(
+    std::shared_ptr<const Result> input, ColumnIndex joinColumn,
+    bool filterJoinSide) {
+  AD_CONTRACT_CHECK(runtimeJoinFilter_ == nullptr);
+  auto metaBlocks = getMetadataForScan();
+  if (!metaBlocks.has_value()) {
+    return nullptr;
+  }
+  runtimeJoinFilter_ = makeRuntimeJoinFilter(
+      input, joinColumn, std::move(metaBlocks.value()), filterJoinSide);
+  // A fully materialized `input` is read by the join as it is, and the scan
+  // reads the blocks that match its join column. A lazy `input` can only be
+  // consumed once, and the filter consumes it to find the matching blocks, so
+  // the join has to read it via the join side of the filter.
+  if (input->isFullyMaterialized()) {
+    return input;
+  }
+  return std::make_shared<const Result>(
+      RuntimeJoinFilter::joinSide(runtimeJoinFilter_), input->sortedBy());
 }
 
 // _____________________________________________________________________________

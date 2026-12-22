@@ -76,3 +76,16 @@ CompressedBlockMetadataNoBlockIndex::getOffsetAndCompressedSizeForColumn(
   }
   return offsetsAndCompressedSize_.value().at(columnIndex);
 }
+
+// _____________________________________________________________________________
+size_t CompressedBlockMetadata::numBytes() const {
+  size_t result = sizeof(*this);
+  if (offsetsAndCompressedSize_.has_value()) {
+    result +=
+        offsetsAndCompressedSize_->capacity() * sizeof(OffsetAndCompressedSize);
+  }
+  if (graphInfo_.has_value()) {
+    result += graphInfo_->capacity() * sizeof(Id);
+  }
+  return result;
+}

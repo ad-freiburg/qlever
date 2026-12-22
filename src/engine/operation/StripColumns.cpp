@@ -150,3 +150,17 @@ Result StripColumns::computeResult(bool requestLaziness) {
 VariableToColumnMap StripColumns::computeVariableToColumnMap() const {
   return varToCol_;
 }
+
+// _____________________________________________________________________________
+std::optional<Operation::TreeWithStreamedScan>
+StripColumns::copyPathToStreamedScan(const Variable& variable) const {
+  // The new child has the same columns as the old one (see
+  // `tryCopyPathToStreamedScan`), so `subset_` and `varToCol_` still fit.
+  auto newChild = tryCopyPathToStreamedScan(*child_, variable);
+  if (!newChild.has_value()) {
+    return std::nullopt;
+  }
+  auto tree = ad_utility::makeExecutionTree<StripColumns>(
+      getExecutionContext(), std::move(newChild->tree_), subset_, varToCol_);
+  return TreeWithStreamedScan{std::move(tree), std::move(newChild->scan_)};
+}

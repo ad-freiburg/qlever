@@ -124,3 +124,9 @@ std::optional<std::shared_ptr<QueryExecutionTree>> Join::makeTreeWithBindColumn(
     const parsedQuery::Bind& bind) const {
   return impl_->makeTreeWithBindColumn(bind);
 }
+
+// ____________________________________________________________________________
+std::optional<Operation::TreeWithStreamedScan> Join::copyPathToStreamedScan(
+    const Variable& variable) const {
+  return impl_->copyPathToStreamedScan(variable);
+}
