@@ -54,9 +54,10 @@ TEST(PathSearchTest, constructor) {
   PathSearch p = PathSearch(qec, std::move(subtree), config);
 }
 
-// Test that the columns of the start and end variables are part of the cache
-// key, because the cache key of the subtree doesn't determine them.
-TEST(PathSearchTest, cacheKeyContainsColumnsOfStartAndEnd) {
+// Test that the columns of the start, end, and edge property variables are part
+// of the cache key, because the cache key of the subtree doesn't determine
+// them.
+TEST(PathSearchTest, cacheKeyContainsColumnsOfSubtree) {
   auto qec = getQec();
   qec->getQueryTreeCache().clearAll();
   PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
@@ -67,24 +68,42 @@ TEST(PathSearchTest, cacheKeyContainsColumnsOfStartAndEnd) {
                                  Var{"?edgeIndex"},
                                  Var{"?pathIndex"},
                                  {}};
-  // The same edge (so the same cache key of the subtree) in both directions.
   // The subtrees are already sorted by the start and end column, so that no
   // `Sort` (whose cache key would contain these columns) is added.
-  auto makePathSearch = [&qec, &config](Vars vars,
+  auto makePathSearch = [&qec, &config](VectorTable table, Vars vars,
                                         std::vector<ColumnIndex> sortedOn) {
     return PathSearch{qec,
                       ad_utility::makeExecutionTree<ValuesForTesting>(
-                          qec, makeIdTableFromVector({{0, 1}}), vars, false,
-                          std::move(sortedOn)),
+                          qec, makeIdTableFromVector(table), std::move(vars),
+                          false, std::move(sortedOn)),
                       config};
   };
-  auto forward = makePathSearch({Var{"?start"}, Var{"?end"}}, {0, 1});
-  auto backward = makePathSearch({Var{"?end"}, Var{"?start"}}, {1, 0});
-  EXPECT_EQ(forward.getChildren().at(0)->getCacheKey(),
-            backward.getChildren().at(0)->getCacheKey());
-  EXPECT_NE(forward.getCacheKey(), backward.getCacheKey());
+  auto expectSameSubtreeKeyButDifferentKey = [](const PathSearch& a,
+                                                const PathSearch& b) {
+    EXPECT_EQ(a.getChildren().at(0)->getCacheKey(),
+              b.getChildren().at(0)->getCacheKey());
+    EXPECT_NE(a.getCacheKey(), b.getCacheKey());
+  };
+
+  // The same edge (so the same cache key of the subtree) in both directions.
+  auto forward = makePathSearch({{0, 1}}, {Var{"?start"}, Var{"?end"}}, {0, 1});
+  auto backward =
+      makePathSearch({{0, 1}}, {Var{"?end"}, Var{"?start"}}, {1, 0});
+  expectSameSubtreeKeyButDifferentKey(forward, backward);
   EXPECT_EQ(forward.getResult()->idTableView().numRows(), 1);
   EXPECT_EQ(backward.getResult()->idTableView().numRows(), 0);
+
+  // The same edge with the edge property in a different column.
+  config.edgeProperties_ = {Var{"?property"}};
+  auto propertyFirst = makePathSearch(
+      {{0, 1, 5, 6}},
+      {Var{"?start"}, Var{"?end"}, Var{"?property"}, Var{"?other"}}, {0, 1});
+  auto propertySecond = makePathSearch(
+      {{0, 1, 5, 6}},
+      {Var{"?start"}, Var{"?end"}, Var{"?other"}, Var{"?property"}}, {0, 1});
+  expectSameSubtreeKeyButDifferentKey(propertyFirst, propertySecond);
+  EXPECT_EQ(propertyFirst.getResult()->idTableView()(0, 4), V(5));
+  EXPECT_EQ(propertySecond.getResult()->idTableView()(0, 4), V(6));
 }
 
 TEST(PathSearchTest, emptyGraph) {
