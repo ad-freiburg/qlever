@@ -10,6 +10,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/thread_pool.hpp>
@@ -870,6 +871,91 @@ TEST(CompressedExternalIdTable, writerWithManyBlocksAndColumns) {
     checkBlockContents(writer, tables, rowsPerBlockFor(blockSize));
     writer.clear();
   }
+}
+
+// Test that a column of a block all of whose entries are equal is read back
+// correctly, although nothing is written to the file for it.
+TEST(CompressedExternalIdTable, writerWithConstantColumns) {
+  // 800 bytes per block, that is 100 rows.
+  auto blockSize = 800_B;
+  const size_t rowsPerBlock = rowsPerBlockFor(blockSize);
+  ASSERT_EQ(rowsPerBlock, 100u);
+
+  // Write the `tables` (which have three columns), check that they can be
+  // read back, and return the size of the resulting file.
+  auto writeAndGetFileSize = [blockSize, rowsPerBlock](
+                                 const std::vector<CopyableIdTable<0>>& tables,
+                                 source_location l = AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(l);
+    std::string filename = gtestCurrentTestName() + ".dat";
+    absl::Cleanup cleanup = [&filename] {
+      ad_utility::deleteFile(filename, false);
+    };
+    ad_utility::CompressedExternalIdTableWriter writer{
+        filename, 3, ad_utility::testing::makeAllocator(), blockSize};
+    writeAndFlush(writer, tables);
+    checkBlockMetadata(writer, tables, rowsPerBlock);
+    checkBlockContents(writer, tables, rowsPerBlock);
+    // The generators read the blocks via a different code path.
+    auto generators = writer.getAllGenerators();
+    std::vector<CopyableIdTable<0>> result;
+    ql::ranges::copy(
+        ql::ranges::transform_view(generators, idTableFromBlockGenerator),
+        std::back_inserter(result));
+    EXPECT_THAT(result, ::testing::ElementsAreArray(tables));
+    return ql::filesystem::file_size(filename);
+  };
+
+  // Return a table with `numRows` rows, the entries of which are computed by
+  // `makeRow(rowIdx)`.
+  auto makeTable = [](size_t numRows, const auto& makeRow) {
+    VectorTable rows;
+    for (size_t i = 0; i < numRows; ++i) {
+      std::array<size_t, 3> row = makeRow(i);
+      rows.push_back({static_cast<int64_t>(row[0]),
+                      static_cast<int64_t>(row[1]),
+                      static_cast<int64_t>(row[2])});
+    }
+    return CopyableIdTable<0>{makeIdTableFromVector(rows)};
+  };
+
+  // Tables all of whose columns are constant inside of each block (but not
+  // across the blocks, and with a last block that is smaller than the others,
+  // or even a single row): nothing at all is written to the file.
+  std::vector<CopyableIdTable<0>> constantTables;
+  constantTables.push_back(makeTable(350, [](size_t i) {
+    return std::array<size_t, 3>{5, i / 100, 7 * (i / 100)};
+  }));
+  constantTables.push_back(
+      makeTable(1, [](size_t) { return std::array<size_t, 3>{1, 2, 3}; }));
+  constantTables.push_back(
+      makeTable(100, [](size_t) { return std::array<size_t, 3>{0, 0, 9}; }));
+  EXPECT_EQ(writeAndGetFileSize(constantTables), 0u);
+
+  // Tables with a mixture of constant columns (column 0 everywhere, column 1
+  // in all blocks but the second one, where only the last entry differs, and
+  // the third one, where only the first entry differs) and of columns that are
+  // not constant (column 2).
+  std::vector<CopyableIdTable<0>> mixedTables;
+  mixedTables.push_back(makeTable(350, [](size_t i) {
+    size_t middle = (i == 199 || i == 200) ? 1000 : i / 100;
+    return std::array<size_t, 3>{5, middle, i};
+  }));
+  mixedTables.push_back(makeTable(
+      250, [](size_t i) { return std::array<size_t, 3>{6, 3, 2 * i}; }));
+  auto mixedSize = writeAndGetFileSize(mixedTables);
+  EXPECT_GT(mixedSize, 0u);
+
+  // The same tables, but with a column 0 that is not constant in any block,
+  // need more space in the file.
+  std::vector<CopyableIdTable<0>> tablesWithoutConstantColumn;
+  tablesWithoutConstantColumn.push_back(makeTable(350, [](size_t i) {
+    size_t middle = (i == 199 || i == 200) ? 1000 : i / 100;
+    return std::array<size_t, 3>{i, middle, i};
+  }));
+  tablesWithoutConstantColumn.push_back(makeTable(
+      250, [](size_t i) { return std::array<size_t, 3>{i, 3, 2 * i}; }));
+  EXPECT_GT(writeAndGetFileSize(tablesWithoutConstantColumn), mixedSize);
 }
 
 // _____________________________________________________________________________
