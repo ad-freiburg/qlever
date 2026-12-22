@@ -250,11 +250,7 @@ class ChunkMerger : public ad_utility::InputRangeFromGet<OutputBlockT<Input>>,
       }
     }
     heap_.reserve(cursors_.size());
-    // Neighboring chunks are typically initialized at the same time and need
-    // the same blocks. Each of them starts with a different run, so that they
-    // share the work of reading these blocks instead of waiting for each other.
-    const size_t firstCursor =
-        cursors_.size() * chunkIdx_ / state_->chunkBoundaries_.size();
+    const size_t firstCursor = firstRunOfChunk(chunkIdx_, cursors_.size());
     for (size_t i = 0; i < cursors_.size(); ++i) {
       Cursor& cursor = cursors_[(firstCursor + i) % cursors_.size()];
       // This is the only place where the *first* block of a cursor is read.

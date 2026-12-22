@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <iterator>
 #include <memory>
@@ -26,6 +27,21 @@
 #include "util/parallelBlockMerge/RunsInputPolicy.h"
 
 namespace ad_utility::parallelBlockMerge::detail {
+
+// Return the index in `[0, numRuns)` of the run whose blocks the chunk should
+// acquire first (`0` if there are no runs). Chunks that are started at the same
+// time need the same blocks. If they all acquired them in the same order, all
+// but one of them would always wait for the block that is currently being read.
+// With different starts they share the work of reading the blocks instead.
+//
+// NOTE: The chunks that are started at the same time are consecutive, so the
+// starts of any few consecutive chunks have to be spread over all the runs. The
+// multiples of the golden ratio (modulo one, here as a 32-bit fixed-point
+// number) have this property.
+inline size_t firstRunOfChunk(size_t chunkIdx, size_t numRuns) {
+  const auto fraction = static_cast<uint32_t>(chunkIdx * 2'654'435'769u);
+  return static_cast<size_t>((uint64_t{fraction} * numRuns) >> 32);
+}
 
 // The work that the chunks of a merge have in common, for an input that opts
 // into sharing it (see `sharesInputBlocks`).

@@ -28,8 +28,8 @@
 #include "index/vocabularyMerger/MergeBlock.h"
 #include "util/Exception.h"
 #include "util/ExceptionHandling.h"
-#include "util/File.h"
 #include "util/NoCopyNoMove.h"
+#include "util/ReadOnlyFile.h"
 #include "util/memorySize/MemorySize.h"
 #include "util/serializer/ByteBufferSerializer.h"
 #include "util/serializer/FileSerializer.h"
@@ -225,7 +225,7 @@ class PartialVocabularyRunsInput : public ad_utility::NoCopy {
     Element last_;
   };
   struct Run {
-    ad_utility::File file_;
+    ad_utility::ReadOnlyFile file_;
     std::vector<BlockInfo> blocks_;
     // The first and the last words of all blocks, back to back. This is
     // allocated once with its final size and never resized or moved, so that
@@ -301,9 +301,7 @@ class PartialVocabularyRunsInput : public ad_utility::NoCopy {
     const auto& info = runs_.at(run).blocks_.at(block);
     Block::Buffer bytes = pools_->fileBlocks_.take(info.numBytes_);
     bytes.resize(info.numBytes_);
-    auto numBytesRead = runs_.at(run).file_.read(
-        bytes.data(), info.numBytes_, static_cast<off_t>(info.offset_));
-    AD_CORRECTNESS_CHECK(static_cast<uint64_t>(numBytesRead) == info.numBytes_);
+    runs_.at(run).file_.read(bytes.data(), info.numBytes_, info.offset_);
     return Block{std::move(bytes), info.numWords_, static_cast<uint32_t>(run),
                  pools_};
   }
@@ -334,30 +332,21 @@ class PartialVocabularyRunsInput : public ad_utility::NoCopy {
  private:
   // Open a partial vocabulary file and read its block index.
   static Run openRun(const std::string& filename, size_t runIdx) {
-    Run run{ad_utility::File{filename, "r"}, {}, {}};
-    uint64_t sizeOfFile = run.file_.sizeOfFile();
+    Run run{ad_utility::ReadOnlyFile{filename}, {}, {}};
+    uint64_t sizeOfFile = run.file_.size();
     AD_CONTRACT_CHECK(sizeOfFile >= 2 * sizeof(uint64_t),
                       "The partial vocabulary file ", filename,
                       " is too small to hold a block index");
     uint64_t offsetOfBlockIndex = 0;
-    auto readExactly = [&run, &filename](void* target, uint64_t numBytes,
-                                         uint64_t offset) {
-      auto numBytesRead =
-          run.file_.read(target, numBytes, static_cast<off_t>(offset));
-      AD_CORRECTNESS_CHECK(static_cast<uint64_t>(numBytesRead) == numBytes,
-                           "Could not read the block index of the partial "
-                           "vocabulary file ",
-                           filename);
-    };
-    readExactly(&offsetOfBlockIndex, sizeof(offsetOfBlockIndex),
-                sizeOfFile - sizeof(offsetOfBlockIndex));
+    run.file_.read(&offsetOfBlockIndex, sizeof(offsetOfBlockIndex),
+                   sizeOfFile - sizeof(offsetOfBlockIndex));
     AD_CONTRACT_CHECK(offsetOfBlockIndex >= sizeof(uint64_t) &&
                           offsetOfBlockIndex + sizeof(uint64_t) <= sizeOfFile,
                       "The partial vocabulary file ", filename,
                       " has no valid block index");
     Block::Buffer bytes(sizeOfFile - sizeof(offsetOfBlockIndex) -
                         offsetOfBlockIndex);
-    readExactly(bytes.data(), bytes.size(), offsetOfBlockIndex);
+    run.file_.read(bytes.data(), bytes.size(), offsetOfBlockIndex);
     serialization::ByteBufferReadSerializerT reader{std::move(bytes)};
     std::vector<PartialVocabularyBlockMetadata> blocks;
     reader >> blocks;

@@ -1783,6 +1783,26 @@ MergeOptions optionsWithManyChunks() {
 }
 }  // namespace
 
+// The first runs of any few consecutive chunks are spread over all the runs.
+TEST(ParallelBlockMerge, firstRunOfChunk) {
+  EXPECT_EQ(detail::firstRunOfChunk(0, 0), 0u);
+  EXPECT_EQ(detail::firstRunOfChunk(17, 0), 0u);
+  EXPECT_EQ(detail::firstRunOfChunk(17, 1), 0u);
+  static constexpr size_t numRuns = 10'000;
+  static constexpr size_t numConsecutive = 16;
+  for (size_t start : {0u, 1u, 1000u, 123'456u}) {
+    SizeVec firstRuns;
+    for (size_t i = 0; i < numConsecutive; ++i) {
+      firstRuns.push_back(detail::firstRunOfChunk(start + i, numRuns));
+      EXPECT_LT(firstRuns.back(), numRuns);
+    }
+    ql::ranges::sort(firstRuns);
+    for (size_t i = 1; i < numConsecutive; ++i) {
+      EXPECT_GE(firstRuns[i] - firstRuns[i - 1], numRuns / numConsecutive / 3);
+    }
+  }
+}
+
 // Every chunk gets exactly its part of each block, a block that several chunks
 // need is read once and released as soon as the last one of them has acquired
 // it, and a block that only a single chunk needs is never stored.

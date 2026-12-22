@@ -25,6 +25,7 @@
 #include "util/parallelBlockMerge/ChunkMerger.h"
 #include "util/parallelBlockMerge/RecursiveMerger.h"
 #include "util/parallelBlockMerge/RunsInputPolicy.h"
+#include "util/parallelBlockMerge/SharedInputBlocks.h"
 
 namespace ad_utility::parallelBlockMerge::detail {
 
@@ -104,11 +105,7 @@ class RecursiveChunkMerger
     std::vector<ql::span<const Element>> sequences;
     sequences.reserve(numRuns);
     blocks_.reserve(numRuns);
-    // Neighboring chunks are typically initialized at the same time and need
-    // the same blocks. Each of them starts with a different run, so that they
-    // share the work of reading these blocks instead of waiting for each other.
-    const size_t firstRun =
-        numRuns * chunkIdx_ / state_->chunkBoundaries_.size();
+    const size_t firstRun = firstRunOfChunk(chunkIdx_, numRuns);
     for (size_t i = 0; i < numRuns; ++i) {
       const size_t runIdx = (firstRun + i) % numRuns;
       auto [beginBlock, endBlock] = sharedBlocks.blockRange(runIdx, chunkIdx_);
