@@ -224,7 +224,7 @@ inline size_t numBufferedOutputBlocksPerChunk(const MergePhaseConfig& config,
 // used for buffered output blocks, see `numBufferedOutputBlocksPerChunk`.
 //
 // NOTE: The chunks share the input blocks at their boundaries (see
-// `parallelBlockMerge::detail::SharedBlockCache`). Such a block is only held
+// `parallelBlockMerge::detail::SharedInputBlocks`). Such a block is only held
 // once while both adjacent chunks use it, but it also stays alive after the
 // chunk that read it has moved on to the next block, until the other chunk has
 // acquired it. The latter is not accounted for here, so in the worst case a

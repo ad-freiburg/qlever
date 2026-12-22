@@ -75,8 +75,8 @@ template <typename T>
 using OutputBlockT = typename OutputBlockType<T>::type;
 
 // Whether the chunks of a merge of the `Input` share the blocks that several
-// of them need instead of reading them once per chunk (see `SharedBlockCache`
-// in `ChunkMerger.h`). An input opts into this via a static member
+// of them need instead of reading them once per chunk (see
+// `SharedInputBlocks`). An input opts into this via a static member
 // `shareInputBlocksBetweenChunks` that is `true`. The chunks then only copy
 // (and never move) the elements out of the blocks, so this is only meant for
 // inputs whose elements are cheap to copy and whose blocks are expensive to
@@ -89,6 +89,27 @@ template <typename Input>
 constexpr bool sharesInputBlocks<
     Input, std::void_t<decltype(Input::shareInputBlocksBetweenChunks)>> =
     Input::shareInputBlocksBetweenChunks;
+
+// Whether a chunk of a merge of the `Input` is merged recursively (see
+// `RecursiveMerger.h`) instead of with a heap over the runs. An input opts into
+// this via a static member function `areIdentical(a, b)` for two elements,
+// which is a cheap check that may only return `true` if the elements are equal
+// with respect to the comparator of the merge. The recursive merge pays off for
+// inputs with very many runs whose elements are expensive to compare. It holds
+// the complete input of a chunk in memory while it merges that chunk, so the
+// chunks have to be small. It requires that the elements of a block are
+// contiguous in memory, and that the input shares its blocks (see
+// `sharesInputBlocks`).
+template <typename Input, typename = void>
+constexpr bool mergesChunksRecursively = false;
+
+// ___________________________________________________________________________
+template <typename Input>
+constexpr bool mergesChunksRecursively<
+    Input, std::void_t<decltype(Input::areIdentical(
+               std::declval<const typename Input::Element&>(),
+               std::declval<const typename Input::Element&>()))>> =
+    sharesInputBlocks<Input>;
 }  // namespace detail
 
 template <typename T>

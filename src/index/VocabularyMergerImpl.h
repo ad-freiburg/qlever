@@ -28,6 +28,7 @@
 #include "util/Views.h"
 #include "util/parallelBlockMerge/InMemoryBlockStorage.h"
 #include "util/parallelBlockMerge/ParallelBlockMerge.h"
+#include "util/parallelBlockMerge/RecursiveMerger.h"
 #include "util/serializer/CompressedSerializer.h"
 #include "util/serializer/FileSerializer.h"
 #include "util/serializer/SerializeArrayOrTuple.h"
@@ -39,16 +40,29 @@ namespace ad_utility::vocabulary_merger {
 // The options of the parallel block merge of the partial vocabularies, see
 // `mergeVocabulary` below. The merge runs on the global thread pool.
 //
-// The chunks are cut such that each of them merges about
-// `VOCAB_MERGER_INPUT_PER_CHUNK` of serialized input (see
-// `PartialVocabularyRunsInput::blockWeight`), and a chunk keeps its slot among
-// the chunks in flight until its output has been consumed (see
-// `VOCAB_MERGER_NUM_BUFFERED_BLOCKS_PER_CHUNK`). The memory of the merge is
-// therefore bounded by the chunks in flight: one decoded block per partial
-// vocabulary plus the output of the chunk for each of them, so their number is
-// capped such that this fits into the `memoryToUse`.
+// The memory of the merge consists of two parts:
+//
+// 1. One decoded block per partial vocabulary. The chunks share their input
+//    blocks (see `parallelBlockMerge::detail::SharedInputBlocks`), so this does
+//    not depend on the number of chunks in flight.
+// 2. For each chunk in flight, the part of the input that it merges, and its
+//    output (a chunk keeps its slot among the chunks in flight until its output
+//    has been consumed, see `VOCAB_MERGER_NUM_BUFFERED_BLOCKS_PER_CHUNK`).
+//
+// The first part is fixed. If the rest of the `memoryToUse` doesn't suffice for
+// `VOCAB_MERGER_CHUNKS_IN_FLIGHT_PER_THREAD` chunks per thread of the preferred
+// size (see `VOCAB_MERGER_INPUT_PER_CHUNK`), the chunks become smaller. Only if
+// they would become so small that starting them dominates the merge, there are
+// fewer chunks in flight instead.
+//
+// NOTE: The first part cannot be avoided, because the merge needs the next word
+// of each partial vocabulary. If it takes (almost) all of the `memoryToUse`,
+// the chunks still get a quarter of the `memoryToUse`, and the merge exceeds
+// its limit: they are small compared to the first part, and with less memory
+// the merge would be much slower without using much less memory.
 inline parallelBlockMerge::MergeOptions vocabularyMergeOptions(
-    size_t numPartialVocabularies, size_t numInputBytes,
+    size_t numPartialVocabularies,
+    const PartialVocabularyRunsInput::Statistics& input,
     ad_utility::MemorySize memoryToUse) {
   parallelBlockMerge::MergeOptions options;
   // The blocks of merged words are cut into segments behind the merge, see
@@ -56,21 +70,49 @@ inline parallelBlockMerge::MergeOptions vocabularyMergeOptions(
   options.outputBlockSize = parallelBlockMerge::OutputBlockSize::both(
       VOCAB_MERGER_WORD_BATCH_SIZE, VOCAB_MERGER_WORD_BATCH_MEMORY_SIZE);
   options.parallelismHint = ad_utility::globalExecutorNumThreads();
-  const size_t inputPerChunk = VOCAB_MERGER_INPUT_PER_CHUNK.getBytes();
+
+  // The memory for a byte of serialized input, while it is stored in an input
+  // block (whose buffer has some slack, and which has an `InputWord` per word),
+  // and in total for the input block, the merging, and the output. These are
+  // averages over all the partial vocabularies.
+  const double wordsPerByte =
+      static_cast<double>(input.numWords_) /
+      static_cast<double>(std::max<size_t>(input.numBytes_, 1));
+  const double bytesPerInputByte =
+      static_cast<double>(VOCAB_MERGER_FILE_BLOCK_BUFFER_SIZE.getBytes()) /
+          static_cast<double>(PARTIAL_VOCAB_BLOCK_SIZE.getBytes()) +
+      wordsPerByte * sizeof(detail::InputWord);
+  using Merger = parallelBlockMerge::detail::RecursiveMerger<detail::InputWord>;
+  const double bytesPerMergedByte =
+      bytesPerInputByte + 1.0 +
+      wordsPerByte * static_cast<double>(Merger::numBytesPerElement +
+                                         sizeof(detail::MergedWord) +
+                                         sizeof(detail::Occurrence));
+
+  const auto memory = static_cast<double>(memoryToUse.getBytes());
+  const double memoryForOneBlockPerVocabulary =
+      bytesPerInputByte *
+      static_cast<double>(
+          std::min(numPartialVocabularies * PARTIAL_VOCAB_BLOCK_SIZE.getBytes(),
+                   input.numBytes_));
+  // The amount of input that all the chunks in flight may merge together.
+  const auto inputInFlight = static_cast<size_t>(
+      std::max(memory - memoryForOneBlockPerVocabulary, memory / 4) /
+      bytesPerMergedByte);
+  const size_t maxNumChunksInFlight =
+      VOCAB_MERGER_CHUNKS_IN_FLIGHT_PER_THREAD * options.parallelism();
+  const size_t maxInputPerChunk =
+      std::max(VOCAB_MERGER_INPUT_PER_CHUNK.getBytes(),
+               numPartialVocabularies *
+                   VOCAB_MERGER_INPUT_PER_CHUNK_AND_VOCABULARY.getBytes());
+  const size_t inputPerChunk = std::clamp(
+      inputInFlight / maxNumChunksInFlight,
+      maxInputPerChunk / VOCAB_MERGER_MAX_REDUCTION_OF_INPUT_PER_CHUNK,
+      maxInputPerChunk);
   const size_t numChunks =
-      std::max<size_t>(1, ad_utility::ceilDiv(numInputBytes, inputPerChunk));
+      std::max<size_t>(1, ad_utility::ceilDiv(input.numBytes_, inputPerChunk));
   options.targetChunksPerThread = std::max<size_t>(
       1, ad_utility::ceilDiv(numChunks, options.parallelism()));
-  // The blocks in memory are larger than their serialized form: an input
-  // block has an `InputWord` per word next to its bytes, and the output of a
-  // chunk copies the words into `MergedBlock`s, which take less than three
-  // times the serialized size (see `VOCAB_MERGER_NUM_BUFFERED_BLOCKS_PER_CHUNK`
-  // in `index/ConstantsIndexBuilding.h`).
-  constexpr size_t decodedFactor = 3;
-  const uint64_t memoryPerChunk = (std::max<size_t>(numPartialVocabularies, 1) *
-                                       PARTIAL_VOCAB_BLOCK_SIZE.getBytes() +
-                                   inputPerChunk) *
-                                  decodedFactor;
   // A chunk keeps its slot until the thread behind the merge has taken its
   // output, and that thread takes the chunks in order. With exactly one slot
   // per thread, one slow chunk therefore idles the whole pool: the chunks
@@ -78,8 +120,7 @@ inline parallelBlockMerge::MergeOptions vocabularyMergeOptions(
   // slots per thread let the merge run ahead of a slow chunk, within the
   // memory limit.
   options.maxNumChunksInFlight = std::clamp<size_t>(
-      memoryToUse.getBytes() / memoryPerChunk, 1,
-      VOCAB_MERGER_CHUNKS_IN_FLIGHT_PER_THREAD * options.parallelism());
+      inputInFlight / inputPerChunk, 1, maxNumChunksInFlight);
   return options;
 }
 
@@ -134,8 +175,8 @@ auto mergeVocabulary(const std::string& basename, size_t numPartialVocabularies,
   const auto inputStatistics = input.statistics();
   const auto [memoryForChunks, memoryForSegments] =
       splitMemoryOfVocabularyMerge(memoryToUse);
-  auto options = vocabularyMergeOptions(
-      numPartialVocabularies, inputStatistics.numBytes_, memoryForChunks);
+  auto options = vocabularyMergeOptions(numPartialVocabularies, inputStatistics,
+                                        memoryForChunks);
   const size_t maxSegmentsInFlight = maxNumSegmentsInFlight();
   AD_LOG_INFO << "Merging " << input.numRuns() << " partial vocabularies ("
               << inputStatistics.numWords_ << " words in "

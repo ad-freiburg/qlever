@@ -1722,7 +1722,7 @@ TEST(ParallelBlockMerge, exceptionPropagatesThroughTheReadAhead) {
 
 // ___________________________________________________________________________
 // The sharing of the input blocks between the chunks of a merge, see
-// `detail::SharedBlockCache` and `detail::sharesInputBlocks`.
+// `detail::SharedInputBlocks` and `detail::sharesInputBlocks`.
 // ___________________________________________________________________________
 
 namespace {
@@ -1783,100 +1783,143 @@ MergeOptions optionsWithManyChunks() {
 }
 }  // namespace
 
-// The cache itself: a block that is registered is read once and then handed
-// to all of its registered users, and released as soon as the last one of them
-// has acquired it.
-TEST(ParallelBlockMerge, sharedBlockCache) {
-  detail::SharedBlockCache<SizeVec> cache;
-  cache.registerBlock(1, 2, 3);
-  // A block must not be registered twice.
-  EXPECT_ANY_THROW(cache.registerBlock(1, 2, 2));
-  size_t numLoads = 0;
-  auto load = [&numLoads]() {
-    ++numLoads;
-    return SizeVec{numLoads, 42};
-  };
+// Every chunk gets exactly its part of each block, a block that several chunks
+// need is read once and released as soon as the last one of them has acquired
+// it, and a block that only a single chunk needs is never stored.
+TEST(ParallelBlockMerge, sharedInputBlocks) {
+  // The first run has the blocks `[0, 1, 2]`, `[3, 4, 5]`, `[6, 7, 8]`, the
+  // second one the single block `[7, 7, 9]`.
+  std::vector<SizeVec> runs{SizeVec{0, 1, 2, 3, 4, 5, 6, 7, 8},
+                            SizeVec{7, 7, 9}};
+  InstrumentedInput input{makeVectorInput(runs, 3)};
+  // The chunks `[-inf, 4)`, `[4, 5)`, `[5, 7)`, and `[7, inf)`.
+  auto boundaries = detail::chunkBoundariesFromSplitPoints(SizeVec{4, 5, 7});
+  std::less<> comparator;
+  detail::SharedInputBlocks shared{input, comparator, boundaries};
 
-  // A block that is not registered is read by every call.
-  auto unregistered1 = cache.acquire(0, 0, load);
-  auto unregistered2 = cache.acquire(0, 0, load);
-  EXPECT_EQ(numLoads, 2u);
-  EXPECT_NE(unregistered1, unregistered2);
-  EXPECT_THAT(*unregistered2, ::testing::ElementsAre(2u, 42u));
+  // The blocks that a chunk needs are the same as for `blockRangeForRun`.
+  for (size_t run = 0; run < 2; ++run) {
+    for (size_t chunk = 0; chunk < boundaries.size(); ++chunk) {
+      auto expected = detail::blockRangeForRun(input, comparator,
+                                               boundaries.at(chunk), run);
+      auto actual = shared.blockRange(run, chunk);
+      EXPECT_EQ(actual.empty(), expected.empty());
+      if (!expected.empty()) {
+        EXPECT_EQ(actual.firstBlockIdx_, expected.firstBlockIdx_);
+        EXPECT_EQ(actual.endBlockIdx_, expected.endBlockIdx_);
+      }
+    }
+  }
+  EXPECT_TRUE(sortedReadsOf(input).empty());
 
-  // The registered block is only read by the first of its three users.
-  auto first = cache.acquire(1, 2, load);
-  EXPECT_EQ(numLoads, 3u);
-  EXPECT_THAT(*first, ::testing::ElementsAre(3u, 42u));
-  auto second = cache.acquire(1, 2, load);
-  EXPECT_EQ(numLoads, 3u);
-  EXPECT_EQ(first, second);
-  // The cache itself still holds the block, because the third user is
-  // missing.
-  EXPECT_EQ(first.use_count(), 3);
-  auto third = cache.acquire(1, 2, load);
-  EXPECT_EQ(numLoads, 3u);
-  EXPECT_EQ(first, third);
-  // Now only the three users keep the block alive.
-  EXPECT_EQ(first.use_count(), 3);
+  // Only the first chunk needs the first block.
+  auto unshared = shared.acquire(0, 0, 0);
+  EXPECT_EQ(unshared.begin_, 0u);
+  EXPECT_EQ(unshared.end_, 3u);
+  EXPECT_EQ(unshared.block_.use_count(), 1);
 
-  // A user that was not registered still gets the block, but it has to read
-  // it again and shares it with nobody.
-  auto fourth = cache.acquire(1, 2, load);
-  EXPECT_EQ(numLoads, 4u);
-  EXPECT_NE(first, fourth);
-  EXPECT_EQ(fourth.use_count(), 1);
+  // The first three chunks need the second block, in an arbitrary order.
+  auto third = shared.acquire(0, 1, 2);
+  EXPECT_THAT(*third.block_, ::testing::ElementsAre(3, 4, 5));
+  EXPECT_EQ(third.begin_, 2u);
+  EXPECT_EQ(third.end_, 3u);
+  auto first = shared.acquire(0, 1, 0);
+  EXPECT_EQ(first.begin_, 0u);
+  EXPECT_EQ(first.end_, 1u);
+  // The second chunk is missing, so the block is still stored.
+  EXPECT_EQ(first.block_.use_count(), 3);
+  auto second = shared.acquire(0, 1, 1);
+  EXPECT_EQ(second.begin_, 1u);
+  EXPECT_EQ(second.end_, 2u);
+  EXPECT_EQ(first.block_, second.block_);
+  EXPECT_EQ(first.block_, third.block_);
+  EXPECT_EQ(first.block_.use_count(), 3);
+  EXPECT_THAT(sortedReadsOf(input),
+              ::testing::ElementsAre(Pair(0u, 0u), Pair(0u, 1u)));
+
+  // All the elements that are equal to a split point belong to the same chunk.
+  auto last = shared.acquire(1, 0, 3);
+  EXPECT_EQ(last.begin_, 0u);
+  EXPECT_EQ(last.end_, 3u);
+
+  // A chunk must not acquire a block that it doesn't need.
+  EXPECT_ANY_THROW(shared.acquire(0, 0, 1));
 }
 
-// An exception from reading a shared block is propagated to the chunk that
-// tried to read it, and the next chunk simply tries again.
-TEST(ParallelBlockMerge, sharedBlockCacheWithFailingRead) {
-  detail::SharedBlockCache<SizeVec> cache;
-  cache.registerBlock(0, 0, 2);
-  auto throwingLoad = []() -> SizeVec { throw TestException{"load failed"}; };
-  auto load = []() { return SizeVec{1, 2, 3}; };
-  AD_EXPECT_THROW_WITH_MESSAGE(cache.acquire(0, 0, throwingLoad),
-                               ::testing::HasSubstr("load failed"));
-  // The failed attempt neither counts as a user nor does it leave the block
-  // in a state in which other users wait forever.
-  auto first = cache.acquire(0, 0, load);
-  auto second = cache.acquire(0, 0, load);
-  EXPECT_EQ(first, second);
-  EXPECT_THAT(*first, ::testing::ElementsAre(1u, 2u, 3u));
-  EXPECT_EQ(first.use_count(), 2);
+// The chunks and blocks of random inputs with many ties fit together: the parts
+// of the blocks that the chunks get are exactly the elements between the
+// boundaries of the chunk.
+TEST(ParallelBlockMerge, sharedInputBlocksWithManyChunksPerBlock) {
+  SizeVec run;
+  for (size_t i = 0; i < 300; ++i) {
+    run.push_back(i / 7 * 3);
+  }
+  std::less<> comparator;
+  for (size_t blockSize : {1u, 5u, 64u, 1000u}) {
+    InstrumentedInput input{
+        makeVectorInput(std::vector<SizeVec>{run}, blockSize)};
+    auto boundaries =
+        detail::chunkBoundariesFromSplitPoints(splitPointsUpTo(200));
+    detail::SharedInputBlocks shared{input, comparator, boundaries};
+    SizeVec result;
+    for (size_t chunk = 0; chunk < boundaries.size(); ++chunk) {
+      const auto& [lo, hi] = boundaries.at(chunk);
+      auto [beginBlock, endBlock] = shared.blockRange(0, chunk);
+      for (size_t block = beginBlock; block < endBlock; ++block) {
+        auto part = shared.acquire(0, block, chunk);
+        for (size_t i = part.begin_; i < part.end_; ++i) {
+          size_t element = part.block_->at(i);
+          EXPECT_TRUE(!lo.has_value() || element >= lo.value());
+          EXPECT_TRUE(!hi.has_value() || element < hi.value());
+          result.push_back(element);
+        }
+      }
+    }
+    EXPECT_EQ(result, run);
+    EXPECT_EQ(sortedReadsOf(input), allBlocksOf(input));
+  }
 }
 
-// Many threads acquire the same shared block concurrently, and the first
-// attempt to read it fails while (most of) the other threads are waiting for
-// it. Exactly one thread sees the exception, all the others get the very same
-// block, which is read exactly once more.
-TEST(ParallelBlockMerge, sharedBlockCacheWithConcurrentUsers) {
+// Many chunks acquire the same block concurrently, and the first attempt to
+// read it fails. Exactly one chunk sees the exception, all the others get the
+// very same block, which is read exactly once more.
+TEST(ParallelBlockMerge, sharedInputBlocksWithFailingRead) {
   static constexpr size_t numThreads = 8;
-  detail::SharedBlockCache<SizeVec> cache;
-  // One user more than there are successful calls to `acquire`, so that the
-  // cache keeps the block alive until the end of the test.
-  cache.registerBlock(0, 0, numThreads);
-  std::atomic<size_t> numLoads = 0;
+  // An input whose first call to `getBlock` throws.
+  struct FailingInput : public SizeInput {
+    std::shared_ptr<std::atomic<size_t>> numLoads_ =
+        std::make_shared<std::atomic<size_t>>(0);
+    SizeVec getBlock(size_t run, size_t block) const {
+      size_t loadIdx = (*numLoads_)++;
+      // Give the other threads the time to start waiting for this one.
+      std::this_thread::sleep_for(std::chrono::milliseconds{20});
+      if (loadIdx == 0) {
+        throw TestException{"load failed"};
+      }
+      return SizeInput::getBlock(run, block);
+    }
+  };
+  FailingInput input{
+      makeVectorInput(std::vector<SizeVec>{splitPointsUpTo(numThreads)}, 100)};
+  // Each of the elements `0 ... numThreads - 1` is a chunk of its own.
+  auto boundaries =
+      detail::chunkBoundariesFromSplitPoints(splitPointsUpTo(numThreads));
+  std::less<> comparator;
+  detail::SharedInputBlocks shared{input, comparator, boundaries};
   std::atomic<size_t> numExceptions = 0;
   std::mutex mutex;
   std::vector<std::shared_ptr<const SizeVec>> blocks;
-  auto load = [&numLoads]() {
-    size_t loadIdx = numLoads++;
-    // Give the other threads the time to start waiting for this one.
-    std::this_thread::sleep_for(std::chrono::milliseconds{20});
-    if (loadIdx == 0) {
-      throw TestException{"load failed"};
-    }
-    return SizeVec{loadIdx};
-  };
   {
     std::vector<ad_utility::JThread> threads;
     for (size_t i = 0; i < numThreads; ++i) {
-      threads.emplace_back([&]() {
+      threads.emplace_back([&, i]() {
         try {
-          auto block = cache.acquire(0, 0, load);
+          // The chunk `0` is the empty chunk before the first element.
+          auto part = shared.acquire(0, 0, i + 1);
           std::lock_guard<std::mutex> lock{mutex};
-          blocks.push_back(std::move(block));
+          EXPECT_EQ(part.begin_, i);
+          EXPECT_EQ(part.end_, i + 1);
+          blocks.push_back(std::move(part.block_));
         } catch (const TestException&) {
           ++numExceptions;
         }
@@ -1884,12 +1927,11 @@ TEST(ParallelBlockMerge, sharedBlockCacheWithConcurrentUsers) {
     }
   }
   EXPECT_EQ(numExceptions, 1u);
-  EXPECT_EQ(numLoads, 2u);
+  EXPECT_EQ(*input.numLoads_, 2u);
   ASSERT_EQ(blocks.size(), numThreads - 1);
   for (const auto& block : blocks) {
     EXPECT_EQ(block, blocks.front());
   }
-  EXPECT_THAT(*blocks.front(), ::testing::ElementsAre(1u));
 }
 
 // An input that shares its blocks between the chunks reads every block exactly
@@ -2019,6 +2061,125 @@ TEST(ParallelBlockMerge, exceptionFromSharedInputBlockPropagates) {
     return parallelMergeToVector(SharingInput{std::move(input)}, std::less<>{},
                                  optionsWithManyChunks(), 4);
   });
+}
+
+// ___________________________________________________________________________
+// The recursive merge of a chunk, see `detail::RecursiveMerger`,
+// `detail::RecursiveChunkMerger`, and `detail::mergesChunksRecursively`.
+// ___________________________________________________________________________
+
+namespace {
+// An `InstrumentedInput` whose chunks are merged recursively.
+struct RecursiveInput : public InstrumentedInput {
+  static constexpr bool shareInputBlocksBetweenChunks = true;
+  static bool areIdentical(size_t a, size_t b) { return a == b; }
+};
+static_assert(InputConcept<RecursiveInput>);
+static_assert(detail::mergesChunksRecursively<RecursiveInput>);
+static_assert(!detail::mergesChunksRecursively<SharingInput>);
+static_assert(!detail::mergesChunksRecursively<InstrumentedInput>);
+
+// Merge the `sequences` with a `RecursiveMerger`.
+template <typename AreIdentical>
+std::vector<Pair> mergeRecursively(
+    const std::vector<std::vector<Pair>>& sequences,
+    const AreIdentical& areIdentical) {
+  std::vector<ql::span<const Pair>> spans(sequences.begin(), sequences.end());
+  detail::RecursiveMerger<Pair> merger{spans, ComparePairs{}, areIdentical};
+  std::vector<Pair> result;
+  while (!merger.empty()) {
+    result.push_back(merger.next());
+  }
+  return result;
+}
+}  // namespace
+
+// Test the `RecursiveMerger` with different numbers of sequences, with and
+// without linking equal elements.
+TEST(ParallelBlockMerge, recursiveMerger) {
+  auto neverIdentical = [](const Pair&, const Pair&) { return false; };
+  auto sameKey = [](const Pair& a, const Pair& b) {
+    return a.first == b.first;
+  };
+  EXPECT_TRUE(mergeRecursively({}, neverIdentical).empty());
+  EXPECT_ANY_THROW(mergeRecursively({{}}, neverIdentical));
+
+  auto tiedRuns = makeTiedPairRuns();
+  auto distinctRuns = makeDistinctPairRuns();
+  for (size_t numRuns : {1u, 2u, 3u, 7u, 16u}) {
+    std::vector<std::vector<Pair>> tied(tiedRuns.begin(),
+                                        tiedRuns.begin() + numRuns);
+    expectSameKeysAndMultiset(mergeRecursively(tied, neverIdentical), tied);
+    expectSameKeysAndMultiset(mergeRecursively(tied, sameKey), tied);
+    std::vector<std::vector<Pair>> distinct(distinctRuns.begin(),
+                                            distinctRuns.begin() + numRuns);
+    expectSameKeysAndMultiset(mergeRecursively(distinct, sameKey), distinct);
+  }
+
+  // Linked elements come directly one after the other, in the order of the
+  // sequences, and count as one element in the comparisons.
+  EXPECT_THAT(
+      mergeRecursively({{{1, 0}, {2, 0}}, {{2, 1}}, {{2, 2}, {3, 2}}}, sameKey),
+      ::testing::ElementsAre(Pair(1, 0), Pair(2, 0), Pair(2, 1), Pair(2, 2),
+                             Pair(3, 2)));
+}
+
+// The result of a merge of an input whose chunks are merged recursively is
+// correct, and every block is read exactly once.
+TEST(ParallelBlockMerge, recursiveChunkMerger) {
+  // Many short runs with many equal elements, one of the runs is empty.
+  std::vector<SizeVec> runs(200);
+  for (size_t run = 1; run < runs.size(); ++run) {
+    for (size_t i = 0; i < 50; ++i) {
+      runs[run].push_back(i * 13 + (run % 5) * i);
+    }
+  }
+  auto expected = sortedConcatenation(runs);
+  auto vectorInput = makeVectorInput(runs, 20);
+  auto check = [&expected, &vectorInput](
+                   const RecursiveInput& input, const SizeVec& result,
+                   ad_utility::source_location loc = AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(loc);
+    EXPECT_EQ(result, expected);
+    EXPECT_EQ(sortedReadsOf(input), allBlocksOf(vectorInput));
+  };
+  for (size_t numChunks : {1u, 2u, 50u, 5000u}) {
+    RecursiveInput input{InstrumentedInput{vectorInput}};
+    check(input, mergeToVector<true>(input, std::less<>{},
+                                     optionsWithBlockSize(16), numChunks));
+  }
+  for (size_t maxNumChunksInFlight : {1u, 3u, 64u}) {
+    RecursiveInput input{InstrumentedInput{vectorInput}};
+    MergeOptions options = optionsWithManyChunks();
+    options.maxNumChunksInFlight = maxNumChunksInFlight;
+    check(input, parallelMergeToVector(input, std::less<>{}, options, 4));
+  }
+  expectExceptionPropagates([](InstrumentedInput input) {
+    return parallelMergeToVector(RecursiveInput{std::move(input)},
+                                 std::less<>{}, optionsWithManyChunks(), 4);
+  });
+}
+
+// A recursive merge holds the input of a whole chunk in memory, so also the
+// serial merge has to split its input into chunks.
+TEST(ParallelBlockMerge, serialRecursiveMergeIsSplitIntoChunks) {
+  auto runs = threeInterleavedRuns();
+  RecursiveInput input{InstrumentedInput{makeVectorInput(runs, 100)}};
+  MergeOptions options = optionsWithBlockSize(16);
+  options.parallelismHint = 1;
+  options.targetChunksPerThread = 6;
+  auto range = parallelBlockMergeToRange<true>(
+      ql::any_io_executor{}, input, std::less<>{},
+      makeInMemoryStorageFactory<SizeVec>(1), options);
+  auto it = range.begin();
+  ASSERT_NE(it, range.end());
+  // Only the blocks of the first chunk have been read.
+  EXPECT_LE(sortedReadsOf(input).size(), 6u);
+  SizeVec result;
+  for (; it != range.end(); ++it) {
+    result.insert(result.end(), it->begin(), it->end());
+  }
+  EXPECT_EQ(result, sortedConcatenation(runs));
 }
 
 #endif  // QLEVER_REDUCED_FEATURE_SET_FOR_CPP17

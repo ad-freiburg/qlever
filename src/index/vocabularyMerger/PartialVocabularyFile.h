@@ -193,6 +193,17 @@ class PartialVocabularyRunsInput : public ad_utility::NoCopy {
   // `MergedWord` with all their occurrences, so its output blocks are of a
   // different type than its input blocks, see `MergeBlock.h`.
   using OutputBlock = detail::MergedBlock;
+  // With many partial vocabularies, a block contains the words of many chunks
+  // of the merge, so the chunks share the blocks, see
+  // `parallelBlockMerge::detail::sharesInputBlocks`.
+  static constexpr bool shareInputBlocksBetweenChunks = true;
+  // Return whether `a` and `b` are the same word. This is much cheaper than a
+  // comparison with a collation, and makes the merge treat the occurrences of a
+  // word in different partial vocabularies as one, see
+  // `parallelBlockMerge::detail::mergesChunksRecursively`.
+  static bool areIdentical(const Element& a, const Element& b) {
+    return a.word_ == b.word_;
+  }
 
   // The totals over all blocks of all partial vocabularies, see `statistics`.
   struct Statistics {
