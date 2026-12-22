@@ -30,6 +30,12 @@ class SampleExpression : public SparqlExpression {
   // __________________________________________________________________________
   ql::span<Ptr> childrenImpl() override { return {&_child, 1}; }
 
+  // __________________________________________________________________________
+  Ptr cloneImpl(ExpressionCloneContext& context) const override {
+    return std::make_unique<SampleExpression>(false,
+                                              cloneChild(_child, context));
+  }
+
   [[nodiscard]] bool isDeterministic() const override {
     return _child->isDeterministic();
   }

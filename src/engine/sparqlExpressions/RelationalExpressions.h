@@ -59,6 +59,12 @@ class RelationalExpression : public SparqlExpression {
 
  private:
   ql::span<SparqlExpression::Ptr> childrenImpl() override;
+
+  // ___________________________________________________________________________
+  Ptr cloneImpl(ExpressionCloneContext& context) const override {
+    return std::make_unique<RelationalExpression>(
+        cloneChildren(children_, context));
+  }
 };
 
 // Implementation of the `IN` expression
@@ -101,6 +107,14 @@ class InExpression : public SparqlExpression {
 
  private:
   ql::span<SparqlExpression::Ptr> childrenImpl() override;
+
+  // ___________________________________________________________________________
+  Ptr cloneImpl(ExpressionCloneContext& context) const override {
+    auto children = cloneChildren(children_, context);
+    auto lhs = std::move(children.front());
+    children.erase(children.begin());
+    return std::make_unique<InExpression>(std::move(lhs), std::move(children));
+  }
 };
 
 }  // namespace sparqlExpression::relational

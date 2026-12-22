@@ -110,6 +110,18 @@ class AggregateExpression : public SparqlExpression {
   AggregateOperation _aggregateOp;
 };
 
+// Define the `cloneImpl` function (see `SparqlExpression::clone`) for the class
+// `Name`, which has to inherit from `AggregateExpression`, has to be
+// constructible from the arguments of its constructor, and must not have any
+// state apart from it.
+#define QL_DEFINE_AGGREGATE_EXPRESSION_CLONE_IMPL(Name)                    \
+  SparqlExpression::Ptr cloneImpl(ExpressionCloneContext& context)         \
+      const override {                                                     \
+    return std::make_unique<Name>(this->_distinct,                         \
+                                  this->cloneChild(this->_child, context), \
+                                  this->_aggregateOp);                     \
+  }
+
 // Instantiations of `AggregateExpression` for COUNT, SUM, AVG, MIN, and MAX.
 
 // Shortcut for a binary `AggregateExpression` (all of them are binary).
@@ -156,6 +168,7 @@ struct Count {
 using CountExpressionBase = AGG_EXP<Count, IsValidValueGetter>;
 class CountExpression : public CountExpressionBase {
   using CountExpressionBase::CountExpressionBase;
+  QL_DEFINE_AGGREGATE_EXPRESSION_CLONE_IMPL(CountExpression)
   [[nodiscard]] std::optional<SparqlExpressionPimpl::VariableAndDistinctness>
   getVariableForCount() const override {
     auto optionalVariable = _child->getVariableOrNullopt();
@@ -174,6 +187,7 @@ using AddForSum = NumericExpressionForAggregate<std::plus<>>;
 using SumExpressionBase = AGG_EXP<AddForSum, NumericValueGetter>;
 class SumExpression : public AGG_EXP<AddForSum, NumericValueGetter> {
   using SumExpressionBase::SumExpressionBase;
+  QL_DEFINE_AGGREGATE_EXPRESSION_CLONE_IMPL(SumExpression)
   ValueId resultForEmptyGroup() const override { return Id::makeFromInt(0); }
 };
 
@@ -190,6 +204,7 @@ using AvgOperation =
 using AvgExpressionBase = AggregateExpression<AvgOperation, AvgFinalOperation>;
 class AvgExpression : public AvgExpressionBase {
   using AvgExpressionBase::AvgExpressionBase;
+  QL_DEFINE_AGGREGATE_EXPRESSION_CLONE_IMPL(AvgExpression)
   ValueId resultForEmptyGroup() const override { return Id::makeFromInt(0); }
 };
 
@@ -229,10 +244,12 @@ using MinExpressionBase = AGG_EXP<MinForAllTypes, ActualValueGetter>;
 using MaxExpressionBase = AGG_EXP<MaxForAllTypes, ActualValueGetter>;
 class MinExpression : public MinExpressionBase {
   using MinExpressionBase::MinExpressionBase;
+  QL_DEFINE_AGGREGATE_EXPRESSION_CLONE_IMPL(MinExpression)
   ValueId resultForEmptyGroup() const override { return Id::makeUndefined(); }
 };
 class MaxExpression : public MaxExpressionBase {
   using MaxExpressionBase::MaxExpressionBase;
+  QL_DEFINE_AGGREGATE_EXPRESSION_CLONE_IMPL(MaxExpression)
   ValueId resultForEmptyGroup() const override { return Id::makeUndefined(); }
 };
 

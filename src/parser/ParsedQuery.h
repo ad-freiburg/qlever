@@ -336,6 +336,16 @@ class ParsedQuery {
   // Return false if two evaluations of this query may differ (e.g. `RAND()`).
   // Like `Operation::isDeterministic()`, but available before planning.
   [[nodiscard]] bool isDeterministic() const;
+
+  // Replace all the expressions of this query (including the ones of its
+  // subqueries and of the arguments of its `EXISTS` expressions) by their
+  // clones for the `context`, see `SparqlExpression::clone` and
+  // `SparqlExpressionPimpl::cloneFor`. Expressions that are already cloned for
+  // the `context` are not cloned again. This is done by the `QueryPlanner`
+  // before planning a query, so that the planned query doesn't share mutable
+  // state with other copies of this query, and so that its expressions belong
+  // to the index of the `context`.
+  void cloneExpressionsFor(sparqlExpression::ExpressionCloneContext& context);
 };
 
 #endif  // QLEVER_SRC_PARSER_PARSEDQUERY_H

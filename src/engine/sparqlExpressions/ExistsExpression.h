@@ -121,6 +121,21 @@ class ExistsExpression : public SparqlExpression {
 
  private:
   ql::span<Ptr> childrenImpl() override { return {}; }
+
+  // Construct a clone of `other` with the given `argument`, see `cloneImpl`.
+  ExistsExpression(const ExistsExpression& other, ParsedQuery argument)
+      : argument_{std::move(argument)},
+        index_{other.index_},
+        variable_{other.variable_} {}
+
+  // The clone keeps the `variable_`, which might already be referenced by the
+  // query, and its `argument_` is a copy with the expressions cloned for the
+  // `context`.
+  Ptr cloneImpl(ExpressionCloneContext& context) const override {
+    ParsedQuery argument = argument_;
+    argument.cloneExpressionsFor(context);
+    return Ptr{new ExistsExpression{*this, std::move(argument)}};
+  }
 };
 }  // namespace sparqlExpression
 

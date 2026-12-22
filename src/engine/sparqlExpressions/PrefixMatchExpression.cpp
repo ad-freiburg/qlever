@@ -38,6 +38,17 @@ PrefixMatchExpression::PrefixMatchExpression(Ptr child, std::string prefix,
 }
 
 // _____________________________________________________________________________
+SparqlExpression::Ptr PrefixMatchExpression::cloneImpl(
+    ExpressionCloneContext& context) const {
+  // The `child_` is never a `STR()` expression (see the constructor), so the
+  // clone has to remember it explicitly.
+  auto clone = std::make_unique<PrefixMatchExpression>(
+      cloneChild(child_, context), prefix_, variable_);
+  clone->childIsStrExpression_ = childIsStrExpression_;
+  return clone;
+}
+
+// _____________________________________________________________________________
 std::string PrefixMatchExpression::getCacheKey(
     const VariableToColumnMap& varColMap) const {
   return absl::StrCat("Prefix match expression: ", prefix_,

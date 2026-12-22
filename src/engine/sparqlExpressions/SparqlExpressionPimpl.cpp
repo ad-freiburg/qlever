@@ -226,6 +226,15 @@ class SharedExpression : public SparqlExpression {
  private:
   // ___________________________________________________________________________
   ql::span<Ptr> childrenImpl() override { return wrapped().children(); }
+
+  // The clone shares the clone of the wrapped expression with all the other
+  // clones of it for the same `context`, just like the original shares the
+  // wrapped expression.
+  Ptr cloneImpl(ExpressionCloneContext& context) const override {
+    auto wrapped = wrapped_;
+    wrapped.cloneFor(context);
+    return std::make_unique<SharedExpression>(std::move(wrapped));
+  }
 };
 
 #ifdef QLEVER_HAS_REFLECTION
@@ -290,6 +299,8 @@ std::vector<SparqlExpressionPimpl> SparqlExpressionPimpl::splitConjunction()
     result.push_back(SparqlExpressionPimpl{
         std::shared_ptr<SparqlExpression>{_pimpl, &expression},
         expression.descriptor()});
+    // The conjunct is part of the (possibly cloned) tree of this expression.
+    result.back().clonedFor_ = clonedFor_;
   };
   split(*_pimpl, split);
   return result;
@@ -308,11 +319,31 @@ SparqlExpressionPimpl SparqlExpressionPimpl::makeConjunction(
     result = makeAndExpression(std::move(result),
                                std::make_unique<SharedExpression>(expression));
   }
-  return {std::move(result),
-          absl::StrJoin(expressions, " && ",
-                        [](std::string* out, const auto& expression) {
-                          absl::StrAppend(out, expression.getDescriptor());
-                        })};
+  SparqlExpressionPimpl conjunction{
+      std::move(result),
+      absl::StrJoin(expressions, " && ",
+                    [](std::string* out, const auto& expression) {
+                      absl::StrAppend(out, expression.getDescriptor());
+                    })};
+  // The conjunction only consists of (wrappers of) the `expressions`, so it is
+  // a clone for a context iff all of them are.
+  const auto& clonedFor = expressions.front().clonedFor_;
+  if (ql::ranges::all_of(expressions, [&clonedFor](const auto& expression) {
+        return expression.clonedFor_ == clonedFor;
+      })) {
+    conjunction.clonedFor_ = clonedFor;
+  }
+  return conjunction;
+}
+
+// _____________________________________________________________________________
+void SparqlExpressionPimpl::cloneFor(ExpressionCloneContext& context) {
+  auto id = context.id();
+  if (clonedFor_ == id) {
+    return;
+  }
+  _pimpl = context.cloneShared(_pimpl);
+  clonedFor_ = id;
 }
 
 // ___________________________________________________________________________

@@ -69,6 +69,9 @@ class SetOfIntervalsOfFixedSize : public sparqlExpression::SparqlExpression {
 
  private:
   ql::span<Ptr> childrenImpl() override { return {}; }
+  Ptr cloneImpl(sparqlExpression::ExpressionCloneContext&) const override {
+    return std::make_unique<SetOfIntervalsOfFixedSize>(size_);
+  }
 };
 
 // _____________________________________________________________________________

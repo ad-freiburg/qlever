@@ -39,6 +39,12 @@ class GroupConcatExpression : public SparqlExpression {
  private:
   // ___________________________________________________________________________
   ql::span<Ptr> childrenImpl() override { return {&child_, 1}; }
+
+  // ___________________________________________________________________________
+  Ptr cloneImpl(ExpressionCloneContext& context) const override {
+    return std::make_unique<GroupConcatExpression>(
+        distinct_, cloneChild(child_, context), separator_);
+  }
 };
 }  // namespace sparqlExpression
 

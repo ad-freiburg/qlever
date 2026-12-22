@@ -7,6 +7,7 @@
 #include <absl/cleanup/cleanup.h>
 #include <gmock/gmock.h>
 
+#include <future>
 #include <memory>
 
 #include "../util/FileTestHelpers.h"
@@ -799,6 +800,87 @@ TEST(LibQlever, planQueryOfParsedQueryAndCloneQetInPlace) {
   // without `secondCopy` interfering.
   EXPECT_THAT(runWith(firstCopy, {"<s1>", "<s2>"}), ElementsAre(1, 2));
   EXPECT_THAT(runWith(secondCopy, {"<s3>"}), ElementsAre(3));
+}
+
+// Test that copies of a `PlannedQuery` with a `GROUP BY` that have their own
+// tree (see `PlannedQuery::cloneQetInPlace`) can be executed concurrently with
+// different values. This is a regression test: the copies used to share the
+// expressions of the aliases, which the `GROUP BY` modifies temporarily.
+TEST(LibQlever, concurrentExecutionOfClonedGroupBy) {
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::groupByHashMapEnabled_>(
+          true);
+  // Each object `i` has the two subjects `<xi>` and `<yi>`.
+  static constexpr size_t numGroups = 300;
+  std::string turtle;
+  for (size_t i = 0; i < numGroups; ++i) {
+    absl::StrAppend(&turtle, "<x", i, "> <p> ", i, " . <y", i, "> <p> ", i,
+                    " .\n");
+  }
+  EngineConfig ec = buildTestEngineConfig(turtle);
+  // Caching must be disabled for externally specified values.
+  ec.disableCaching_ = QueryExecutionContext::DisableCaching::True;
+  Qlever engine{ec};
+
+  // Several aliases make it more likely that the executions overlap while the
+  // aliases are evaluated.
+  std::string query = "SELECT ?o (COUNT(?x) * 10 AS ?c)";
+  for (size_t i = 0; i < 12; ++i) {
+    absl::StrAppend(&query, " (COUNT(?x) * ", i, " + ?o AS ?c", i, ")");
+  }
+  absl::StrAppend(&query, R"( WHERE {
+      ?x <p> ?o .
+      SERVICE <https://qlever.cs.uni-freiburg.de/external-values/> {
+        [] <name> "myValues" .
+        [] <variable> ?x .
+      }
+    } GROUP BY ?o)");
+  PlannedQuery plan = engine.parseAndPlanQuery(query);
+
+  // Inject the subjects with the given `prefixes` into `plan`, and return the
+  // number of executions for which `?c` is not `10 * prefixes.size()` for each
+  // of the groups. An exception counts as a failed execution.
+  auto countFailures = [](PlannedQuery& plan,
+                          const std::vector<std::string>& prefixes) {
+    std::vector<ExternalValues*> values;
+    plan.queryExecutionTree().getRootOperation()->getExternalValues(values);
+    AD_CONTRACT_CHECK(values.size() == 1);
+    parsedQuery::SparqlValues newValues;
+    newValues._variables = {Variable{"?x"}};
+    for (const auto& prefix : prefixes) {
+      for (size_t i = 0; i < numGroups; ++i) {
+        newValues._values.push_back({TripleComponent::Iri::fromIriref(
+            absl::StrCat("<", prefix, i, ">"))});
+      }
+    }
+    values.at(0)->updateValues(std::move(newValues));
+
+    const auto& qet = plan.queryExecutionTree();
+    auto countColumn = qet.getVariableColumn(Variable{"?c"});
+    Id expected = Id::makeFromInt(10 * prefixes.size());
+    size_t numFailures = 0;
+    for (size_t run = 0; run < 50; ++run) {
+      try {
+        auto result = qet.getResult();
+        auto counts = result->idTableView().getColumn(countColumn);
+        bool isCorrect = counts.size() == numGroups &&
+                         ql::ranges::all_of(counts, [expected](Id id) {
+                           return id == expected;
+                         });
+        numFailures += !isCorrect;
+      } catch (const std::exception&) {
+        ++numFailures;
+      }
+    }
+    return numFailures;
+  };
+
+  PlannedQuery copy = plan;
+  copy.cloneQetInPlace();
+  auto failuresOfCopy = std::async(
+      std::launch::async, [&]() { return countFailures(copy, {"x", "y"}); });
+  EXPECT_EQ(countFailures(plan, {"x"}), 0);
+  EXPECT_EQ(failuresOfCopy.get(), 0);
 }
 
 // _____________________________________________________________________________
