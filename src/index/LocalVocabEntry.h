@@ -185,6 +185,25 @@ class alignas(16) BasicLocalVocabEntry : public LiteralOrIriT {
   // Slice to base class `LiteralOrIriT`.
   const Base& asLiteralOrIri() const { return *this; }
 
+  // Take over the cached position in the vocabulary of `other`, which must be
+  // equal to this entry (e.g. a view of it). Do nothing if `other` does not
+  // know its position or if this entry already knows its own.
+  template <typename Other>
+  void adoptCachedPositionInVocab(
+      const BasicLocalVocabEntry<Other>& other) const {
+    if (positionInVocabKnown_.load(std::memory_order_acquire) ||
+        !other.positionInVocabKnown_.load(std::memory_order_acquire)) {
+      return;
+    }
+    lowerBoundInVocab_.store(
+        other.lowerBoundInVocab_.load(std::memory_order_relaxed),
+        std::memory_order_relaxed);
+    upperBoundInVocab_.store(
+        other.upperBoundInVocab_.load(std::memory_order_relaxed),
+        std::memory_order_relaxed);
+    positionInVocabKnown_.store(true, std::memory_order_release);
+  }
+
   // Return the position in the vocabulary. If it is not already cached, then
   // the call to `positionInVocab()` first computes the position and then
   // caches it.
