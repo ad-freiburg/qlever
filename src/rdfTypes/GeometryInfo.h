@@ -375,6 +375,11 @@ class GeometryInfo {
   // `std::nullopt` if `wkt` cannot be parsed (in the strict parsing mode).
   static std::optional<GeometryInfo> fromWktLiteral(std::string_view wkt);
 
+  // The same, but also set `unsupportedCrs` to `true` if there is no result
+  // because of an unsupported CRS IRI, and to `false` in all other cases.
+  static std::optional<GeometryInfo> fromWktLiteral(std::string_view wkt,
+                                                    bool& unsupportedCrs);
+
   // Read a `GeometryInfo` from `bytes`, its binary representation of the given
   // loadable `version` (of size `geometryInfoSize(version)`). The fields that
   // the `version` did not have yet are zero.

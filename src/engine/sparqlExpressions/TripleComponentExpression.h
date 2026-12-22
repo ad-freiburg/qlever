@@ -21,7 +21,7 @@ namespace sparqlExpression {
 // `StringLiteralExpression` for a literal, and an `IdExpression` for all other
 // values (numbers, dates, ...), which are directly encoded in an `Id` (for
 // which the `encodedIriManager` is needed). Throw if the `component` is a
-// plain string or a triple term.
+// blank node or a triple term.
 SparqlExpression::Ptr makeExpressionFromTripleComponent(
     const TripleComponent& component,
     const EncodedIriManager* encodedIriManager);

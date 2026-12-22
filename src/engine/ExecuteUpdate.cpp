@@ -6,6 +6,7 @@
 
 #include "engine/ExportQueryExecutionTrees.h"
 #include "engine/UpdateMetadata.h"
+#include "index/ExportIds.h"
 #include "index/IndexImpl.h"
 #include "index/TripleComponentConversions.h"
 
@@ -275,6 +276,11 @@ ExecuteUpdate::computeGraphUpdateQuads(
   tracer.beginTrace("deduplication");
   sortAndRemoveDuplicates(toInsert);
   sortAndRemoveDuplicates(toDelete);
+  // Only the triples to insert are filtered: invalid triples to delete can only
+  // match data that an older version of QLever has inserted, and removing that
+  // data is desired, although SPARQL 1.1 Update §3.1.3 says that such triples
+  // are not deleted.
+  removeInvalidRdfTriples(index.getImpl(), toInsert);
   metadata.inUpdate_ = DeltaTriplesCount{static_cast<int64_t>(toInsert.size()),
                                          static_cast<int64_t>(toDelete.size())};
   toDelete = setMinus(toDelete, toInsert);
@@ -284,6 +290,17 @@ ExecuteUpdate::computeGraphUpdateQuads(
   return {
       IdTriplesAndLocalVocab{std::move(toInsert), std::move(localVocabInsert)},
       IdTriplesAndLocalVocab{std::move(toDelete), std::move(localVocabDelete)}};
+}
+
+// _____________________________________________________________________________
+void ExecuteUpdate::removeInvalidRdfTriples(const IndexImpl& index,
+                                            std::vector<IdTriple<>>& triples) {
+  ql::erase_if(triples, [&index](const IdTriple<>& triple) {
+    const auto& ids = triple.ids();
+    return ql::exportIds::isLiteral(index, ids[0]).value() ||
+           !ql::exportIds::isIri(index, ids[1]).value() ||
+           !ql::exportIds::isIri(index, ids[3]).value();
+  });
 }
 
 // _____________________________________________________________________________

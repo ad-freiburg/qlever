@@ -334,6 +334,38 @@ TEST(Vocabulary, SplitVocabularyItemAt) {
             "^^<http://www.opengis.net/ont/geosparql#wktLiteral>");
 }
 
+// Test that `isLiteral` and `isIri` are correct for the words of both
+// underlying vocabularies of a geo-split vocabulary.
+TEST(Vocabulary, SplitVocabularyIsLiteralAndIsIri) {
+  // A plain literal, an IRI and two WKT literals, which have the indices 0 and
+  // 1 in the second underlying vocabulary.
+  HashSet<std::string> words{
+      "\"abc\"", "<iri>",
+      "\"LINESTRING(1 2, 3 4)\""
+      "^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
+      "\"POLYGON((1 2, 3 4))\""
+      "^^<http://www.opengis.net/ont/geosparql#wktLiteral>"};
+  RdfsVocabulary vocabulary;
+  vocabulary.resetToType(geoSplitVocabType);
+  const std::string filename = gtestCurrentTestName();
+  auto cleanup = getFileCleanup(geoSplitVocabType, filename);
+  vocabulary.createFromSet(words, filename);
+  vocabulary.readFromFile(filename);
+
+  // The plain literal is a literal, the IRI is an IRI.
+  EXPECT_TRUE(vocabulary.isLiteral(VocabIndex::make(0)));
+  EXPECT_FALSE(vocabulary.isIri(VocabIndex::make(0)));
+  EXPECT_FALSE(vocabulary.isLiteral(VocabIndex::make(1)));
+  EXPECT_TRUE(vocabulary.isIri(VocabIndex::make(1)));
+
+  // The WKT literals are literals.
+  for (uint64_t i : {0, 1}) {
+    auto index = VocabIndex::make((1ULL << markerShiftTwo) | i);
+    EXPECT_TRUE(vocabulary.isLiteral(index));
+    EXPECT_FALSE(vocabulary.isIri(index));
+  }
+}
+
 // _____________________________________________________________________________
 TEST(Vocabulary, SplitVocabularyWordWriterAndGetPosition) {
   // The word writer in the Vocabulary class runs the SplitGeoVocabulary word

@@ -25,8 +25,6 @@ SparqlExpression::Ptr makeExpressionFromTripleComponent(
   } else if (component.isLiteral()) {
     return std::make_unique<StringLiteralExpression>(component.getLiteral());
   }
-  AD_CONTRACT_CHECK(!component.isString(),
-                    "A plain string cannot be converted to an expression");
   auto id = toValueIdIfNotString(component, encodedIriManager);
   AD_CORRECTNESS_CHECK(id.has_value());
   return std::make_unique<IdExpression>(id.value());

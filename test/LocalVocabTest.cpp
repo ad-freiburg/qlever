@@ -306,6 +306,25 @@ TEST(LocalVocab, numSetsAndIsLocalVocabIndexContained) {
   EXPECT_FALSE(vocA.isLocalVocabIndexContained(idxC));
 }
 
+// Test that merging a vocab with an empty primary set only adds its other
+// sets, so that merging many such vocabs doesn't add a set for each of them.
+TEST(LocalVocab, mergeDoesNotAddEmptyPrimarySet) {
+  const auto& context = ad_utility::testing::getQec()->getLocalVocabContext();
+  LocalVocab vocB = makeLocalVocab();
+  vocB.getIndexAndAddIfNotContained(iriLocalVocabEntry("<b>", context));
+  LocalVocab vocA = makeLocalVocab();
+  for (size_t i = 0; i < 3; ++i) {
+    // `withEmptyPrimarySet` is not empty, its only word is in another set.
+    LocalVocab withEmptyPrimarySet = makeLocalVocab();
+    withEmptyPrimarySet.mergeWith(vocB);
+    ASSERT_FALSE(withEmptyPrimarySet.empty());
+    vocA.mergeWith(withEmptyPrimarySet);
+  }
+  // The primary set of `vocA` and the one of `vocB`.
+  EXPECT_EQ(vocA.numSets(), 2u);
+  EXPECT_EQ(vocA.size(), 1u);
+}
+
 // _____________________________________________________________________________
 TEST(LocalVocab, propagation) {
   // Query execution context (with small test index), see `IndexTestHelpers.h`.

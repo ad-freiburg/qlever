@@ -435,6 +435,37 @@ TEST(GeoBlockWriter, cellOrderIsChecked) {
   }
 }
 
+// Test that the `BlockWriter` of a `GeoVocabulary` logs the number of invalid
+// WKT literals and of literals with an unsupported CRS.
+TEST(GeoBlockWriter, logWarnings) {
+  ENFORCE_LOG_LEVEL_OR_SKIP(WARN);
+  using GV = GeoVocabulary<VocabularyInMemory>;
+  const std::string filename = gtestCurrentTestName();
+  auto cleanup = vocabulary_test::makeVocabFileCleanup<GV>(filename);
+
+  // One invalid literal, two literals with an unsupported CRS IRI, and two
+  // valid literals (one of them with a supported CRS IRI).
+  std::vector<std::string> literals{
+      wkt("LINESTRING(1 1, 2 2, 3 3)"), wkt("Invalid"),
+      wkt("<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(3 4)"),
+      wkt("<http://www.opengis.net/def/crs/EPSG/0/2154> POINT(8 3)"),
+      wkt("<http://example.org/crs> POINT(1 7)")};
+
+  // Write all literals as a single block.
+  auto [logCleanup, logStream] = setGlobalLoggingStreamToStringStream();
+  GV vocabulary;
+  auto writer = vocabulary.makeBlockWriterPtr(filename);
+  writer->prepare(makeGeoBlock(*writer, 0, literals))();
+  writer->finish();
+
+  // Each kind is counted separately.
+  EXPECT_THAT(
+      logStream.str(),
+      ::testing::AllOf(::testing::HasSubstr("skipped 1 invalid WKT literal\n"),
+                       ::testing::HasSubstr("skipped 2 WKT literals with an "
+                                            "unsupported CRS IRI\n")));
+}
+
 // Test that the `BlockWriter` of a `GeoVocabulary` rejects a block that does
 // not start at the position after the previous block.
 TEST(GeoBlockWriter, blockPositionIsChecked) {
