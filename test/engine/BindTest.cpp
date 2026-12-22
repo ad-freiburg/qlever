@@ -310,35 +310,50 @@ TEST(Bind, columnContainsOnlyActiveGraphs) {
          V{"?h"}}};
   };
 
+  auto makeConstantBind = [&]() {
+    return Bind{
+        qec,
+        scan,
+        {SparqlExpressionPimpl{
+             std::make_unique<IdExpression>(Id::makeFromInt(42)), "42 as ?h"},
+         V{"?h"}}};
+  };
+
+  // Check the guarantees of a `Bind` on top of the scan. The `source` is
+  // optional so that both kinds of `Bind` share this helper: with a value, it
+  // is `BIND(?source AS ?h)`, with `std::nullopt` it is `BIND(42 AS ?h)`. The
+  // columns of the scan are passed through, so only the expected value of `?h`
+  // differs between the cases.
+  auto testWithVariable = [&makeRenamingBind, &makeConstantBind](
+                              std::optional<Variable> source, bool h,
+                              bool a = false, bool c = false, bool g = true,
+                              ad_utility::source_location location =
+                                  AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(location);
+    auto bind =
+        source.has_value() ? makeRenamingBind(*source) : makeConstantBind();
+
+    EXPECT_EQ(bind.columnContainsOnlyActiveGraphs(Variable{"?a"}), a);
+    EXPECT_EQ(bind.columnContainsOnlyActiveGraphs(Variable{"?c"}), c);
+    EXPECT_EQ(bind.columnContainsOnlyActiveGraphs(Variable{"?g"}), g);
+    EXPECT_EQ(bind.columnContainsOnlyActiveGraphs(Variable{"?h"}), h);
+    EXPECT_THROW(bind.columnContainsOnlyActiveGraphs(Variable{"?notExisting"}),
+                 ad_utility::Exception);
+  };
+
   // Renaming the graph column keeps its guarantee, both for the target and the
   // column itself, which is passed through from the scan.
-  Bind renameGraph = makeRenamingBind(V{"?g"});
-  EXPECT_TRUE(renameGraph.columnContainsOnlyActiveGraphs(V{"?h"}));
-  EXPECT_TRUE(renameGraph.columnContainsOnlyActiveGraphs(V{"?g"}));
-  EXPECT_FALSE(renameGraph.columnContainsOnlyActiveGraphs(V{"?a"}));
-  EXPECT_FALSE(renameGraph.columnContainsOnlyActiveGraphs(V{"?c"}));
-  EXPECT_THROW(renameGraph.columnContainsOnlyActiveGraphs(V{"?notExisting"}),
-               ad_utility::Exception);
+  testWithVariable(V{"?g"}, true);
 
   // Renaming a column without the guarantee (here the subject) doesn't create
   // one.
-  Bind renameSubject = makeRenamingBind(V{"?a"});
-  EXPECT_FALSE(renameSubject.columnContainsOnlyActiveGraphs(V{"?h"}));
-  EXPECT_TRUE(renameSubject.columnContainsOnlyActiveGraphs(V{"?g"}));
+  testWithVariable(V{"?a"}, false);
 
   // Renaming a variable that the scan doesn't bind yields UNDEF.
-  Bind renameUnbound = makeRenamingBind(V{"?unbound"});
-  EXPECT_FALSE(renameUnbound.columnContainsOnlyActiveGraphs(V{"?h"}));
+  testWithVariable(V{"?unbound"}, false);
 
   // Any other expression computes new values, which can be arbitrary.
-  Bind constant{
-      qec,
-      scan,
-      {SparqlExpressionPimpl{
-           std::make_unique<IdExpression>(Id::makeFromInt(42)), "42 as ?h"},
-       V{"?h"}}};
-  EXPECT_FALSE(constant.columnContainsOnlyActiveGraphs(V{"?h"}));
-  EXPECT_TRUE(constant.columnContainsOnlyActiveGraphs(V{"?g"}));
+  testWithVariable(std::nullopt, false);
 }
 
 // _____________________________________________________________________________
