@@ -10,6 +10,7 @@
 #ifndef QLEVER_SRC_INDEX_LOCALVOCABCONTEXT_H
 #define QLEVER_SRC_INDEX_LOCALVOCABCONTEXT_H
 
+#include <cstdint>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -62,36 +63,56 @@ class LocalVocabContext {
   // Return the bounds of `word` in the vocabulary, see `VocabBounds`.
   virtual VocabBounds getPositionOfWord(std::string_view word) const = 0;
 
-  // Semantically (that is, by string value) compare the words of the two given
-  // `Id`s, each of which has to be of type `VocabIndex`, `LocalVocabIndex`, or
-  // `SecondaryVocabIndex`. The return value is the same as for `compareWords`
-  // above.
+  // Compare the words `a` and `b` in the *semantic* order: first by the
+  // underlying vocabularies to which they belong (see `getSubVocabularyOfWord`
+  // below), and then by `compareWords`. This is exactly the order of the words
+  // in the vocabulary of the main index, extended to words that are not stored
+  // there. The return value is the same as for `compareWords`.
+  int compareWordsSemantically(std::string_view a, std::string_view b) const;
+
+  // Compare the words of the two given `Id`s in the semantic order (see
+  // `compareWordsSemantically` above). Each `Id` has to be of type
+  // `VocabIndex`, `LocalVocabIndex`, or `SecondaryVocabIndex`. The return value
+  // is the same as for `compareWords`.
   //
-  // NOTE: This is deliberately separate from `ValueId::compareThreeWay`, which
-  // implements the order in which the index scans emit their `Id`s (the
-  // *internal* order). In that order, a word of the secondary vocabulary comes
-  // after *all* words of the main vocabulary, no matter what its string value
-  // is.
+  // This function, `getSemanticPositionInMainVocab` below, and
+  // `ValueId::compareThreeWay` have different purposes. For example, let the
+  // main vocabulary consist of `<a>` (index 0) and `<c>` (index 1), and the
+  // secondary vocabulary of `<b>`. Then:
+  //
+  // 1. `ValueId::compareThreeWay` yields `<a>` < `<c>` < `<b>`, because it
+  //    implements the *internal* order, in which all words of the secondary
+  //    vocabulary come after all words of the main vocabulary. Use it for
+  //    everything that has to agree with the order in which the index scans
+  //    emit their `Id`s (joins, `DISTINCT`, `GROUP BY`, etc.).
+  // 2. `compareIdsSemantically` yields `<a>` < `<b>` < `<c>`. Use it to compare
+  //    two given `Id`s for `FILTER` or `ORDER BY`.
+  // 3. `getSemanticPositionInMainVocab` returns the range `[1, 2)` for `<c>`,
+  //    and the empty range `[1, 1)` for `<b>`, which would be stored directly
+  //    before `<c>`. Use it to find the position of one word in a sorted range
+  //    of `Id`s of type `VocabIndex` via binary search, for example for a range
+  //    filter `?x < <b>`. The binary search then only has to compare indices.
+  //
+  // The last two always agree: a word with a smaller position is also
+  // semantically smaller.
   //
   // NOTE: This function and `getSemanticPositionInMainVocab` below are meant
-  // for `valueIdComparators`, which does not use them yet, see the `TODO` at
+  // for `ValueIdComparators.h`, which does not use them yet, see the `TODO` at
   // `valueIdComparators::detail::compareIdsImpl`.
   //
-  // TODO<joka921> This looks up the word of each `Id`, which is expensive. Once
-  // the secondary vocabulary stores the position of each of its words in the
-  // main vocabulary, most comparisons can use those positions instead.
+  // NOTE: Two `Id`s of type `VocabIndex` are compared by their indices, which
+  // is cheap. In all other cases, the words of both `Id`s are looked up.
+  // TODO<joka921> Once the secondary vocabulary stores the position of each of
+  // its words in the main vocabulary, most of the comparisons between the two
+  // vocabularies can use those positions instead.
   virtual int compareIdsSemantically(Id a, Id b) const = 0;
 
   // Return the position at which the word of the given `Id` is, or would be,
-  // stored in the vocabulary of the main index (see `VocabBounds`). The `Id`
-  // has to be of one of the types that `compareIdsSemantically` supports. In
-  // contrast to `LocalVocabEntry::positionInVocab()`, this is a position in the
-  // *main* vocabulary even if the word is stored in the secondary vocabulary.
-  //
-  // NOTE: For the words of a `SplitVocabulary`, the order of these positions
-  // differs from the order of `compareIdsSemantically`: the WKT literals of a
-  // geo-split vocabulary are positioned after all other words. So a binary
-  // search in a range of `Id`s of type `VocabIndex` has to use the positions.
+  // stored in the vocabulary of the main index (see `VocabBounds`, and the
+  // example at `compareIdsSemantically`, which supports the same types of
+  // `Id`s). In contrast to `LocalVocabEntry::positionInVocab()`, this is a
+  // position in the *main* vocabulary even if the word is stored in the
+  // secondary vocabulary.
   virtual VocabBounds getSemanticPositionInMainVocab(Id id) const = 0;
 
   // Return true iff this index has a secondary vocabulary at all (see
@@ -100,6 +121,16 @@ class LocalVocabContext {
   // position in the vocabulary, which is only needed if there is a secondary
   // vocabulary.
   virtual bool hasSecondaryVocabulary() const = 0;
+
+  // Return the number of the underlying vocabulary to which `word` belongs if
+  // the vocabulary of this index is split into several vocabularies (see
+  // `SplitVocabulary`, which stores the WKT literals separately), and zero
+  // otherwise. All the words of an underlying vocabulary are positioned after
+  // all the words of the underlying vocabularies with a smaller number.
+  //
+  // NOTE: This only looks at `word` itself, so it is cheap, unlike
+  // `getPositionOfWord`.
+  virtual uint8_t getSubVocabularyOfWord(std::string_view word) const = 0;
 
   // Look up `word` in the secondary vocabulary of this index (see
   // `index/vocabulary/SecondaryVocabulary.h`). Return `std::nullopt` if it is

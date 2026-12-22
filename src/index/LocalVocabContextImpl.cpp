@@ -47,12 +47,18 @@ std::string_view LocalVocabContextImpl::getWordOfId(Id id,
 
 // _____________________________________________________________________________
 int LocalVocabContextImpl::compareIdsSemantically(Id a, Id b) const {
-  // NOTE: Two `Id`s of type `VocabIndex` are deliberately not compared by their
-  // indices, because those are not ordered by the string values if the words
-  // are split into several underlying vocabularies (see `SplitVocabulary`).
+  // The indices of the main vocabulary are already in the semantic order, so
+  // skip the lookup of the words.
+  if (a.getDatatype() == Datatype::VocabIndex &&
+      b.getDatatype() == Datatype::VocabIndex) {
+    auto indexA = a.getVocabIndex();
+    auto indexB = b.getVocabIndex();
+    return indexA < indexB ? -1 : (indexB < indexA ? 1 : 0);
+  }
   std::string bufferA;
   std::string bufferB;
-  return compareWords(getWordOfId(a, bufferA), getWordOfId(b, bufferB));
+  return compareWordsSemantically(getWordOfId(a, bufferA),
+                                  getWordOfId(b, bufferB));
 }
 
 // _____________________________________________________________________________
@@ -71,6 +77,16 @@ auto LocalVocabContextImpl::getSemanticPositionInMainVocab(Id id) const
 // _____________________________________________________________________________
 bool LocalVocabContextImpl::hasSecondaryVocabulary() const {
   return *secondaryVocab_ != nullptr;
+}
+
+// _____________________________________________________________________________
+uint8_t LocalVocabContextImpl::getSubVocabularyOfWord(
+    std::string_view word) const {
+  // The only split vocabulary is the one with a `GeoVocabulary` for the WKT
+  // literals (see `SplitGeoVocabulary`).
+  return vocabulary_->isGeoInfoAvailable()
+             ? detail::splitVocabulary::GeoSplitFunc{}(word)
+             : 0;
 }
 
 // _____________________________________________________________________________

@@ -66,6 +66,7 @@ class LocalVocabContextImpl : public LocalVocabContext {
   int compareIdsSemantically(Id a, Id b) const override;
   VocabBounds getSemanticPositionInMainVocab(Id id) const override;
   bool hasSecondaryVocabulary() const override;
+  uint8_t getSubVocabularyOfWord(std::string_view word) const override;
   std::optional<SecondaryVocabIndex> getSecondaryVocabIndex(
       std::string_view word) const override;
   std::optional<Id> encodeAsId(std::string_view word) const override;

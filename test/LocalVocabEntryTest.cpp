@@ -7,6 +7,7 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
+#include <absl/strings/str_cat.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -153,6 +154,40 @@ TEST(LocalVocabEntry, compareThreeWayOnlyOneEntryIsContainedInVocabulary) {
   // `isContained == false, rhsIsContained == true`.
   EXPECT_EQ(notContained.compareThreeWay(contained), ql::strong_ordering::less);
   EXPECT_LT(notContained, contained);
+}
+
+// Test that with a split vocabulary, a WKT literal is larger than every other
+// word, also when its string is smaller.
+TEST(LocalVocabEntry, compareThreeWayWithSplitVocabulary) {
+  using namespace ad_utility::testing;
+  // An index with one WKT literal in the vocabulary for the geometries.
+  auto wkt = [](std::string_view coordinates) {
+    return absl::StrCat(
+        "\"LINESTRING(", coordinates,
+        ")\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>");
+  };
+  TestIndexConfig config{absl::StrCat("<s> <p> ", wkt("5 5,5 0"), " .")};
+  config.vocabularyType = ad_utility::VocabularyType::OnDiskCompressedGeoSplit;
+  Index index = makeTestIndex(gtestCurrentTestName(), std::move(config));
+  const auto& ctx = index.getImpl().getLocalVocabContext();
+
+  // A new WKT literal and a new other literal, which is larger as a string.
+  LocalVocabEntry newWkt =
+      localVocabEntryFromStringRepresentation(wkt("9 9,9 0"), ctx);
+  LocalVocabEntry newOther =
+      localVocabEntryFromStringRepresentation("\"zzz\"", ctx);
+  ASSERT_LT(ctx.compareWords(newWkt.toStringRepresentation(),
+                             newOther.toStringRepresentation()),
+            0);
+
+  // The new WKT literal is the larger entry, consistent with the order of the
+  // `Id`s, where the WKT literal of the index lies between the two.
+  EXPECT_LT(newOther, newWkt);
+  EXPECT_GT(newWkt, newOther);
+  auto getLocalVocabId = makeGetLocalVocabId();
+  Id oldWktId = makeGetId(index)(wkt("5 5,5 0"));
+  EXPECT_LT(getLocalVocabId(newOther), oldWktId);
+  EXPECT_LT(oldWktId, getLocalVocabId(newWkt));
 }
 
 // Test that `reanchoredTo` returns an equal entry with the position in the

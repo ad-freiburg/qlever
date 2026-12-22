@@ -19,9 +19,9 @@ ql::strong_ordering BasicLocalVocabEntry<LiteralOrIriT>::compareThreeWay(
   checkSameContext(rhs);
   // If the index has a secondary vocabulary, then first compare the positions
   // in the vocabularies, see the documentation of this function in the header
-  // for why this is required. Without such a vocabulary the comparison of the
-  // strings below already yields the same result, so skip the position, which
-  // would require a lookup in the vocabulary of the index.
+  // for why this is required. Without such a vocabulary the semantic comparison
+  // below already yields the same result, so skip the position, which would
+  // require a lookup in the vocabulary of the index.
   if (context_->hasSecondaryVocabulary()) {
     auto position = positionInVocab();
     auto rhsPosition = rhs.positionInVocab();
@@ -42,7 +42,7 @@ ql::strong_ordering BasicLocalVocabEntry<LiteralOrIriT>::compareThreeWay(
     }
   }
   // The positions are equal (or the index has no secondary vocabulary), so the
-  // string values decide, which is exactly the semantic comparison.
+  // semantic comparison decides.
   return compareThreeWaySemantically(rhs);
 }
 
@@ -53,8 +53,8 @@ ql::strong_ordering
 BasicLocalVocabEntry<LiteralOrIriT>::compareThreeWaySemantically(
     const BasicLocalVocabEntry<Other>& rhs) const {
   checkSameContext(rhs);
-  int i = context_->compareWords(this->toStringRepresentation(),
-                                 rhs.toStringRepresentation());
+  int i = context_->compareWordsSemantically(this->toStringRepresentation(),
+                                             rhs.toStringRepresentation());
   if (i < 0) {
     return ql::strong_ordering::less;
   } else if (i > 0) {

@@ -800,41 +800,59 @@ TEST(SecondaryVocabIndex, compareIdsSemanticallyWithSeveralSegments) {
   EXPECT_LT(d, c);
 }
 
-// In a geo-split vocabulary, the WKT literals are positioned after all other
-// words, so there the order of the positions is not the semantic order.
+// In a geo-split vocabulary, all WKT literals come after all other words. The
+// comparisons and the positions have to agree on this for the words of the main
+// vocabulary, the secondary vocabulary, and a local vocabulary.
 TEST(SecondaryVocabIndex, semanticComparisonWithGeoSplitVocabulary) {
-  auto wkt = [](std::string_view content) {
-    return absl::StrCat("\"", content,
-                        "\"^^<http://www.opengis.net/ont/"
+  auto wkt = [](std::string_view coordinates) {
+    return absl::StrCat("\"LINESTRING(", coordinates,
+                        ")\"^^<http://www.opengis.net/ont/"
                         "geosparql#wktLiteral>");
   };
-  std::string mainWkt = wkt("LINESTRING(7 48, 8 49)");
-  std::string secondaryWkt = wkt("LINESTRING(8 48, 8 49)");
   ad_utility::testing::TestIndexConfig config{
-      absl::StrCat("<s> <p> ", mainWkt, " .")};
+      absl::StrCat("<s> <p> \"m\", ", wkt("5 5, 5 0"), " .")};
   config.vocabularyType = ad_utility::VocabularyType::OnDiskCompressedGeoSplit;
-  config.secondaryVocabWords = std::vector{secondaryWkt};
+  config.secondaryVocabWords =
+      std::vector<std::string>{wkt("3 3, 3 0"), "\"z\"", "<q>"};
   Index index = ad_utility::testing::makeTestIndex(gtestCurrentTestName(),
                                                    std::move(config));
   auto getId = ad_utility::testing::makeGetId(index);
   const LocalVocabContext& context = index.getImpl().getLocalVocabContext();
-  Id idMain = getId(mainWkt);
-  Id idS = getId("<s>");
-  Id idSecondary = secondaryVocabId(0);
 
-  // Semantically, literals are smaller than IRIs.
-  EXPECT_LT(context.compareIdsSemantically(idMain, idS), 0);
-  EXPECT_LT(context.compareIdsSemantically(idSecondary, idS), 0);
-  EXPECT_LT(context.compareIdsSemantically(idMain, idSecondary), 0);
+  auto localWord = [&context](const std::string& word) {
+    return ad_utility::testing::localVocabEntryFromStringRepresentation(
+        word, context);
+  };
+  auto localLiteral = localWord("\"n\"");
+  auto localIri = ad_utility::testing::iriLocalVocabEntry("<r>", context);
+  auto localWkt1 = localWord(wkt("1 1, 1 0"));
+  auto localWkt9 = localWord(wkt("9 9, 9 0"));
+  auto idOf = ad_utility::testing::makeGetLocalVocabId();
 
-  // The positions of the WKT literals are greater than those of the IRIs, and
-  // the secondary literal is positioned directly after the main one.
-  auto positionMain = context.getSemanticPositionInMainVocab(idMain);
-  auto positionS = context.getSemanticPositionInMainVocab(idS);
-  auto positionSecondary = context.getSemanticPositionInMainVocab(idSecondary);
-  EXPECT_GT(positionMain.first, positionS.first);
-  EXPECT_EQ(positionSecondary.first, positionMain.second);
-  EXPECT_EQ(positionSecondary.second, positionMain.second);
+  // The `Id`s in the expected semantic order.
+  std::vector<Id> ids{
+      getId("\"m\""),         idOf(localLiteral),  secondaryVocabId(1),
+      getId("<p>"),           secondaryVocabId(2), idOf(localIri),
+      getId("<s>"),           idOf(localWkt1),     secondaryVocabId(0),
+      getId(wkt("5 5, 5 0")), idOf(localWkt9)};
+  for (size_t i = 0; i < ids.size(); ++i) {
+    for (size_t j = 0; j < ids.size(); ++j) {
+      SCOPED_TRACE(absl::StrCat("i = ", i, ", j = ", j));
+      int result = context.compareIdsSemantically(ids[i], ids[j]);
+      EXPECT_EQ(result < 0, i < j);
+      EXPECT_EQ(result > 0, i > j);
+      if (i < j) {
+        EXPECT_LE(context.getSemanticPositionInMainVocab(ids[i]).first,
+                  context.getSemanticPositionInMainVocab(ids[j]).first);
+      }
+    }
+  }
+
+  // The comparison of two entries also compares the vocabularies first.
+  EXPECT_EQ(localIri.compareThreeWaySemantically(localWkt1),
+            ql::strong_ordering::less);
+  EXPECT_EQ(localWkt1.compareThreeWaySemantically(localLiteral),
+            ql::strong_ordering::greater);
 }
 
 // The semantic functions only support the `Id`s of words, and a word of the
