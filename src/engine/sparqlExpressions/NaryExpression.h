@@ -45,6 +45,8 @@ bool isOrExpression(const SparqlExpression& expression);
 
 SparqlExpression::Ptr makeUnaryMinusExpression(SparqlExpression::Ptr child);
 SparqlExpression::Ptr makeUnaryNegateExpression(SparqlExpression::Ptr child);
+// Return true iff `expression` is a `!` (made by `makeUnaryNegateExpression`).
+bool isUnaryNegateExpression(const SparqlExpression& expression);
 
 SparqlExpression::Ptr makeRoundExpression(SparqlExpression::Ptr child);
 SparqlExpression::Ptr makeAbsExpression(SparqlExpression::Ptr child);

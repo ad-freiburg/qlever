@@ -55,6 +55,7 @@
 #include "engine/operation/OptionalJoin.h"
 #include "engine/operation/OrderBy.h"
 #include "engine/operation/PathSearch.h"
+#include "engine/operation/RasterLookup.h"
 #include "engine/operation/RowNumber.h"
 #include "engine/operation/Service.h"
 #include "engine/operation/Sort.h"
@@ -3746,6 +3747,8 @@ void QueryPlanner::GraphPatternPlanner::graphPatternOperationVisitor(Arg& arg) {
     visitExternalValues(arg);
   } else if constexpr (std::is_same_v<T, p::RowNumberQuery>) {
     visitRowNumber(arg);
+  } else if constexpr (std::is_same_v<T, p::RasterQuery>) {
+    visitRasterLookup(arg);
   } else if constexpr (std::is_same_v<T, p::NamedCachedResult>) {
     visitNamedCachedResult(arg);
   } else if constexpr (std::is_same_v<T, p::MaterializedViewQuery>) {
@@ -3882,6 +3885,34 @@ void QueryPlanner::GraphPatternPlanner::visitPathSearch(
     candidatesOut.push_back(std::move(plan));
   }
   visitGroupOptionalOrMinus(std::move(candidatesOut));
+}
+
+// _______________________________________________________________
+void QueryPlanner::GraphPatternPlanner::visitRasterLookup(
+    parsedQuery::RasterQuery& rasterQuery) {
+#ifdef QLEVER_USE_GDAL
+  auto config = rasterQuery.toRasterLookupConfiguration();
+
+  // Guaranteed by `RasterQuery::validate`.
+  AD_CORRECTNESS_CHECK(rasterQuery.childGraphPattern_.has_value());
+  SubtreePlanVec candidatesIn =
+      planner_.optimize(&rasterQuery.childGraphPattern_.value());
+  SubtreePlanVec candidatesOut{allocator()};
+
+  // One `RasterLookup` on top of each plan for the group graph pattern.
+  for (auto& sub : candidatesIn) {
+    auto rasterLookup =
+        qec_->makeShared<RasterLookup>(qec_, std::move(sub._qet), config);
+    candidatesOut.push_back(
+        makeSubtreePlan<RasterLookup>(std::move(rasterLookup)));
+  }
+  visitGroupOptionalOrMinus(std::move(candidatesOut));
+#else
+  (void)rasterQuery;
+  throw std::runtime_error(
+      "Raster lookups are not supported, because this QLever was built "
+      "without GDAL (CMake option `USE_GDAL`)");
+#endif
 }
 
 // _______________________________________________________________

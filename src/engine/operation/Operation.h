@@ -35,6 +35,9 @@ class ExternalValues;
 namespace parsedQuery {
 struct Bind;
 }
+namespace filterFacts {
+struct Conjunct;
+}
 
 enum class ComputationMode {
   FULLY_MATERIALIZED,
@@ -216,6 +219,19 @@ class Operation : public std::enable_shared_from_this<Operation> {
   virtual std::optional<std::shared_ptr<QueryExecutionTree>>
   getUpdatedQueryExecutionTreeWithPrefilterApplied(
       [[maybe_unused]] const std::vector<PrefilterVariablePair>& prefilters)
+      const {
+    return std::nullopt;
+  }
+
+  // Get an updated `QueryExecutionTree` that uses the facts of a FILTER above
+  // this operation (its `conjuncts`, see `filterFacts::canonicalize`) to skip
+  // work, for example to leave out rows that the FILTER would remove anyway.
+  // The FILTER is still applied afterwards. If no fact is used, return
+  // `std::nullopt`, signaling that the `QueryExecutionTree` will not be
+  // changed. This is the default implementation.
+  virtual std::optional<std::shared_ptr<QueryExecutionTree>>
+  getUpdatedQueryExecutionTreeWithFilterFactsApplied(
+      [[maybe_unused]] const std::vector<filterFacts::Conjunct>& conjuncts)
       const {
     return std::nullopt;
   }
