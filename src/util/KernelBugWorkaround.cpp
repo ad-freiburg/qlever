@@ -37,9 +37,9 @@ namespace {
 // `mayHaveBug` for C++17 compatibility.
 constexpr ctll::fixed_string releaseRegex =
     R"((\d+)\.(\d+)(?:\.(\d+))?(?:-rc(\d+))?.*)";
+}  // namespace
 
-// Return the `mallctl` function of `jemalloc`, or an empty function if QLever
-// doesn't use `jemalloc` or doesn't run on Linux.
+// _____________________________________________________________________________
 MallctlFunction getMallctl() {
 #ifdef __linux__
   // A null function pointer yields an empty `AnyInvocable`.
@@ -48,8 +48,6 @@ MallctlFunction getMallctl() {
   return {};
 #endif
 }
-
-}  // namespace
 
 // _____________________________________________________________________________
 bool mayHaveBug(std::string_view machine, std::string_view release) {
