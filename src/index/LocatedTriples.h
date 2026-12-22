@@ -227,6 +227,17 @@ class LocatedTriplesPerBlock {
   // Get the number of blocks with a non-empty set of located triples.
   size_t numBlocks() const { return map_.size(); }
 
+  // Return the memory consumption of the located triples and of the augmented
+  // metadata of this permutation as a JSON object, see the definition for the
+  // keys. The cost is linear in the number of blocks of the permutation.
+  //
+  // NOTE: All byte counts are computed from the sizes and capacities of the
+  // data structures, without the overhead of the memory allocator. The value
+  // of `bytes-located-triples` is the memory of the located triples themselves.
+  // It is contained in `bytes-container-heap`, which is the heap memory that
+  // the containers hold for them (including unused capacity).
+  nlohmann::json memoryStatistics() const;
+
   // Return whether any of the blocks with index in the closed range
   // [`firstBlockIndex`, `lastBlockIndex`] has located triples. The cost is
   // linear in the smaller of the size of the range and `numBlocks()`.

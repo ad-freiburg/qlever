@@ -1226,6 +1226,53 @@ TEST_F(DeltaTriplesTest, storeAndRestoreData) {
   }
 }
 
+// Test the memory consumption that is reported for the delta triples.
+TEST_F(DeltaTriplesTest, memoryStatistics) {
+  // Two inserted triples, one of them with the new word `<new>`, and one
+  // deleted triple.
+  auto& index = testQec->getIndex();
+  DeltaTriplesManager deltaTriplesManager(index);
+  auto cancellationHandle =
+      std::make_shared<ad_utility::CancellationHandle<>>();
+  LocalVocab localVocab;
+  deltaTriplesManager.modify<void>([&](DeltaTriples& deltaTriples) {
+    deltaTriples.insertTriples(
+        cancellationHandle,
+        makeIdTriples(index, localVocab, {"<a> <upp> <new>", "<b> <upp> <A>"}));
+    deltaTriples.deleteTriples(
+        cancellationHandle,
+        makeIdTriples(index, localVocab, {"<A> <low> <a>"}));
+  });
+  auto stats = deltaTriplesManager.memoryStatistics();
+
+  // Each of the three triples is located once in each of the six permutations.
+  // There are no internal triples because there is no literal with a language
+  // tag.
+  const auto& permutations = stats["permutations"];
+  EXPECT_EQ(permutations.size(), 8);
+  for (auto permutation : Permutation::ALL) {
+    EXPECT_EQ(
+        permutations[Permutation::toString(permutation)]["num-located-triples"],
+        3);
+  }
+  EXPECT_EQ(permutations["internal-PSO"]["num-located-triples"], 0);
+  EXPECT_EQ(permutations["internal-POS"]["num-located-triples"], 0);
+
+  // The sets of inserted and deleted triples.
+  EXPECT_EQ(stats["num-triples-inserted"], 2);
+  EXPECT_EQ(stats["num-triples-deleted"], 1);
+  EXPECT_EQ(stats["num-internal-triples-inserted"], 0);
+  EXPECT_EQ(stats["num-internal-triples-deleted"], 0);
+  EXPECT_GE(stats["bytes-triple-sets"], 3 * sizeof(IdTriple<0>));
+
+  // The local vocabulary contains the word `<new>` and the IRI of the language
+  // predicate (which is added with the first update if it is not in the
+  // vocabulary of the index).
+  EXPECT_EQ(stats["num-local-vocab-words"], 2);
+  EXPECT_GE(stats["bytes-local-vocab-words"], 2 * sizeof(LocalVocabEntry));
+  EXPECT_EQ(stats["bytes-local-vocab-strings"], 5 + LANGUAGE_PREDICATE.size());
+}
+
 // _____________________________________________________________________________
 TEST_F(DeltaTriplesTest, copyLocalVocab) {
   using namespace ::testing;

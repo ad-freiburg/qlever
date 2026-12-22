@@ -603,6 +603,8 @@ constexpr std::array commands = {
     CommandMeta{"vacuum-delta-triples",
                 "vacuum (remove redundant) delta triples", true},
     CommandMeta{"get-settings", "get server settings", false},
+    CommandMeta{"delta-triples-memory",
+                "get the memory consumption of the delta triples", true},
     CommandMeta{"get-index-id", "get index ID", false},
     CommandMeta{"dump-active-queries", "dump active queries", true},
     CommandMeta{"rebuild-index", "rebuilding index", true},
@@ -797,6 +799,9 @@ Server::Awaitable<Server::ProcessCommandsResult> Server::processCommands(
     co_return makeCommandResult(vacuumStats);
   } else if (commandIs("get-settings")) {
     co_return makeCommandResult(json(globalRuntimeParameters.rlock()->toMap()));
+  } else if (commandIs("delta-triples-memory")) {
+    co_return makeCommandResult(
+        indexAndViews->index_.deltaTriplesManager().memoryStatistics());
   } else if (commandIs("get-index-id")) {
     co_return ProcessCommandsResult{
         createOkResponse(index.getIndexId(), request, MediaType::textPlain)};

@@ -765,6 +765,37 @@ TEST(ServerTest, vacuumDeltaTriples) {
   expectCounts(DeltaTriplesCount{0, 0});
 }
 
+// Test that the command `delta-triples-memory` requires an access token and
+// reports the delta triples of a preceding update.
+TEST(ServerTest, deltaTriplesMemory) {
+  // An index with one triple, and one inserted triple.
+  auto qec = getQec(TestIndexConfig{"<a> <b> <c> ."});
+  auto server = makeServerForTesting(qec->getIndex().getOnDiskBase());
+  auto insertRequest =
+      makeRequest(http::verb::post, "/",
+                  {{http::field::content_type, "application/sparql-update"},
+                   {http::field::authorization, "Bearer accessToken"}},
+                  "INSERT DATA { <d> <e> <f> }");
+  EXPECT_THAT(server.process(insertRequest), StatusIs(http::status::ok));
+
+  // The command requires a valid access token.
+  expectRequiresValidAccessToken("delta-triples-memory", [&] {
+    server.process(makeGetRequest("/?cmd=delta-triples-memory"));
+  });
+
+  // With a valid access token, the response contains the inserted triple,
+  // its located triple in each permutation, and four new words (the fourth is
+  // the IRI of the language predicate).
+  auto response = server.process(
+      makeGetRequest("/?cmd=delta-triples-memory", "accessToken"));
+  EXPECT_THAT(response, StatusIs(http::status::ok));
+  auto body = responseBodyAsJson(std::move(response));
+  ASSERT_TRUE(body.has_value());
+  EXPECT_EQ(body.value()["num-triples-inserted"], 1);
+  EXPECT_EQ(body.value()["permutations"]["PSO"]["num-located-triples"], 1);
+  EXPECT_EQ(body.value()["num-local-vocab-words"], 4);
+}
+
 // _____________________________________________________________________________
 TEST(ServerTest, processCommands) {
   auto server = makeServerForTesting(getDefaultConfig().baseName_);

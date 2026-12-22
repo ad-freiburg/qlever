@@ -516,4 +516,18 @@ TEST(SortedSequenceTwoSortedRangesTest, eraseSortedSubRange) {
   test({p20, p30, p40}, {p10, p50}, {p20, p30, p40}, 0);
 }
 
+// Test that the reported heap memory is the capacity of the vector that holds
+// the elements.
+TEST(SortedSequenceTwoSortedRangesTest, heapMemoryInBytes) {
+  // An empty sequence holds no heap memory.
+  SV s;
+  EXPECT_EQ(s.heapMemoryInBytes(), 0);
+
+  // Reserved space counts in full, also when only a part of it is used.
+  s.reserve(10);
+  s.insert(p10);
+  s.consolidate();
+  EXPECT_EQ(s.heapMemoryInBytes(), 10 * sizeof(Pair));
+}
+
 }  // namespace ad_utility
