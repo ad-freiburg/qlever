@@ -48,10 +48,31 @@ TEST(RdfEscapingTest, escapeForCsv) {
   ASSERT_EQ(escapeForCsv("a\"\"c"), "\"a\"\"\"\"c\"");
 }
 
-// ___________________________________________________________________________
+// Test that `escapeForTsv` escapes the content of a literal like Turtle does
+// and that for other terms it escapes only tabs and line breaks.
 TEST(RdfEscapingTest, escapeForTsv) {
-  ASSERT_EQ(escapeForTsv("abc"), "abc");
-  ASSERT_EQ(escapeForTsv("a\nb\tc"), "a\\nb c");
+  // Terms that are not literals.
+  EXPECT_EQ(escapeForTsv("abc"), "abc");
+  EXPECT_EQ(escapeForTsv("<http://x.org/a>"), "<http://x.org/a>");
+  EXPECT_EQ(escapeForTsv("a\nb\tc\rd"), R"(a\nb\tc\rd)");
+  EXPECT_EQ(escapeForTsv(R"(a"b\c)"), R"(a"b\c)");
+  EXPECT_EQ(escapeForTsv("\""), "\"");
+
+  // Literals without special characters remain unchanged.
+  EXPECT_EQ(escapeForTsv(R"("abc")"), R"("abc")");
+  EXPECT_EQ(escapeForTsv(R"("")"), R"("")");
+  EXPECT_EQ(escapeForTsv(R"("abc"@en)"), R"("abc"@en)");
+  EXPECT_EQ(escapeForTsv(R"("abc"^^<http://x.org/a>)"),
+            R"("abc"^^<http://x.org/a>)");
+
+  // Literals with special characters, the surrounding quotes and the language
+  // tag or datatype remain unchanged.
+  EXPECT_EQ(escapeForTsv(R"("a "b" c")"), R"("a \"b\" c")");
+  EXPECT_EQ(escapeForTsv(R"("a "b""@es)"), R"("a \"b\""@es)");
+  EXPECT_EQ(escapeForTsv(R"("a\b"^^<http://x.org/a>)"),
+            R"("a\\b"^^<http://x.org/a>)");
+  EXPECT_EQ(escapeForTsv("\"a\nb\tc\rd\""), R"("a\nb\tc\rd")");
+  EXPECT_EQ(escapeForTsv(R"("a\"b")"), R"("a\\\"b")");
 }
 
 // ___________________________________________________________________________
