@@ -54,6 +54,39 @@ TEST(PathSearchTest, constructor) {
   PathSearch p = PathSearch(qec, std::move(subtree), config);
 }
 
+// Test that the columns of the start and end variables are part of the cache
+// key, because the cache key of the subtree doesn't determine them.
+TEST(PathSearchTest, cacheKeyContainsColumnsOfStartAndEnd) {
+  auto qec = getQec();
+  qec->getQueryTreeCache().clearAll();
+  PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
+                                 IdColumn{V(0)},
+                                 IdColumn{V(1)},
+                                 Var{"?start"},
+                                 Var{"?end"},
+                                 Var{"?edgeIndex"},
+                                 Var{"?pathIndex"},
+                                 {}};
+  // The same edge (so the same cache key of the subtree) in both directions.
+  // The subtrees are already sorted by the start and end column, so that no
+  // `Sort` (whose cache key would contain these columns) is added.
+  auto makePathSearch = [&qec, &config](Vars vars,
+                                        std::vector<ColumnIndex> sortedOn) {
+    return PathSearch{qec,
+                      ad_utility::makeExecutionTree<ValuesForTesting>(
+                          qec, makeIdTableFromVector({{0, 1}}), vars, false,
+                          std::move(sortedOn)),
+                      config};
+  };
+  auto forward = makePathSearch({Var{"?start"}, Var{"?end"}}, {0, 1});
+  auto backward = makePathSearch({Var{"?end"}, Var{"?start"}}, {1, 0});
+  EXPECT_EQ(forward.getChildren().at(0)->getCacheKey(),
+            backward.getChildren().at(0)->getCacheKey());
+  EXPECT_NE(forward.getCacheKey(), backward.getCacheKey());
+  EXPECT_EQ(forward.getResult()->idTableView().numRows(), 1);
+  EXPECT_EQ(backward.getResult()->idTableView().numRows(), 0);
+}
+
 TEST(PathSearchTest, emptyGraph) {
   auto sub = makeIdTableFromVector({});
   sub.setNumColumns(2);

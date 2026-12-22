@@ -169,4 +169,23 @@ TEST(RowNumber, clone) {
   EXPECT_THAT(*clone, IsDeepCopy(rowNumber));
 }
 
+// Test that the cache key contains the sort order of the child, because the
+// row numbers depend on it.
+TEST(RowNumber, cacheKeyContainsSortOrderOfChild) {
+  auto qec = getQec();
+  // The same table (so the same cache key), which is sorted by both columns.
+  auto makeChild = [qec](ColumnIndex sortedOn) {
+    return ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, makeIdTableFromVector({{1, 10}, {2, 20}}, IntId),
+        Vars{Variable{"?a"}, Variable{"?b"}}, false,
+        std::vector<ColumnIndex>{sortedOn});
+  };
+  auto childA = makeChild(0);
+  auto childB = makeChild(1);
+  EXPECT_EQ(childA->getCacheKey(), childB->getCacheKey());
+  RowNumber byA{qec, childA, Variable{"?n"}};
+  RowNumber byB{qec, childB, Variable{"?n"}};
+  EXPECT_NE(byA.getCacheKey(), byB.getCacheKey());
+}
+
 }  // namespace
