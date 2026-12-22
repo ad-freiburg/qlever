@@ -203,7 +203,10 @@ void serializeIds(const ql::filesystem::path& path, const LocalVocab& vocab,
   detail::writeHeader(serializer);
   detail::serializeLocalVocab(serializer, vocab);
   serializer << uint64_t{ql::ranges::size(idRanges)};
-  for (const auto& ids : idRanges) {
+  // NOTE: Not `const auto&`, because some ranges (for example a `join` of
+  // ranges that are computed on the fly) can only be iterated when they are
+  // not `const`.
+  for (auto&& ids : idRanges) {
     detail::serializeIds(serializer, ids);
   }
 }

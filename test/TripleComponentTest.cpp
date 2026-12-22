@@ -332,8 +332,8 @@ TEST(TripleComponent, toValueId) {
     testing::Matcher<LocalVocabEntry::IdProxy> boundMatcher =
         testing::Eq(LocalVocabEntry::IdProxy::make(
             Id::makeFromVocabIndex(VocabIndex::make(pos)).getBits()));
-    EXPECT_THAT(lve.lowerBoundInVocab_, boundMatcher);
-    EXPECT_THAT(lve.upperBoundInVocab_, boundMatcher);
+    EXPECT_THAT(lve.lowerBoundInVocab_.load(), boundMatcher);
+    EXPECT_THAT(lve.upperBoundInVocab_.load(), boundMatcher);
   };
   expectLocalVocab(iri("<notexisting>"), positionOf("<x>"));
   expectLocalVocab(lit("\"a\""), positionOf("\"alpha\""));

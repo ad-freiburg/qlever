@@ -759,12 +759,12 @@ TEST_F(DeltaTriplesTest, rewriteLocalVocabEntriesAndBlankNodes) {
   triples[0].ids()[2] =
       Id::makeFromBlankNodeIndex(BlankNodeIndex::make(999'888'777));
   triples[0].ids()[3] = triples[0].ids()[2];
-  auto [s1, p1, o1, g1] = triples[0].ids();
+  auto [s1, p1, o1, g1] = triples[0].idsAsArray();
 
   // Rewrite the IDs in the triple.
   DeltaTriples::BlankNodeMap blankNodeMap;
   deltaTriples.rewriteLocalVocabEntriesAndBlankNodes(triples, blankNodeMap);
-  auto [s2, p2, o2, g2] = triples[0].ids();
+  auto [s2, p2, o2, g2] = triples[0].idsAsArray();
 
   // The subject <A> is part of the global vocabulary, so it remains unchanged.
   EXPECT_EQ(s2.getBits(), s1.getBits());
@@ -806,7 +806,7 @@ TEST_F(DeltaTriplesTest, rewriteLocalVocabEntriesAndBlankNodes) {
   // stores the corresponding values.
   deltaTriples.rewriteLocalVocabEntriesAndBlankNodes(triples, blankNodeMap);
   ASSERT_EQ(triples.size(), 1);
-  auto [s3, p3, o3, g3] = triples[0].ids();
+  auto [s3, p3, o3, g3] = triples[0].idsAsArray();
   EXPECT_EQ(s3.getBits(), s2.getBits());
   EXPECT_EQ(p3.getBits(), p2.getBits());
   EXPECT_EQ(o3.getBits(), o2.getBits());
@@ -1010,7 +1010,7 @@ TEST_F(DeltaTriplesTest, languageTagTriplesForNewPredicates) {
   const auto& internal = deltaTriples.triplesSetsInternal_.triplesInserted_;
   for (size_t i = 0; i < numUpdates; ++i) {
     auto [s, p, o, g] =
-        makeIdTriples(index, localVocab, {tripleString(i)}).at(0).ids();
+        makeIdTriples(index, localVocab, {tripleString(i)}).at(0).idsAsArray();
     Id specialPredicate =
         toValueId(TripleComponent{ad_utility::triple_component::Iri::fromIriref(
                                       absl::StrCat("<newPredicate", i, ">"))
@@ -1679,13 +1679,13 @@ TEST_F(DeltaTriplesTest, addFromSnapshotDiff) {
   Id newNext = add(getId("<next>"), 3);
 
   ASSERT_EQ(insertedTriples.size(), 3);
-  EXPECT_THAT(insertedTriples.at(0).ids(),
+  EXPECT_THAT(insertedTriples.at(0).idsAsArray(),
               ::testing::ElementsAre(
                   anon, newX,
                   AD_PROPERTY(ValueId, getDatatype,
                               ::testing::Eq(Datatype::LocalVocabIndex)),
                   newGraph));
-  EXPECT_THAT(insertedTriples.at(1).ids(),
+  EXPECT_THAT(insertedTriples.at(1).idsAsArray(),
               ::testing::ElementsAre(
                   anon, newX,
                   ::testing::ResultOf(
@@ -1697,7 +1697,7 @@ TEST_F(DeltaTriplesTest, addFromSnapshotDiff) {
                       ::testing::Gt(2)),
                   newGraph));
   EXPECT_THAT(
-      insertedTriples.at(2).ids(),
+      insertedTriples.at(2).idsAsArray(),
       ::testing::ElementsAre(getId("<C>"), newNext,
                              AD_PROPERTY(ValueId, getDatatype,
                                          ::testing::Eq(Datatype::VocabIndex)),

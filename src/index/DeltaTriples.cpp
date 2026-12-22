@@ -255,7 +255,7 @@ DeltaTriples::Triples DeltaTriples::makeInternalTriples(const Triples& triples,
   ad_utility::HashSet<Id> addedObjects;
   ad_utility::HashSet<Id> addedHasWordObjects;
   for (const auto& triple : triples) {
-    const auto& ids = triple.ids();
+    const auto& ids = triple.idsAsArray();
     Id objectId = ids.at(2);
     auto optionalLiteralOrIri =
         ql::exportIds::idToLiteralOrIri(index_, objectId, localVocab_, true);
@@ -508,7 +508,7 @@ void DeltaTriples::rewriteLocalVocabEntriesAndBlankNodes(
 
   // Convert all local vocab and blank node `Id`s in all `triples`.
   ql::ranges::for_each(triples, [&convertId](IdTriple<0>& triple) {
-    ql::ranges::for_each(triple.ids(), convertId);
+    triple.transformIds(convertId);
     ql::ranges::for_each(triple.payload(), convertId);
   });
   tracer.endTrace("rewriteLocalVocabEntries");
@@ -737,8 +737,8 @@ void DeltaTriples::writeToDisk() const {
   auto toRange = [](const TriplesSets<false>::TriplesSet& map) {
     return map |
            ql::views::transform(
-               [](const IdTriple<0>& triple) -> const std::array<Id, 4>& {
-                 return triple.ids();
+               [](const IdTriple<0>& triple) -> decltype(auto) {
+                 return triple.idsAsArray();
                }) |
            ql::views::join;
   };
@@ -939,9 +939,8 @@ DeltaTriples::LocatedTriplesDiff::LocatedTriplesDiff(Triples inserted,
 template <typename Func>
 void DeltaTriples::LocatedTriplesDiff::remapIds(Func func) {
   ql::ranges::for_each(data_, [&func](auto& triples) {
-    ql::ranges::for_each(triples, [&func](auto& triple) {
-      ql::ranges::for_each(triple.ids(), func);
-    });
+    ql::ranges::for_each(triples,
+                         [&func](auto& triple) { triple.transformIds(func); });
   });
 }
 
