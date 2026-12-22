@@ -12,6 +12,7 @@
 
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 
 #include "global/Id.h"
@@ -62,12 +63,22 @@ class LocalVocabContextImpl : public LocalVocabContext {
 
   int compareWords(std::string_view a, std::string_view b) const override;
   VocabBounds getPositionOfWord(std::string_view word) const override;
+  int compareIdsSemantically(Id a, Id b) const override;
+  VocabBounds getSemanticPositionInMainVocab(Id id) const override;
   bool hasSecondaryVocabulary() const override;
+  uint8_t getSubVocabularyOfWord(std::string_view word) const override;
   std::optional<SecondaryVocabIndex> getSecondaryVocabIndex(
       std::string_view word) const override;
   std::optional<Id> encodeAsId(std::string_view word) const override;
   ad_utility::BlankNodeManager* getBlankNodeManager() const override;
   std::pair<VocabIndex, VocabIndex> getRangeOfIrisInVocabulary() const override;
+
+ private:
+  // Return the word of the given `Id`, which has to be of type `VocabIndex`,
+  // `LocalVocabIndex`, or `SecondaryVocabIndex`. A word of the main vocabulary
+  // possibly has to be read from disk and is then stored in `buffer`, so the
+  // result is only valid as long as `buffer` is neither modified nor destroyed.
+  std::string_view getWordOfId(Id id, std::string& buffer) const;
 };
 
 #endif  // QLEVER_SRC_INDEX_LOCALVOCABCONTEXTIMPL_H

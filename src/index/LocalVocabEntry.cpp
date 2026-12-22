@@ -16,16 +16,12 @@ template <typename LiteralOrIriT>
 template <typename Other>
 ql::strong_ordering BasicLocalVocabEntry<LiteralOrIriT>::compareThreeWay(
     const BasicLocalVocabEntry<Other>& rhs) const {
-  AD_EXPENSIVE_CHECK(
-      context_ == rhs.context_,
-      "Contexts of LocalVocabEntries have to be identical. If this is not the "
-      "case this means that stale entries associated with an old index are "
-      "falsely carried over somewhere.");
+  checkSameContext(rhs);
   // If the index has a secondary vocabulary, then first compare the positions
   // in the vocabularies, see the documentation of this function in the header
-  // for why this is required. Without such a vocabulary the comparison of the
-  // strings below already yields the same result, so skip the position, which
-  // would require a lookup in the vocabulary of the index.
+  // for why this is required. Without such a vocabulary the semantic comparison
+  // below already yields the same result, so skip the position, which would
+  // require a lookup in the vocabulary of the index.
   if (context_->hasSecondaryVocabulary()) {
     auto position = positionInVocab();
     auto rhsPosition = rhs.positionInVocab();
@@ -45,8 +41,20 @@ ql::strong_ordering BasicLocalVocabEntry<LiteralOrIriT>::compareThreeWay(
                          : ql::strong_ordering::less;
     }
   }
-  int i = context_->compareWords(this->toStringRepresentation(),
-                                 rhs.toStringRepresentation());
+  // The positions are equal (or the index has no secondary vocabulary), so the
+  // semantic comparison decides.
+  return compareThreeWaySemantically(rhs);
+}
+
+// _____________________________________________________________________________
+template <typename LiteralOrIriT>
+template <typename Other>
+ql::strong_ordering
+BasicLocalVocabEntry<LiteralOrIriT>::compareThreeWaySemantically(
+    const BasicLocalVocabEntry<Other>& rhs) const {
+  checkSameContext(rhs);
+  int i = context_->compareWordsSemantically(this->toStringRepresentation(),
+                                             rhs.toStringRepresentation());
   if (i < 0) {
     return ql::strong_ordering::less;
   } else if (i > 0) {
@@ -127,6 +135,18 @@ BasicLocalVocabEntry<LiteralOrIriView>::compareThreeWay(
     const BasicLocalVocabEntry<LiteralOrIri>&) const;
 template ql::strong_ordering
 BasicLocalVocabEntry<LiteralOrIriView>::compareThreeWay(
+    const BasicLocalVocabEntry<LiteralOrIriView>&) const;
+template ql::strong_ordering
+BasicLocalVocabEntry<LiteralOrIri>::compareThreeWaySemantically(
+    const BasicLocalVocabEntry<LiteralOrIri>&) const;
+template ql::strong_ordering
+BasicLocalVocabEntry<LiteralOrIri>::compareThreeWaySemantically(
+    const BasicLocalVocabEntry<LiteralOrIriView>&) const;
+template ql::strong_ordering
+BasicLocalVocabEntry<LiteralOrIriView>::compareThreeWaySemantically(
+    const BasicLocalVocabEntry<LiteralOrIri>&) const;
+template ql::strong_ordering
+BasicLocalVocabEntry<LiteralOrIriView>::compareThreeWaySemantically(
     const BasicLocalVocabEntry<LiteralOrIriView>&) const;
 }  // namespace localVocabEntryDetail
 

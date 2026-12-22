@@ -508,13 +508,13 @@ inline bool areTypesCompatible(Datatype typeA, Datatype typeB) {
 // contains new words is loaded (see `IndexImpl::setSecondaryVocab`), so only
 // queries on such a blob are affected. It has to be fixed before a secondary
 // vocabulary is used more widely.
-// The fix requires the semantically correct position of each word of the
-// secondary vocabulary within the main vocabulary, which the secondary
-// vocabulary will store, and it will most likely mean that this function must
-// not use
-// `ValueId::compareThreeWay` (the internal order) for the string types, but a
-// separate, explicitly semantic comparison.
-// TODO<joka921> Implement that comparison in a follow-up PR.
+// The fix requires that this function does not use `ValueId::compareThreeWay`
+// (the internal order) for the string types, but a separate, explicitly
+// semantic comparison. That comparison already exists (see
+// `LocalVocabContext::compareIdsSemantically` and
+// `LocalVocabEntry::compareThreeWaySemantically`), but is not used here yet.
+// TODO<joka921> Make this function (and the range filters above) use the
+// semantic comparison in a follow-up PR.
 //
 // NOTE: The secondary vocabulary is not the only source of semantic
 // incorrectness here, it is only the one that this comment is about. Two
