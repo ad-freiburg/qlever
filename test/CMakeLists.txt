@@ -239,6 +239,8 @@ addLinkAndDiscoverTest(IndexMetaDataTest index)
 
 addLinkAndDiscoverTest(IndexTest index)
 
+addLinkAndDiscoverTest(ReifiedTripleTermIndexTest index engine sparqlParser)
+
 addLinkAndDiscoverTest(PermutationTest index)
 
 addLinkAndDiscoverTest(LocatedTriplesTest index)
@@ -439,6 +441,8 @@ addLinkAndDiscoverTest(DurationTest qlever_util)
 addLinkAndDiscoverTest(TripleComponentTest)
 
 addLinkAndDiscoverTest(IdBaseTest qlever_util)
+
+addLinkAndDiscoverTest(IdReadMixinTest qlever_util)
 
 addLinkAndDiscoverTest(FoldedValueIdTest qlever_util)
 
@@ -666,6 +670,8 @@ addLinkAndDiscoverTest(GeoCellGridTest vocabulary)
 addLinkAndDiscoverTest(QueryRewriteUtilTest engine)
 
 addLinkAndDiscoverTest(FilterFactsTest filterFacts sparqlParser)
+
+addLinkAndDiscoverTest(QueryPlannerFilterFactsTest engine)
 
 addLinkAndDiscoverTest(HttpErrorTest engine)
 

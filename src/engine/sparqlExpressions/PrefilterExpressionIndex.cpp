@@ -30,6 +30,20 @@ static IdOrLocalVocabEntry smallestIri(const IndexImpl& index) {
       index.getLocalVocabContext());
 }
 
+// Return the largest possible `Id` of a word of the first underlying
+// vocabulary of a split vocabulary (see `SplitVocabulary`). The `Id`s of the
+// words that are kept apart from it (for example, the WKT literals of a
+// geo-split vocabulary) are larger, in particular, larger than those of all
+// IRIs. All of these words are literals. Without a split vocabulary, there are
+// no such words.
+//
+// NOTE: No word has this `Id` (a vocabulary is never that large), so it never
+// coincides with the first or last `Id` of a block.
+static Id lastIdBeforeSplitOffLiterals() {
+  return Id::makeFromVocabIndex(VocabIndex::make(
+      (uint64_t{1} << PolymorphicVocabulary::splitVocabularyMarkerShift) - 1));
+}
+
 // HELPER FUNCTIONS
 
 // Create and return `std::unique_ptr<PrefilterExpression>(args...)`.
@@ -274,40 +288,77 @@ static BlockMetadataRanges getNegationAwareUnionOfBlockRanges(
   return isNegated ? getIntersectionOfBlockRanges(r1, r2)
                    : getUnionOfBlockRanges(r1, r2);
 }
+
+// The same for a semantic *conjunction* (`r1 && r2`), which is the
+// intersection without negation and the union under negation. This is used for
+// the vocabulary IRIs, which lie between the literals of the first and those of
+// the other underlying vocabularies of a split vocabulary.
+static BlockMetadataRanges getNegationAwareIntersectionOfBlockRanges(
+    const BlockMetadataRanges& r1, const BlockMetadataRanges& r2,
+    bool isNegated) {
+  return isNegated ? getUnionOfBlockRanges(r1, r2)
+                   : getIntersectionOfBlockRanges(r1, r2);
+}
 }  // namespace logicalOps
 }  // namespace detail
 
-// This function retrieves the `BlockRange`s for `CompressedBlockMetadata`
-// values that contain bounding `ValueId`s with different underlying datatypes.
+// Return the ranges of the blocks whose first and last `ValueId` have different
+// datatypes, and of the blocks that contain words of a secondary vocabulary.
+// All of these blocks are kept by every prefilter.
 static BlockMetadataRanges getRangesMixedDatatypeBlocks(
     const ValueIdSubrange& idRange, BlockMetadataSpan blockRange) {
   using enum Datatype;
   if (idRange.empty()) {
     return {};
   }
-  std::vector<ValueIdItPair> mixedDatatypeRanges;
-  // Ensure that `idRange` holds access to even number of ValueIds.
   AD_CORRECTNESS_CHECK(idRange.size() % 2 == 0);
-  const auto checkDifferentDtype = [](const auto& idPair) {
-    auto firstId = idPair.begin();
-    auto dType1 = (*firstId).getDatatype();
-    auto dType2 = (*std::next(firstId)).getDatatype();
-    // ValueIds representing LocalVocab and Vocab entries are contained in mixed
-    // and sorted order over the CompressedBlockMetadata values. Thus, we don't
-    // discard them if they contain a mix of LocalVocab and Vocab ValueIds.
-    if ((dType1 == VocabIndex && dType2 == LocalVocabIndex) ||
-        (dType1 == LocalVocabIndex && dType2 == VocabIndex)) {
-      return false;
+
+  // `LocalVocabIndex` IDs are interleaved with the IDs of both vocabularies, so
+  // they belong to the run of `VocabIndex` or of `SecondaryVocabIndex`,
+  // depending on their position relative to the first word of the secondary
+  // vocabulary.
+  static constexpr auto firstSecondaryVocabId =
+      ValueId::makeFromSecondaryVocabIndex(SecondaryVocabIndex::make(0));
+  auto group = [](const ValueId& id) {
+    auto datatype = id.getDatatype();
+    if (datatype != LocalVocabIndex) {
+      return datatype;
     }
-    return dType1 != dType2;
+    return id < firstSecondaryVocabId ? VocabIndex : SecondaryVocabIndex;
   };
-  ql::ranges::for_each(idRange | ranges::views::chunk(2) |
-                           ranges::views::filter(checkDifferentDtype),
-                       [&mixedDatatypeRanges](const auto& idPair) {
-                         auto firstId = idPair.begin();
-                         mixedDatatypeRanges.emplace_back(firstId,
-                                                          std::next(firstId));
-                       });
+
+  // Find the end of each run of IDs with the same datatype by binary search. A
+  // block has mixed datatypes if and only if a run ends between its first ID
+  // (even position) and its last ID (odd position).
+  //
+  // NOTE: The IDs in `idRange` (the first and last ID of each block) are
+  // sorted, and the datatype is the most significant part of an ID, so the IDs
+  // of each datatype form one run. This takes time O(#datatypes * log #blocks)
+  // instead of one pass over all blocks, which matters for the query planning
+  // time when a relation has millions of blocks.
+  std::vector<ValueIdItPair> mixedDatatypeRanges;
+  auto begin = idRange.begin();
+  auto end = idRange.end();
+  auto runBegin = begin;
+  while (runBegin != end) {
+    auto currentGroup = group(*runBegin);
+    auto runEnd = ql::ranges::partition_point(
+        runBegin, end, [&group, currentGroup](const ValueId& id) {
+          return group(id) == currentGroup;
+        });
+    if (currentGroup == SecondaryVocabIndex) {
+      // Keep all blocks of this run. The IDs of the secondary vocabulary (and
+      // the local vocab entries stored in it) are sorted by their insertion
+      // order and not by their string value (see
+      // `index/vocabulary/SecondaryVocabulary.h`), so a prefilter that compares
+      // by the string value cannot judge them.
+      mixedDatatypeRanges.emplace_back(runBegin, runEnd);
+    }
+    if (runEnd != end && (runEnd - begin) % 2 == 1) {
+      mixedDatatypeRanges.emplace_back(std::prev(runEnd), runEnd);
+    }
+    runBegin = runEnd;
+  }
   return detail::mapping::mapValueIdItRangesToBlockItRanges(
       mixedDatatypeRanges, idRange, blockRange);
 }
@@ -734,24 +785,24 @@ BlockMetadataRanges IsDatatypeExpression<IsDatatype::IRI>::evaluateImpl(
   // `VocabIndex`/`LocalVocabIndex`) and encoded IRIs (datatype `EncodedVal`).
   // We therefore have to keep the blocks for *both* representations.
   //
-  // TODO<joka921> There is a third range: the IRIs of a secondary vocabulary
-  // (datatype `SecondaryVocabIndex`, see
-  // `index/vocabulary/SecondaryVocabulary.h`). Those sort after all of the
-  // ranges below, so neither the `> <>` prefilter nor the datatype range of
-  // the encoded IRIs covers them, which means that blocks consisting entirely
-  // of such IRIs are incorrectly pruned. This is a known limitation for now,
-  // because apart from unit tests, a secondary vocabulary is only created when
-  // a blob of `NamedCachedQueryBlobManager` that contains new words is loaded,
-  // but it has to be fixed before it is used more widely, together with the
-  // semantic comparison of those `Id`s (see the detailed note at
-  // `valueIdComparators::detail::compareIdsImpl`).
+  // The IRIs of a secondary vocabulary (datatype `SecondaryVocabIndex`, see
+  // `index/vocabulary/SecondaryVocabulary.h`) form a third range, which is
+  // covered by neither of the two below. This is fine, because all blocks
+  // that contain words of a secondary vocabulary are kept by every prefilter
+  // (see `getRangesMixedDatatypeBlocks`).
   //
   // (1) Vocabulary IRIs: Ids containing LITERAL values precede IRI related Ids
   // in order. The smallest possible IRI is represented by "<>", we use its
-  // corresponding ValueId later on as a lower bound.
+  // corresponding ValueId later on as a lower bound. The upper bound excludes
+  // the literals that a split vocabulary keeps apart (see
+  // `lastIdBeforeSplitOffLiterals`).
   auto vocabIriRanges =
-      make<GreaterThanExpression>(smallestIri(index))
-          ->evaluateImpl(index, idRange, blockRange, isNegated_);
+      detail::logicalOps::getNegationAwareIntersectionOfBlockRanges(
+          make<GreaterThanExpression>(smallestIri(index))
+              ->evaluateImpl(index, idRange, blockRange, isNegated_),
+          make<LessEqualExpression>(lastIdBeforeSplitOffLiterals())
+              ->evaluateImpl(index, idRange, blockRange, isNegated_),
+          isNegated_);
   // (2) Encoded IRIs: These sort *after* all vocabulary IRIs, so the `> <>`
   // prefilter above does not cover them and we have to add their datatype range
   // explicitly. Otherwise, blocks that consist entirely of encoded IRIs would
@@ -772,7 +823,9 @@ BlockMetadataRanges IsDatatypeExpression<IsDatatype::LITERAL>::evaluateImpl(
     [[maybe_unused]] bool getTotalComplement) const {
   // For pre-filtering LITERAL related ValueIds we use the ValueId representing
   // the beginning of IRI values as an upper bound and add all the value types
-  // that are literals inlined into a compact representation.
+  // that are literals inlined into a compact representation, as well as the
+  // literals that a split vocabulary keeps apart (see
+  // `lastIdBeforeSplitOffLiterals`).
   //
   // TODO<joka921> Just as for `IsDatatype::IRI` above, the literals of a
   // secondary vocabulary are not covered, because their `Id`s sort after the
@@ -782,11 +835,17 @@ BlockMetadataRanges IsDatatypeExpression<IsDatatype::LITERAL>::evaluateImpl(
   auto nonInlinedRanges =
       make<LessThanExpression>(smallestIri(index))
           ->evaluateImpl(index, idRange, blockRange, isNegated_);
+  auto splitOffRanges =
+      make<GreaterThanExpression>(lastIdBeforeSplitOffLiterals())
+          ->evaluateImpl(index, idRange, blockRange, isNegated_);
 
-  // `LITERAL = inlined || nonInlined` (an intersection under negation, see the
-  // helper for details).
-  return detail::logicalOps::getNegationAwareUnionOfBlockRanges(
-      inlinedRanges, nonInlinedRanges, isNegated_);
+  // `LITERAL = inlined || nonInlined || splitOff` (an intersection under
+  // negation, see the helper for details).
+  using detail::logicalOps::getNegationAwareUnionOfBlockRanges;
+  return getNegationAwareUnionOfBlockRanges(
+      getNegationAwareUnionOfBlockRanges(inlinedRanges, nonInlinedRanges,
+                                         isNegated_),
+      splitOffRanges, isNegated_);
 }
 
 // SECTION IS-IN-EXPRESSION (and NOT-IS-IN-EXPRESSION)

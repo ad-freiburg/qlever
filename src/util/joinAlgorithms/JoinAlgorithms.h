@@ -30,7 +30,14 @@ namespace ad_utility {
 namespace joinAlgorithms::detail {
 template <typename T, typename U>
 CPP_requires(HasMinus, requires(T&& a, U&& b)(a - b));
-}
+
+// A `CompatibleRowAction` of the block-wise joins below may have a member
+// function `finishPreviousLeftRows()`, see
+// `BlockZipperJoinImpl::finishPreviousLeftRowsImpl`.
+template <typename T>
+CPP_requires(HasFinishPreviousLeftRows,
+             requires(T& t)(t.finishPreviousLeftRows()));
+}  // namespace joinAlgorithms::detail
 
 // A  function `F` fulfills `UnaryIteratorFunction` if it can be called with a
 // single argument of the `Range`'s iterator type (NOT value type).
@@ -1081,9 +1088,7 @@ struct BlockZipperJoinImplCRTP {
         for (const auto& lBlock : blocksLeft) {
           compatibleRowAction_.setOnlyLeftInputForOptionalJoin(
               lBlock.fullBlock());
-          for (size_t i : lBlock.getIndexRange()) {
-            compatibleRowAction_.addOptionalRow(i);
-          }
+          compatibleRowAction_.addOptionalRows(lBlock.getIndexRange());
         }
       }
     }
@@ -1414,16 +1419,14 @@ struct BlockZipperJoinImplCRTP {
     }
   }
 
-  // Needed for the optional join: Call `addOptionalRow` for all remaining
+  // Needed for the optional join: Call `addOptionalRows` for all remaining
   // elements from the left input after the right input has been completely
   // processed.
   auto fillWithAllFromLeft() {
     auto& currentBlocksLeft = leftSide_.currentBlocks_;
     for (auto& block : currentBlocksLeft) {
       compatibleRowAction_.setOnlyLeftInputForOptionalJoin(block.fullBlock());
-      for (size_t idx : block.getIndexRange()) {
-        compatibleRowAction_.addOptionalRow(idx);
-      }
+      compatibleRowAction_.addOptionalRows(block.getIndexRange());
     }
 
     auto& it1 = leftSide_.it_;
@@ -1431,9 +1434,8 @@ struct BlockZipperJoinImplCRTP {
     while (it1 != end1) {
       auto& block = *it1;
       compatibleRowAction_.setOnlyLeftInputForOptionalJoin(block);
-      for (size_t idx : ad_utility::integerRange(block.size())) {
-        compatibleRowAction_.addOptionalRow(idx);
-      }
+      compatibleRowAction_.addOptionalRows(
+          ad_utility::integerRange(block.size()));
       // We need to manually flush, because the `block` is captured by reference
       // and might not be valid anymore after increasing the iterator.
       compatibleRowAction_.flush();
@@ -1558,13 +1560,11 @@ struct BlockZipperJoinImplCRTP {
     }
   }
 
-  // Call `addOptionalRow` for all undef values on the left side.
+  // Call `addOptionalRows` for all undef values on the left side.
   void matchLeftUndefValuesWithNothing() {
     for (const auto& lBlock : leftSide_.undefBlocks_) {
       compatibleRowAction_.setOnlyLeftInputForOptionalJoin(lBlock.fullBlock());
-      for (size_t i : lBlock.getIndexRange()) {
-        compatibleRowAction_.addOptionalRow(i);
-      }
+      compatibleRowAction_.addOptionalRows(lBlock.getIndexRange());
       compatibleRowAction_.flush();
     }
   }
@@ -1678,8 +1678,24 @@ struct BlockZipperJoinImpl
   using Base::Base;
 
   // Implement the `finishPreviousLeftRows` customization point. All rows are
-  // already added in `addCartesianProductImpl`, so there is nothing to do.
-  void finishPreviousLeftRowsImpl() {}
+  // already added in `addCartesianProductImpl`, so the only thing to do is to
+  // pass the call on to the `compatibleRowAction_` if it has a member function
+  // `finishPreviousLeftRows`. Every `AddCombinedRowToIdTable` has one, so this
+  // applies to every join that uses it, for example the inner `Join`. Without
+  // a row filter, the call only calls `flush`, which has nothing to write,
+  // because `joinBuffers` has just flushed, so neither the result nor the cost
+  // changes. Other row actions, like the `MinusRowHandler`, are not affected.
+  //
+  // NOTE: `joinBuffers` calls this before it discards the left blocks of the
+  // current element to read the next left block, so a row action may keep a
+  // state that refers to the left blocks until this call.
+  void finishPreviousLeftRowsImpl() {
+    if constexpr (CPP_requires_ref(
+                      joinAlgorithms::detail::HasFinishPreviousLeftRows,
+                      CompatibleRowAction)) {
+      this->compatibleRowAction_.finishPreviousLeftRows();
+    }
+  }
 
   // Implement the `addCartesianProduct` customization point with the default
   // behavior.
@@ -1795,23 +1811,23 @@ struct BlockZipperJoinImplForSpecialOptionalJoin
       return;
     }
 
-    // Get allocator and number of columns from the first block.
-    // TODO<joka921> pass in a proper allocator here.
-    auto allocator = makeUnlimitedAllocator<Id>();
     AD_CORRECTNESS_CHECK(!blocksLeft.empty() && !blocksRight.empty());
 
+    // Concatenate all rows of the given blocks into a single `IdTable` and
+    // merge their local vocabs. The allocator and the number of columns are
+    // taken from the first block.
+    //
+    // NOTE: It is crucial to go through the `asStaticView` interface of
+    // `IdTableAndFirstCols`, because ALL columns have to be copied, not only
+    // the join columns (the result adder needs them).
+    //
     // TODO<joka921> This can be much more efficient, in particular it could use
     // zero copying.
-    // Concatenate all rows from blocksLeft into a single IdTable.
-
-    auto materializeBlocksAsTable = [&allocator](const auto& blocks) {
-      // Note: It is crucial that we go through the `asStaticView` interface of
-      // the `IdTableAndFirstCols` interface, because we need to copy ALL the
-      // columns, not only the join columns, because the resultAdder needs them.
-      size_t numCols =
-          blocks.front().fullBlock().template asStaticView<0>().numColumns();
-      IdTable table(numCols, allocator);
-      LocalVocab vocab{allocator};
+    auto materializeBlocksAsTable = [](const auto& blocks) {
+      const auto& firstView =
+          blocks.front().fullBlock().template asStaticView<0>();
+      IdTable table(firstView.numColumns(), firstView.getAllocator());
+      LocalVocab vocab{firstView.getAllocator()};
       // TODO<joka921> preallocate the sum of the index-range sizes.
       for (const auto& block : blocks) {
         const auto& staticView = block.fullBlock().template asStaticView<0>();

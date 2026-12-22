@@ -1704,7 +1704,7 @@ TEST(ParserTest, BaseDeclaration) {
   // throwing an exception, which is consistent with how QLever treats such IRIs
   // when no base IRI is given. Also see `qlever::util::ParsedIri`.
   auto query5 = parseQuery(
-      "BASE <http://ex/> SELECT * WHERE { <a%zz> <http://[x/../p> <../%> }");
+      "BASE <http://ex/> SELECT * WHERE { <a%zz> <//[x/../p> <../%> }");
   EXPECT_EQ(getFirstTriple(query5),
             "{s: <http://ex/a%zz>, p: <http://[x/p>, o: <http://ex/%>}");
 }
@@ -1851,4 +1851,24 @@ TEST(ParserTest, ensureTypeIriDoesntViolateAssertion) {
                   PropertyPath::fromIri(iri("<http://www.w3.org/1999/02/"
                                             "22-rdf-syntax-ns#type>")))}),
               TripleComponent{Variable{"?o"}}}}))));
+}
+
+// Test that all overloads of `parseQuery` and `parseUpdate` reject a missing
+// `EncodedIriManager`.
+TEST(SparqlParser, missingEncodedIriManager) {
+  auto allocator = ad_utility::testing::makeAllocator();
+  ad_utility::BlankNodeManager blankNodeManager;
+  auto expectThrow = [&](auto encodedIriManager) {
+    auto matcher = ::testing::HasSubstr("encodedIriManager != nullptr");
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        SparqlParser::parseQuery(encodedIriManager, allocator,
+                                 "SELECT * { ?s ?p ?o }"),
+        matcher);
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        SparqlParser::parseUpdate(&blankNodeManager, encodedIriManager,
+                                  allocator, "INSERT DATA { <a> <b> <c> }"),
+        matcher);
+  };
+  expectThrow(static_cast<const EncodedIriManager*>(nullptr));
+  expectThrow(std::shared_ptr<const EncodedIriManager>{});
 }

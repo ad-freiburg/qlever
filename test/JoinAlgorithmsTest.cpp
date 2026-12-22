@@ -54,6 +54,13 @@ struct RowAdder {
     }
   }
 
+  template <typename R>
+  void addOptionalRows(const R& rowIndices) {
+    for (auto i : rowIndices) {
+      addOptionalRow(i);
+    }
+  }
+
   void addOptionalRow(size_t leftIndex) {
     auto [x1, x2] = (*left_)[leftIndex];
     target_->emplace_back(std::array{x1, x2, U});
@@ -287,6 +294,44 @@ TEST(JoinAlgorithms, JoinWithEquivalentValuesOverMultipleEnclosedBlocks) {
 
 namespace {
 
+// A `RowAdder` that also has the member function `finishPreviousLeftRows`. For
+// each call, it stores the number of rows that have been added before.
+struct RowAdderWithFinish : RowAdder {
+  std::vector<size_t> numRowsAtFinish_;
+  void finishPreviousLeftRows() { numRowsAtFinish_.push_back(target_->size()); }
+};
+
+}  // namespace
+
+// Test that the optional zipper join calls `finishPreviousLeftRows` of its row
+// action before it discards a left block to read the next left block with the
+// same join value.
+//
+// NOTE: A row action may keep a state that refers to the left blocks until
+// this call, see `OptionalJoinConditionFilterSortedByJoinValue`.
+TEST(JoinAlgorithms, FinishPreviousLeftRowsBeforeNextLeftBlockOfJoinValue) {
+  // The left rows with the join value 1 are in five blocks. The join reads the
+  // first block and then at most `FETCH_BLOCKS` (3) further blocks at once, so
+  // it has to discard the first four left blocks to read the fifth one.
+  static_assert(ad_utility::detail::FETCH_BLOCKS == 3);
+  NestedBlock a{{{1, 10}}, {{1, 11}}, {{1, 12}},
+                {{1, 13}}, {{1, 14}}, {{2, 20}}};
+  NestedBlock b{{{1, 5}, {2, 6}}};
+  JoinResult result;
+  RowAdderWithFinish adder{makeRowAdder(result)};
+  zipperJoinForBlocksWithoutUndef(
+      a, b, [](auto l, auto r) { return l[0] < r[0]; }, adder, ql::identity{},
+      ql::identity{}, ad_utility::OptionalJoinTag{});
+  JoinResult expected{{1, 10, 5}, {1, 11, 5}, {1, 12, 5},
+                      {1, 13, 5}, {1, 14, 5}, {2, 20, 6}};
+  EXPECT_THAT(result, ::testing::ElementsAreArray(expected));
+  // The join calls `finishPreviousLeftRows` after the rows of the first four
+  // left blocks and before the row of the fifth one.
+  EXPECT_THAT(adder.numRowsAtFinish_, ::testing::Contains(4));
+}
+
+namespace {
+
 // Replacement for `Id`, but with an additional tag to distinguish between ids
 // with the same value for testing.
 struct FakeId {
@@ -335,6 +380,13 @@ struct RowAdderWithUndef {
       for (auto b : right) {
         addRow(a, b);
       }
+    }
+  }
+
+  template <typename R>
+  void addOptionalRows(const R& rowIndices) {
+    for (auto i : rowIndices) {
+      addOptionalRow(i);
     }
   }
 
@@ -418,6 +470,13 @@ struct BufferingRowAdder {
       for (auto rightRowIdx : right) {
         addRow(leftRowIdx, rightRowIdx);
       }
+    }
+  }
+
+  template <typename R>
+  void addOptionalRows(const R& rowIndices) {
+    for (auto i : rowIndices) {
+      addOptionalRow(i);
     }
   }
 
@@ -837,6 +896,13 @@ struct IdRowAdder {
     AD_CONTRACT_CHECK(x2.isUndefined() || x2 == y2);
     target_->push_back(
         std::array{x1, x2.isUndefined() ? y2 : x2, leftPayload, rightPayload});
+  }
+
+  template <typename R>
+  void addOptionalRows(const R& rowIndices) {
+    for (auto i : rowIndices) {
+      addOptionalRow(i);
+    }
   }
 
   void addOptionalRow(size_t leftIndex) {
@@ -1259,4 +1325,35 @@ TEST(JoinAlgorithms, SpecialOptionalJoinRowsWithoutPartnerBetweenParts) {
     testSpecialOptionalJoin(makeVec(left), splitIdTable(right, splits),
                             expected);
   }
+}
+
+// Test that the special optional join respects the memory limit of the
+// allocator of its inputs when it materializes the blocks.
+TEST(JoinAlgorithms, SpecialOptionalJoinRespectsTheMemoryLimitOfTheInputs) {
+  // Both inputs are a single block of rows that all match each other. The
+  // inputs need 48 kB, copying them for the join needs more.
+  constexpr size_t numRows = 1000;
+  auto join = [](ad_utility::MemorySize limit) {
+    auto allocator = ad_utility::testing::makeAllocator(limit);
+    auto makeInput = [&allocator]() {
+      IdTable table{3, allocator};
+      table.resize(numRows);
+      for (size_t i = 0; i < numRows; ++i) {
+        table(i, 0) = I(1);
+        table(i, 1) = I(1);
+        table(i, 2) = I(i);
+      }
+      std::vector<ad_utility::IdTableAndFirstCols<2, IdTable>> blocks;
+      blocks.emplace_back(std::move(table), makeLocalVocab());
+      return blocks;
+    };
+    IdJoinResult result;
+    auto adder = makeIdRowAdder(result);
+    ad_utility::specialOptionalJoinForBlocks(makeInput(), makeInput(),
+                                             size_t{2}, adder);
+    return result.size();
+  };
+  EXPECT_EQ(join(ad_utility::MemorySize::megabytes(10)), numRows * numRows);
+  EXPECT_THROW(join(ad_utility::MemorySize::kilobytes(60)),
+               ad_utility::detail::AllocationExceedsLimitException);
 }

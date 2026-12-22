@@ -22,6 +22,7 @@ target_sources(engine PRIVATE
         NeutralOptional.cpp
         Operation.cpp
         OptionalJoin.cpp
+        OptionalJoinWithoutJoinColumns.cpp
         OrderBy.cpp
         PathSearch.cpp
         RowNumber.cpp

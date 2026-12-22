@@ -23,6 +23,7 @@
 #include "rdfTypes/GeoPoint.h"
 #include "util/GTestHelpers.h"
 #include "util/IndexTestHelpers.h"
+#include "util/LocalVocabEntryTestHelpers.h"
 #include "util/ParsedQueryTestHelpers.h"
 
 using ad_utility::testing::BlankNodeId;
@@ -1210,6 +1211,60 @@ TEST_F(PrefilterExpressionOnMetadataTest, testIsDatatypeExpression) {
                      {b18GapIriAndLiteral, b27, b28});
 }
 
+// Test that `isLiteral` and `isIri` treat the words that a split vocabulary
+// keeps apart from its first underlying vocabulary (for example, the WKT
+// literals of a geo-split vocabulary) as literals.
+TEST_F(PrefilterExpressionOnMetadataTest, isLiteralAndIsIriWithSplitOffWords) {
+  // Two blocks of plain literals, two blocks of IRIs, and two blocks of
+  // split-off words, whose `Id`s have a marker bit and are larger than those
+  // of the IRIs.
+  auto splitOffId = [](uint64_t i) {
+    return VocabId(
+        (uint64_t{1} << PolymorphicVocabulary::splitVocabularyMarkerShift) | i);
+  };
+  const CompressedBlockMetadata bSplitOff1 =
+      makeBlock(splitOffId(0), splitOffId(1));
+  const CompressedBlockMetadata bSplitOff2 =
+      makeBlock(splitOffId(2), splitOffId(3));
+  const std::vector<CompressedBlockMetadata> input = {
+      b19, b21, b23, b24, bSplitOff1, bSplitOff2};
+  const std::vector<CompressedBlockMetadata> literals = {b19, b21, bSplitOff1,
+                                                         bSplitOff2};
+  const std::vector<CompressedBlockMetadata> iris = {b23, b24};
+
+  // `isLiteral` and `!isIri` keep exactly the blocks of the literals.
+  EXPECT_EQ(toVec(isLit()->evaluate(indexImpl, input, 2)), literals);
+  EXPECT_EQ(toVec(notExpr(isIri())->evaluate(indexImpl, input, 2)), literals);
+
+  // `isIri` and `!isLiteral` keep exactly the blocks of the IRIs.
+  EXPECT_EQ(toVec(isIri()->evaluate(indexImpl, input, 2)), iris);
+  EXPECT_EQ(toVec(notExpr(isLit())->evaluate(indexImpl, input, 2)), iris);
+
+  // A block that starts with a plain literal and ends with an IRI and a block
+  // that starts with an IRI and ends with a split-off word are kept by all
+  // four filters. The blocks after `b19` are created in the order of the
+  // input and end with different `Id`s because the block indices and the last
+  // triples have to increase strictly.
+  const CompressedBlockMetadata bLiteralToIri = makeBlock(idHamburg, idIri1);
+  const CompressedBlockMetadata bIris = makeBlock(idIri1, idIri3);
+  const CompressedBlockMetadata bIriToSplitOff =
+      makeBlock(idIri3, splitOffId(1));
+  const CompressedBlockMetadata bSplitOff3 =
+      makeBlock(splitOffId(2), splitOffId(3));
+  const std::vector<CompressedBlockMetadata> mixedInput = {
+      b19, bLiteralToIri, bIris, bIriToSplitOff, bSplitOff3};
+  const std::vector<CompressedBlockMetadata> mixedLiterals = {
+      b19, bLiteralToIri, bIriToSplitOff, bSplitOff3};
+  const std::vector<CompressedBlockMetadata> mixedIris = {bLiteralToIri, bIris,
+                                                          bIriToSplitOff};
+  EXPECT_EQ(toVec(isLit()->evaluate(indexImpl, mixedInput, 2)), mixedLiterals);
+  EXPECT_EQ(toVec(notExpr(isIri())->evaluate(indexImpl, mixedInput, 2)),
+            mixedLiterals);
+  EXPECT_EQ(toVec(isIri()->evaluate(indexImpl, mixedInput, 2)), mixedIris);
+  EXPECT_EQ(toVec(notExpr(isLit())->evaluate(indexImpl, mixedInput, 2)),
+            mixedIris);
+}
+
 // Regression test for the bug reported by @hannahbast in the review of PR #3069
 // (https://github.com/ad-freiburg/qlever/pull/3069): When a
 // `FILTER(ql:isIRI(?x))` or `FILTER(ql:isEncodedIri(?x))` is applied to an
@@ -1981,4 +2036,68 @@ TEST(PrefilterExpressionIndex, negativeNumberBoundaryEndToEnd) {
   EXPECT_EQ(query("p", "<= -4"), "?s\n<s-5>\n<s-4>\n");
   EXPECT_EQ(query("p", "< -4"), "?s\n<s-5>\n");
   EXPECT_EQ(query("q", "<= -4.5"), "?s\n<t-5>\n<t-4>\n");
+}
+
+// Test that every prefilter keeps the blocks that contain words of a secondary
+// vocabulary. Their `Id`s are sorted after all words of the main vocabulary,
+// but not by their string value (see `index/vocabulary/SecondaryVocabulary.h`),
+// so no prefilter can judge them. This holds for the `Id`s of the secondary
+// vocabulary itself and for local vocab entries that are stored in it.
+TEST(PrefilterExpressionIndex, blocksWithSecondaryVocabularyAreKept) {
+  // The main vocabulary holds `<a>`, `<c>`, `<p>`, and `<s>`, the secondary one
+  // `"a"`, `<b>`, and `<d>` (at the indices 0, 1, and 2).
+  ad_utility::testing::TestIndexConfig config{"<s> <p> <a> . <s> <p> <c> ."};
+  config.secondaryVocabWords = std::vector<std::string>{"\"a\"", "<b>", "<d>"};
+  auto index = ad_utility::testing::makeTestIndex(std::move(config));
+  const auto& indexImpl = index.getImpl();
+  auto getVocabId = ad_utility::testing::makeGetId(index);
+  auto secondaryVocabId = [](uint64_t i) {
+    return Id::makeFromSecondaryVocabIndex(SecondaryVocabIndex::make(i));
+  };
+
+  // A local vocab entry for `<b>`, which is stored in the secondary vocabulary.
+  auto getLocalVocabId = ad_utility::testing::makeGetLocalVocabId();
+  Id localVocabIdB = getLocalVocabId(ad_utility::testing::iriLocalVocabEntry(
+      "<b>", indexImpl.getLocalVocabContext()));
+  ASSERT_EQ(localVocabIdB, secondaryVocabId(1));
+
+  // Three blocks without a word of the secondary vocabulary (the first, the
+  // second, and the last one), and three blocks with such a word.
+  auto makeBlock = [blockIndex = size_t{0}](
+                       Id first, Id last) mutable -> CompressedBlockMetadata {
+    return {{{},
+             0,
+             {VocabId10, DoubleId33, first, GraphId},
+             {VocabId10, DoubleId33, last, GraphId},
+             {},
+             false},
+            blockIndex++};
+  };
+  auto blockInt = makeBlock(IntId(1), IntId(2));
+  auto blockVocab = makeBlock(getVocabId("<a>"), getVocabId("<c>"));
+  auto blockVocabAndSecondary =
+      makeBlock(getVocabId("<p>"), secondaryVocabId(0));
+  auto blockLocalVocabInSecondary = makeBlock(localVocabIdB, localVocabIdB);
+  auto blockSecondary = makeBlock(secondaryVocabId(2), secondaryVocabId(2));
+  auto blockBlankNodes = makeBlock(BlankNodeId(1), BlankNodeId(2));
+  const std::vector<CompressedBlockMetadata> blocks{blockInt,
+                                                    blockVocab,
+                                                    blockVocabAndSecondary,
+                                                    blockLocalVocabInSecondary,
+                                                    blockSecondary,
+                                                    blockBlankNodes};
+
+  // A prefilter that has nothing to do with the vocabularies keeps the three
+  // blocks with a word of the secondary vocabulary.
+  EXPECT_EQ(toVec(eq(IntId(1))->evaluate(indexImpl, blocks, 2)),
+            (std::vector<CompressedBlockMetadata>{
+                blockInt, blockVocabAndSecondary, blockLocalVocabInSecondary,
+                blockSecondary}));
+
+  // `isIri` keeps the IRIs of the main vocabulary, and those of the secondary
+  // vocabulary, which its own ranges do not cover.
+  EXPECT_EQ(toVec(isIri()->evaluate(indexImpl, blocks, 2)),
+            (std::vector<CompressedBlockMetadata>{
+                blockVocab, blockVocabAndSecondary, blockLocalVocabInSecondary,
+                blockSecondary}));
 }

@@ -282,13 +282,16 @@ TEST(CompressedExternalIdTable, sorterMemoryLimit) {
 // while the rows are pushed (the sorts of the blocks) and in the merge phase.
 TEST(CompressedExternalIdTable, sorterIsCancellable) {
   auto test = [](bool cancelBeforePushing) {
-    // A sorter whose 1 KB memory limit makes the 1000 rows blocks of 15 rows.
+    // A sorter whose memory limit makes the 1000 rows blocks of 15 rows.
     std::string filename = gtestCurrentTestName();
     auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
     ad_utility::CompressedExternalIdTableSorter<SortByOSP, 0> sorter{
         filename,
         NUM_COLS,
-        1_kB,
+        memoryForBlocksize(
+            15, NUM_COLS,
+            ad_utility::RowMajorBlockSorter<SortByOSP>::sortBytesPerRow(
+                NUM_COLS)),
         ad_utility::testing::makeAllocator(),
         ad_utility::DEFAULT_BLOCKSIZE_EXTERNAL_ID_TABLE,
         {},
@@ -618,6 +621,75 @@ TEST(CompressedExternalIdTable, asyncPushBlockBuffersAreRecycled) {
   EXPECT_NE(buffers->at(0), buffers->at(1));
 }
 
+// Test that a sorter releases the buffers of the sorts of its blocks (see
+// `RowMajorBlockSorter`) when its input phase ends (with several blocks, and
+// with a single block that is sorted in the calling thread, also if
+// `finishAndGetRunsInput` writes that block to disk) and when it is cleared.
+// The buffers of the `RowMajorBlockSorter` itself are tested in
+// `BlockSorterTest.cpp`.
+TEST(CompressedExternalIdTable, sortBuffersAreReleasedAfterTheInputPhase) {
+  std::string filename = gtestCurrentTestName();
+  auto alloc = ad_utility::testing::makeAllocator();
+  auto ignoreMemoryLimit = setIgnoreMemoryLimit(true);
+  constexpr size_t blockSize = 1000;
+  using Sorter =
+      ad_utility::CompressedExternalIdTableSorter<SortByOSP, NUM_COLS>;
+  // The memory for a sorter with blocks of `n` rows, see
+  // `RowMajorBlockSorter`.
+  auto memoryForRows = [](size_t n) {
+    return memoryForBlocksize(
+        n, NUM_COLS,
+        ad_utility::RowMajorBlockSorter<SortByOSP>::sortBytesPerRow(NUM_COLS));
+  };
+  auto block = createRandomlyFilledIdTable(blockSize, NUM_COLS);
+  auto sortedSize = [](Sorter& sorter) {
+    size_t numRows = 0;
+    for (const auto& b : sorter.template getSortedBlocks<NUM_COLS>()) {
+      numRows += b.numRows();
+    }
+    return numRows;
+  };
+
+  // Several blocks, sorted on the background thread.
+  {
+    Sorter sorter{filename, memoryForRows(blockSize), alloc};
+    for ([[maybe_unused]] size_t i : ad_utility::integerRange(5u)) {
+      sorter.pushBlock(block);
+    }
+    EXPECT_EQ(sortedSize(sorter), 5 * blockSize);
+    EXPECT_EQ(sorter.sortBufferBytes(), 0u);
+  }
+
+  // A single block that is smaller than the block size, sorted in the calling
+  // thread when the input phase ends.
+  {
+    Sorter sorter{filename, memoryForRows(2 * blockSize), alloc};
+    sorter.pushBlock(block);
+    EXPECT_EQ(sortedSize(sorter), blockSize);
+    EXPECT_EQ(sorter.sortBufferBytes(), 0u);
+  }
+
+  // The same, but `finishAndGetRunsInput` writes the single block to disk, for
+  // which it is sorted once more.
+  {
+    Sorter sorter{filename, memoryForRows(2 * blockSize), alloc};
+    sorter.pushBlock(block);
+    auto input = sorter.finishAndGetRunsInput();
+    EXPECT_EQ(input.numRuns(), 1u);
+    EXPECT_EQ(sorter.sortBufferBytes(), 0u);
+  }
+
+  // A sorter that is cleared during its input phase.
+  {
+    Sorter sorter{filename, memoryForRows(blockSize), alloc};
+    for ([[maybe_unused]] size_t i : ad_utility::integerRange(3u)) {
+      sorter.pushBlock(block);
+    }
+    sorter.clear();
+    EXPECT_EQ(sorter.sortBufferBytes(), 0u);
+  }
+}
+
 // `memoryForBlocksize` and `blocksizeForMemory` are inverses of each other, so
 // the tests below can specify the number of rows per block instead of a memory
 // limit.
@@ -625,8 +697,12 @@ TEST(CompressedExternalIdTable, asyncPushBlockBuffersAreRecycled) {
 TEST(CompressedExternalIdTable, blocksizeAndMemoryAreInverses) {
   for (size_t numColumns : {1u, 2u, 3u, 7u}) {
     for (size_t blocksize : {1u, 2u, 6u, 1000u}) {
-      auto memory = memoryForBlocksize(blocksize, numColumns);
-      EXPECT_EQ(blocksizeForMemory(memory, numColumns), blocksize);
+      for (size_t sortBytesPerRow : {0u, 65u}) {
+        auto memory =
+            memoryForBlocksize(blocksize, numColumns, sortBytesPerRow);
+        EXPECT_EQ(blocksizeForMemory(memory, numColumns, sortBytesPerRow),
+                  blocksize);
+      }
     }
   }
 }
@@ -1250,6 +1326,54 @@ TEST(CompressedExternalIdTable, sorterManyRunsParallel) {
   ASSERT_EQ(result.table_.numRows(), input.numRows());
   EXPECT_TRUE(ql::ranges::is_sorted(result.table_, SortByOSP{}));
   EXPECT_THAT(result.table_, ::testing::ElementsAreArray(expected));
+}
+
+// Test that the output of a sorter with a `RowMajorBlockSorter` is correct for
+// blocks that are large enough to be sorted in parallel on the merge executor,
+// also when the merge executor is changed while a block is being sorted in the
+// background.
+TEST(CompressedExternalIdTable, sorterWithParallelBlockSorts) {
+  auto ignoreMemoryLimit = setIgnoreMemoryLimit(true);
+  std::string filename = gtestCurrentTestName() + ".dat";
+  absl::Cleanup cleanup = [&filename] {
+    ad_utility::deleteFile(filename, false);
+  };
+  static_assert(ad_utility::rowMajorSort::hasRowMajorKeyColumns<SortByPSO>);
+  constexpr size_t blocksize = 50'000;
+  IdTable input = createRandomlyFilledIdTable(6 * blocksize + 123, NUM_COLS);
+  CopyableIdTable<0> expected{NUM_COLS, ad_utility::testing::makeAllocator()};
+  for (const auto& row : input) {
+    expected.push_back(row);
+  }
+  ql::ranges::sort(expected, SortByPSO{});
+
+  net::thread_pool pool{8};
+  net::thread_pool otherPool{4};
+  {
+    ad_utility::CompressedExternalIdTableSorter<SortByPSO, 0> sorter{
+        filename, NUM_COLS,
+        memoryForBlocksize(
+            blocksize, NUM_COLS,
+            ad_utility::RowMajorBlockSorter<SortByPSO>::sortBytesPerRow(
+                NUM_COLS)),
+        ad_utility::testing::makeAllocator(), 5_kB};
+    sorter.setMergeExecutor(pool.get_executor(), 8);
+    size_t numPushed = 0;
+    for (const auto& row : input) {
+      sorter.push(row);
+      // Directly after the first block has been handed to the background
+      // thread, switch to another executor.
+      if (++numPushed == blocksize + 1) {
+        sorter.setMergeExecutor(otherPool.get_executor(), 4);
+      }
+    }
+    auto blocks = sorter.getSortedBlocks<0>(BLOCKSIZE_OUTPUT_PARALLEL_MERGE);
+    auto result = idTableFromBlockGenerator(blocks);
+    ASSERT_EQ(result.numRows(), input.numRows());
+    EXPECT_THAT(result, ::testing::ElementsAreArray(expected));
+  }
+  pool.join();
+  otherPool.join();
 }
 
 // The spill files of a merge phase that are currently on disk: their number and
@@ -1877,7 +2001,11 @@ TEST(CompressedExternalIdTable, pushBlockCreatesSameBlocksAsRowWisePush) {
     auto trace = generateLocationTrace(l);
     SCOPED_TRACE(
         absl::StrCat("blocksize = ", blocksize, ", numRows = ", numRows));
-    auto memory = memoryForBlocksize(blocksize, NUM_COLS);
+    // The memory of the sorter includes the memory of the sort of a block,
+    // see `RowMajorBlockSorter::sortBytesPerRow`.
+    auto memory = memoryForBlocksize(
+        blocksize, NUM_COLS,
+        ad_utility::RowMajorBlockSorter<SortByOSP>::sortBytesPerRow(NUM_COLS));
     // Each time `blocksize` rows have accumulated, a block is written to disk.
     // A possible remainder becomes one additional block.
     size_t expectedNumBlocks = (numRows + blocksize - 1) / blocksize;
@@ -1979,6 +2107,50 @@ TEST(CompressedExternalIdTable, asyncPushBlock) {
   // Mixing the concurrent pushes with sequential ones.
   testAsyncPushBlock(tables, 64, 20);
   testAsyncPushBlock(tables, 100'000, 20);
+}
+
+// Test that the merge executor can be changed when the pending rows of an
+// `asyncPushBlock` complete a block, which `setMergeExecutor` then hands to the
+// background thread. The sort of that block must not run concurrently to the
+// change of its executor (which the thread sanitizer checks).
+TEST(CompressedExternalIdTable, setMergeExecutorWithPendingAsyncPush) {
+  auto alloc = ad_utility::testing::makeAllocator();
+  auto ignoreMemoryLimit = setIgnoreMemoryLimit(true);
+  std::string filename = absl::StrCat(gtestCurrentTestName(), ".dat");
+  absl::Cleanup cleanup = [&filename] {
+    ad_utility::deleteFile(filename, false);
+  };
+
+  // The pools have to outlive the sorter, see `setMergeExecutor`.
+  constexpr size_t blocksize = 1000;
+  net::thread_pool pool{4};
+  net::thread_pool otherPool{2};
+  ad_utility::CompressedExternalIdTableSorter<SortByOSP, NUM_COLS> sorter{
+      filename, NUM_COLS,
+      memoryForBlocksize(
+          blocksize, NUM_COLS,
+          ad_utility::RowMajorBlockSorter<SortByOSP>::sortBytesPerRow(
+              NUM_COLS)),
+      alloc};
+  sorter.setMergeExecutor(pool.get_executor(), 4);
+
+  // Neither the rows of the `pushBlock` nor those of the `asyncPushBlock` fill
+  // a block, but together they do.
+  std::vector<IdTable> tables;
+  tables.push_back(createRandomlyFilledIdTable(600, NUM_COLS));
+  tables.push_back(createRandomlyFilledIdTable(700, NUM_COLS));
+  sorter.pushBlock(tables[0]);
+  sorter
+      .asyncPushBlock(asyncPushTestHelpers::viewOf(tables[1]), net::use_future)
+      .get();
+  sorter.setMergeExecutor(otherPool.get_executor(), 2);
+
+  // The sorted output consists of exactly the rows of both tables.
+  IdTable expected{NUM_COLS, alloc};
+  expected.insertAtEnd(tables[0]);
+  expected.insertAtEnd(tables[1]);
+  ql::ranges::sort(expected, SortByOSP{});
+  EXPECT_THAT(sortedOutput(sorter), ::testing::ElementsAreArray(expected));
 }
 
 // Test that the callback of `makeAsyncPushBlockCallback` pushes its blocks via
@@ -2102,7 +2274,10 @@ TEST(CompressedExternalIdTable, finishAndGetRunsInput) {
   auto makeSorter = [&filename](size_t numRows) {
     return OspSorter<>{
         filename, NUM_COLS,
-        memoryForBlocksize(numRows == 5'000 ? 100 : 10'000, NUM_COLS),
+        memoryForBlocksize(
+            numRows == 5'000 ? 100 : 10'000, NUM_COLS,
+            ad_utility::RowMajorBlockSorter<SortByOSP>::sortBytesPerRow(
+                NUM_COLS)),
         ad_utility::testing::makeAllocator(), 5_kB};
   };
   for (size_t numRows : {5'000u, 100u, 0u}) {
