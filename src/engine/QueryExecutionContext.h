@@ -191,9 +191,14 @@ class QueryExecutionContext
   }
 
   // If materialized view rewriting is active. The global configuration is
-  // already taken into account by the return value.
+  // already taken into account by the return value. Rewriting is also
+  // disabled when the query sees delta triples, because a materialized view
+  // does not contain them.
   bool disableMaterializedViewRewriting() const {
-    return disableMaterializedViewRewriting_;
+    return disableMaterializedViewRewriting_ ||
+           !locatedTriplesState()
+                .getLocatedTriplesForPermutation<false>(Permutation::Enum::PSO)
+                .isEmpty();
   }
 
   // Set this to `true` to enforce materialized view rewriting to be disabled.
