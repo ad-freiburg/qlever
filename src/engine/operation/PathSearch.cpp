@@ -146,6 +146,18 @@ qlm::string PathSearch::getCacheKeyImpl() const {
   AD_CORRECTNESS_CHECK(subtree_);
   os << "Subtree:\n" << subtree_->getCacheKey() << '\n';
 
+  // The columns of the edge properties are part of the key, because the cache
+  // key of a subtree does not depend on the names of its variables.
+  //
+  // NOTE: An edge property that is not a variable of the subtree has no column.
+  // This is reported when the result is computed, not here.
+  os << "Edge property columns:";
+  for (const auto& edgeProperty : config_.edgeProperties_) {
+    auto column = subtree_->getVariableColumnOrNullopt(edgeProperty);
+    os << ' ' << (column.has_value() ? std::to_string(column.value()) : "none");
+  }
+  os << '\n';
+
   // The columns of the bound sides are part of the key, because the cache key
   // of a subtree does not depend on which of its columns is the source and
   // which is the target (`?source <p> ?target` and `?target <p> ?source` are
