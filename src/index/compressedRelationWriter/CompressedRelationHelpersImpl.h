@@ -19,6 +19,7 @@
 
 #include "backports/algorithm.h"
 #include "backports/numeric.h"
+#include "engine/idTable/rowMajorSort/CompareIds.h"
 #include "index/BitwiseRowComparison.h"
 #include "index/KeyOrder.h"
 #include "index/compressedRelationWriter/CompressedRelationWriter.h"
@@ -63,7 +64,17 @@ using qlever::bitwiseRowComparison::pickBitsOfColumns;
 // chunkwise permutation writer sort their blocks serially, but on all threads
 // at the same time. The row-major sort is then slower, because it is limited by
 // the memory bandwidth.
+//
+// With the split layout it does declare them: there the generic sort moves the
+// rows through proxy references to two arrays per column, which is much more
+// expensive than gathering the keys into compact key rows.
 struct ComparatorForConstCol0 {
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+  using RowMajorCompareId = ad_utility::rowMajorSort::CompareIdsByBits;
+  static constexpr std::array<size_t, 3> rowMajorKeyColumns{
+      c1Idx, c2Idx, ADDITIONAL_COLUMN_GRAPH_ID};
+#endif
+
   template <typename A, typename B>
   constexpr bool operator()(const A& a, const B& b) const {
     return qlever::bitwiseRowComparison::LessByBitsOfColumns<

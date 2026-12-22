@@ -257,8 +257,9 @@ TEST(BlockSorter, rowMajorBlockSorterBuffers) {
     IdTable block = input.clone();
     sorter(block);
     expectSortedPermutation(block, input, SortByOSP{});
-    EXPECT_GE(sorter.bufferBytes(),
-              numRows * SortByOSP::rowMajorKeyColumns.size() * sizeof(Id));
+    EXPECT_GE(sorter.bufferBytes(), numRows *
+                                        SortByOSP::rowMajorKeyColumns.size() *
+                                        BYTES_PER_ID_COLUMN_ENTRY);
     sorter.releaseBuffers();
     EXPECT_EQ(sorter.bufferBytes(), 0u);
   }
@@ -267,14 +268,14 @@ TEST(BlockSorter, rowMajorBlockSorterBuffers) {
 // Test the memory per row that the sorts of the blocks need in addition to the
 // blocks: for the row-major sort of the triples with their graph two key rows
 // (of the four keys) and the bucket index per row, and nothing for the generic
-// sort. The sizes are computed from the types, because they depend on
-// `sizeof(Id)` (see `USE_SPLIT_LAYOUT`) and on whether `[[no_unique_address]]`
-// is honored (see `KeyRow`).
+// sort. The sizes are computed from the types, because they depend on the
+// layout of the `Id`s (see `USE_SPLIT_LAYOUT`) and on whether
+// `[[no_unique_address]]` is honored (see `KeyRow`).
 TEST(BlockSorter, sortBytesPerRow) {
   using ad_utility::rowMajorSort::KeyRow;
   using ad_utility::sampleSort::BucketIndex;
   static_assert(NUM_COLS == 4);
-  static_assert(sizeof(KeyRow<4, false>) >= 4 * sizeof(Id));
+  static_assert(sizeof(KeyRow<4, false>) >= 4 * BYTES_PER_ID_COLUMN_ENTRY);
   using RowMajor = RowMajorBlockSorter<SortByOSP>;
   const size_t expected = 2 * sizeof(KeyRow<4, false>) + sizeof(BucketIndex);
   EXPECT_EQ(RowMajor::sortBytesPerRow(NUM_COLS), expected);
