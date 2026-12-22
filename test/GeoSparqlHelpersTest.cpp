@@ -128,6 +128,13 @@ TEST(GeoSparqlHelpers, WktLongitudeLatitude) {
   testInvalid(lit("<http://www.opengis.net/def/crs/EPSG/0/2154> POINT(7 8)"));
   testInvalid(lit("<http://www.opengis.net/invalid> POINT(7 8)"));
 
+  // A point with a latitude or longitude out of range (after the projection
+  // to CRS84).
+  testInvalid(lit("<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(100 8)"));
+  testInvalid(lit("<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(8 200)"));
+  testInvalid(
+      lit("<http://www.opengis.net/def/crs/EPSG/0/3857> POINT(1e30 0)"));
+
   // A geometry that is not a point, an empty point, an invalid point, and no
   // value at all.
   testInvalid(lit("POLYGON((1 2,3 4,1 4,1 2))"));

@@ -600,21 +600,17 @@ enum class Coordinate { Longitude, Latitude };
 // Helper to extract the longitude or latitude (in the default CRS) from an
 // instance of the `GeoPointOrWkt` variant. The result is NaN if there is no
 // value, or if the value is a WKT literal that is not a valid `POINT` in a
-// supported CRS.
+// supported CRS, or a point outside of the valid range of longitudes and
+// latitudes.
 template <Coordinate C>
 struct CoordinateFromGeoPointOrWktVisitor {
-  // Select the coordinate `C` from the given longitude and latitude.
-  static double select(double lng, double lat) {
+  double operator()(const GeoPoint& point) const {
     if constexpr (C == Coordinate::Longitude) {
-      return lng;
+      return point.getLng();
     } else {
       static_assert(C == Coordinate::Latitude);
-      return lat;
+      return point.getLat();
     }
-  }
-
-  double operator()(const GeoPoint& point) const {
-    return select(point.getLng(), point.getLat());
   }
 
   // The WKT literal is given with quotation marks and datatype (`getCRSType`
@@ -639,14 +635,15 @@ struct CoordinateFromGeoPointOrWktVisitor {
     }
 
     // Parse the point and project it to the default CRS. Invalid WKT throws
-    // (strict mode) and `POINT EMPTY` yields a point with sentinel
-    // coordinates.
+    // (strict mode), `POINT EMPTY` yields a point with sentinel coordinates,
+    // and the constructor of `GeoPoint` throws for coordinates out of range.
     auto projFunc = [](const Point<double>& p, CRSType sourceCrs) {
       return projectToCRS(p, sourceCrs, defaultCrs);
     };
     try {
       auto point = pointFromWKTProj<double>(c, &c, projFunc, crsType, strict);
-      return point.empty() ? nanValue : select(point.getX(), point.getY());
+      return point.empty() ? nanValue
+                           : (*this)(GeoPoint{point.getY(), point.getX()});
     } catch (...) {
       return nanValue;
     }
