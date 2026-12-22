@@ -863,27 +863,37 @@ TEST(ExistsJoin, columnContainsOnlyActiveGraphs) {
           Iri::fromIriref("<c>"),
           {std::pair{ADDITIONAL_COLUMN_GRAPH_ID, Variable{"?g"}}}});
 
+  auto testWithTrees =
+      [qec](std::shared_ptr<QueryExecutionTree> left,
+            std::shared_ptr<QueryExecutionTree> right, bool a, bool g, bool z,
+            ad_utility::source_location location = AD_CURRENT_SOURCE_LOC()) {
+        auto trace = generateLocationTrace(location);
+        ExistsJoin existsJoin{qec, std::move(left), std::move(right),
+                              Variable{"?z"}};
+
+        EXPECT_EQ(existsJoin.columnContainsOnlyActiveGraphs(Variable{"?a"}), a);
+        EXPECT_EQ(existsJoin.columnContainsOnlyActiveGraphs(Variable{"?g"}), g);
+        EXPECT_EQ(existsJoin.columnContainsOnlyActiveGraphs(Variable{"?z"}), z);
+        EXPECT_THROW(existsJoin.columnContainsOnlyActiveGraphs(Variable{"?c"}),
+                     ad_utility::Exception);
+        EXPECT_THROW(
+            existsJoin.columnContainsOnlyActiveGraphs(Variable{"?notExisting"}),
+            ad_utility::Exception);
+      };
+
   // Only the left side counts, and its graph column ?g only contains graphs.
   // Also the exists variable is a boolean, never a graph.
-  ExistsJoin existsJoin1{qec, index, values1, Variable{"?z"}};
-  EXPECT_FALSE(existsJoin1.columnContainsOnlyActiveGraphs(Variable{"?a"}));
-  EXPECT_TRUE(existsJoin1.columnContainsOnlyActiveGraphs(Variable{"?g"}));
-  EXPECT_FALSE(existsJoin1.columnContainsOnlyActiveGraphs(Variable{"?z"}));
-  EXPECT_THROW(
-      existsJoin1.columnContainsOnlyActiveGraphs(Variable{"?notExisting"}),
-      ad_utility::Exception);
+  testWithTrees(index, values1, false, true, false);
 
   // Only the left side counts, and it is a VALUES clause, so there is no
   // guarantee.
-  ExistsJoin existsJoin2{qec, values1, index, Variable{"?z"}};
-  EXPECT_FALSE(existsJoin2.columnContainsOnlyActiveGraphs(Variable{"?a"}));
-  EXPECT_FALSE(existsJoin2.columnContainsOnlyActiveGraphs(Variable{"?g"}));
+  testWithTrees(values1, index, false, false, false);
 
-  // The columns that only the right side has (here `?c`) are not part of the
-  // result, so asking about them violates the contract.
-  ExistsJoin existsJoin3{qec, index, values2, Variable{"?z"}};
-  EXPECT_THROW(existsJoin3.columnContainsOnlyActiveGraphs(Variable{"?c"}),
-               ad_utility::Exception);
+  // The left side is the scan again, so `?g` keeps its guarantee. The columns
+  // that only the right side has (here `?c`) are not part of the result, so
+  // asking about them violates the contract (as in all cases above, where no
+  // side has `?c`).
+  testWithTrees(index, values2, false, true, false);
 }
 
 // _____________________________________________________________________________
