@@ -172,13 +172,13 @@ TEST(JoinAlgorithms, findSmallerUndefRangesForRowsWithUndefInLastColumns) {
       {V(8), U, U}, threeCols, 2, {0, 1, 2, 3, 4, 5, 6});
 }
 
-// Test `findSmallerUndefRangesForRowsWithUndefInLastColumns` with `Id`s of type
-// `LocalVocabIndex` in the defined columns. Their bits are a pointer and do not
-// determine their order, so the end of a range of rows with the same defined
-// columns must be found via the comparison of the `Id`s and not via the next
-// larger bits. The word `<x>` is contained in two local vocabularies, so the
-// two `Id`s for it have different bits, but are equal.
+// Test that `findSmallerUndefRangesForRowsWithUndefInLastColumns` finds the
+// correct rows when the defined columns contain `Id`s of type
+// `LocalVocabIndex` (their bits are a pointer and determine neither their order
+// nor their equality).
 TEST(JoinAlgorithms, findSmallerUndefRangesForRowsWithUndefInLastColumnsLocal) {
+  // The word `<x>` from two local vocabularies (two equal `Id`s with different
+  // bits) and the word `<y>`.
   using namespace ad_utility::testing;
   const auto& ctx = getQec()->getLocalVocabContext();
   auto getLocalVocabId = makeGetLocalVocabId();
@@ -188,16 +188,20 @@ TEST(JoinAlgorithms, findSmallerUndefRangesForRowsWithUndefInLastColumnsLocal) {
   const Id y = getLocalVocabId(iriLocalVocabEntry("<y>", ctx));
   ASSERT_NE(x.getBits(), otherX.getBits());
   ASSERT_EQ(x, otherX);
-  auto I = ad_utility::testing::IntId;
 
+  // A sorted range in which both `Id`s of `<x>` occur with the same first
+  // column (rows 2-4).
+  auto I = ad_utility::testing::IntId;
   std::vector<Arr<3>> threeCols{
       {U, U, U},         {U, U, I(1)},    {U, x, U},    {U, x, I(1)},
       {U, otherX, I(2)}, {U, y, U},       {I(1), U, U}, {I(1), U, I(5)},
       {I(1), x, U},      {I(1), x, I(3)}, {I(2), U, U}};
+
   // `(1, <x>, U)` is compatible to and greater than `(U, U, X)` [rows 0-1],
   // `(U, <x>, X)` [rows 2-4] and `(1, U, X)` [rows 6-7].
   testSmallerUndefRangesForRowsWithUndefInLastColumns<3>(
       {I(1), x, U}, threeCols, 1, {0, 1, 2, 3, 4, 6, 7});
+
   // The same for the other `Id` of `<x>`.
   testSmallerUndefRangesForRowsWithUndefInLastColumns<3>(
       {I(1), otherX, U}, threeCols, 1, {0, 1, 2, 3, 4, 6, 7});
