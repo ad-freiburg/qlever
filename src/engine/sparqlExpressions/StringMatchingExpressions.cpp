@@ -15,6 +15,7 @@
 // statically analyzing a single translation unit.
 
 #include "backports/StartsWithAndEndsWith.h"
+#include "engine/sparqlExpressions/GuaranteedPrefix.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/NaryExpressionImpl.h"
@@ -23,47 +24,77 @@
 namespace sparqlExpression {
 namespace detail::string_expressions {
 
-// STRSTARTS
+// STRSTARTS, as defined in section 17.4.3.6 of the SPARQL 1.1 standard: both
+// arguments have to be argument-compatible string literals (see
+// `areArgumentCompatible`), otherwise the result is UNDEF. In particular, an
+// IRI only matches inside of `STR()`.
 struct StrStartsImpl {
-  Id operator()(std::string_view text, std::string_view pattern) const {
-    return Id::makeFromBool(ql::starts_with(text, pattern));
+  using Literal = ad_utility::triple_component::Literal;
+  Id operator()(const std::optional<Literal>& text,
+                const std::optional<Literal>& pattern) const {
+    if (!text.has_value() || !pattern.has_value() ||
+        !areArgumentCompatible(text.value(), pattern.value())) {
+      return Id::makeUndefined();
+    }
+    return Id::makeFromBool(ql::starts_with(text.value().getContent(),
+                                            pattern.value().getContent()));
   }
 };
 
+// The second argument is never affected by a `STR()` around the first one.
+using StrStartsExpressionBase =
+    LiteralExpressionImpl<2, StrStartsImpl,
+                          LiteralValueGetterWithoutStrFunction>;
+
 namespace {
 
-CPP_template(typename NaryOperation)(requires isOperation<NaryOperation>)
-class StrStartsExpressionImpl : public NaryExpression<NaryOperation> {
+// `STRSTARTS` with a constant prefix exploits it for prefiltering and for
+// rejecting vocabulary entries via their `Id` (see `GuaranteedPrefix`).
+class StrStartsExpression : public StrStartsExpressionBase {
+ private:
+  // `std::nullopt` unless the arguments are `?var` or `STR(?var)` and a
+  // constant non-empty simple literal (see `makeStrStartsExpression`).
+  std::optional<GuaranteedPrefix> prefix_;
+
  public:
-  using NaryExpression<NaryOperation>::NaryExpression;
+  StrStartsExpression(Ptr child, Ptr pattern,
+                      std::optional<GuaranteedPrefix> prefix)
+      : StrStartsExpressionBase{std::move(child), std::move(pattern)},
+        prefix_{std::move(prefix)} {}
+
+  // Evaluate `STRSTARTS` on all values that are not rejected by
+  // `GuaranteedPrefix::evaluateOrNullopt`.
+  ExpressionResult evaluate(EvaluationContext* context) const override {
+    if (!prefix_.has_value()) {
+      return StrStartsExpressionBase::evaluate(context);
+    }
+    // The same value getters as in `LiteralExpressionImpl`. The pattern is a
+    // simple literal, so it is compatible with every string literal.
+    auto evaluateOnId = [context, this](Id id) {
+      auto text = prefix_->childIsStrExpression()
+                      ? LiteralValueGetterWithStrFunction{}(id, context)
+                      : LiteralValueGetterWithoutStrFunction{}(id, context);
+      return text.has_value()
+                 ? Id::makeFromBool(ql::starts_with(text.value().getContent(),
+                                                    prefix_->prefix()))
+                 : Id::makeUndefined();
+    };
+    auto result = prefix_->evaluateOrNullopt(*this, context, evaluateOnId);
+    return result.has_value() ? std::move(result.value())
+                              : StrStartsExpressionBase::evaluate(context);
+  }
+
   std::vector<PrefilterExprVariablePair> getPrefilterExpressionForMetadata(
       [[maybe_unused]] const LocalVocabContext& context,
-      [[maybe_unused]] bool isNegated) const override {
-    std::vector<PrefilterExprVariablePair> prefilterVec;
-    const auto& children = this->children();
-    AD_CORRECTNESS_CHECK(children.size() == 2);
-
-    auto var = children[0].get()->getVariableOrNullopt();
-    if (!var.has_value()) {
-      return prefilterVec;
+      bool isNegated) const override {
+    if (!prefix_.has_value()) {
+      return {};
     }
-    auto prefixStr = getLiteralFromLiteralExpression(children[1].get());
-    if (!prefixStr.has_value()) {
-      return prefilterVec;
-    }
-
-    prefilterVec.emplace_back(
-        std::make_unique<prefilterExpressions::PrefixRegexExpression>(
-            prefixStr.value()),
-        var.value());
-    return prefilterVec;
+    return prefix_->getPrefilterExpressionForMetadata(isNegated);
   }
 };
 
 }  // namespace
-
-using StrStartsExpression = StrStartsExpressionImpl<
-    Operation<2, FV<LiftStringFunction<StrStartsImpl>, StringValueGetter>>>;
 
 // STRENDS
 struct StrEndsImpl {
@@ -91,7 +122,20 @@ using namespace detail::string_expressions;
 using Expr = SparqlExpression::Ptr;
 
 Expr makeStrStartsExpression(Expr child1, Expr child2) {
-  return make<StrStartsExpression>(child1, child2);
+  // Computed before the arguments are moved into the expression, which removes
+  // a `STR()` around `child1`. Only a simple literal as the pattern is
+  // compatible with every string literal, so that a value outside of the range
+  // of the prefix yields `false` (see `StrStartsImpl`).
+  std::optional<detail::GuaranteedPrefix> prefix;
+  auto pattern = detail::getLiteralFromLiteralExpression(child2.get());
+  if (pattern.has_value() && !pattern->hasLanguageTag() &&
+      !pattern->hasDatatype()) {
+    // Without `STR()`, an IRI yields UNDEF (not `false`).
+    prefix = detail::GuaranteedPrefix::fromChildOrNullopt(
+        *child1, std::string{pattern->getContent()}, false, false);
+  }
+  return std::make_unique<StrStartsExpression>(
+      std::move(child1), std::move(child2), std::move(prefix));
 }
 
 Expr makeStrEndsExpression(Expr child1, Expr child2) {

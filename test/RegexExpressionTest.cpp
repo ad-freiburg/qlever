@@ -1,19 +1,28 @@
-// Copyright 2022 - 2024, University of Freiburg
-// Chair of Algorithms and Data Structures
-// Author: Johannes Kalmbach <kalmbacj@cs.uni-freiburg.de>
+// Copyright 2022 - 2026 The QLever Authors, in particular:
+//
+// 2022 - 2024 Johannes Kalmbach <kalmbach@cs.uni-freiburg.de>, UFR
+// 2026 Robin Textor-Falconi <textorr@cs.uni-freiburg.de>, UFR
+//
+// UFR = University of Freiburg, Chair of Algorithms and Data Structures
 
+// You may not use this file except in compliance with the Apache 2.0 License,
+// which can be found in the `LICENSE` file at the root of the QLever project.
+
+#include <absl/strings/str_cat.h>
 #include <gmock/gmock.h>
 
 #include <optional>
 #include <string>
 
 #include "./SparqlExpressionTestHelpers.h"
+#include "./util/FilterTestHelpers.h"
 #include "./util/GTestHelpers.h"
 #include "./util/TripleComponentTestHelpers.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/PrefixMatchExpression.h"
 #include "engine/sparqlExpressions/RegexExpression.h"
+#include "util/IndexTestHelpers.h"
 #include "util/VariableToColumnMapTestHelpers.h"
 
 using namespace sparqlExpression;
@@ -39,6 +48,8 @@ auto variable(std::string literal) {
 }
 
 // _____________________________________________________________________________
+// The `REGEX` function never produces a `PrefixMatchExpression` (that is only
+// used by `ql:prefix-match`); this helper is used to assert exactly that.
 bool isPrefixExpression(const SparqlExpression::Ptr& expression) {
   return dynamic_cast<PrefixMatchExpression*>(expression.get());
 }
@@ -205,6 +216,156 @@ TEST(RegexExpression, nonPrefixRegex) {
                         {T, F, T, T, T, U}, false);
 }
 
+// A `REGEX` with a prefix regex (`^...`) is no longer turned into a prefix
+// filter, but evaluates the actual regex. In particular it is case-sensitive
+// and does not use the primary-level collation (where `a` and `ä` are equal),
+// unlike the `ql:prefix-match` function (see below).
+TEST(RegexExpression, prefixRegexRunsRealRegex) {
+  // ?vocab column is `"Beta", "alpha", "älpha"`.
+  auto test = testNonPrefixRegex;
+  test("?vocab", "^Be", {T, F, F});
+  // Case-sensitive: `^be` does not match `"Beta"`.
+  test("?vocab", "^be", {F, F, F});
+  // No primary-level collation: `^al` does not match `"älpha"` and vice versa.
+  test("?vocab", "^al", {F, T, F});
+  test("?vocab", "^äl", {F, F, T});
+  // A prefix regex with trailing special syntax (which still allows
+  // prefiltering, see `getLiteralPrefixOfRegex`) is evaluated as a real regex.
+  test("?vocab", "^al[abcp]", {F, T, F});
+  test("?vocab", "^[aä]lpha", {F, T, T});
+}
+
+// A prefix regex rejects vocabulary entries outside the range of the prefix via
+// their `Id`. Test that the result is still that of the actual regex.
+TEST(RegexExpression, prefixRegexRejectsVocabEntriesById) {
+  auto test = testNonPrefixRegex;
+  // ?vocab column is `"Beta", "alpha", "älpha"`.
+  test("?vocab", "^Be", {T, F, F}, true);
+  test("?vocab", "^al", {F, T, F}, true);
+  test("?vocab", "^Alpha", {F, F, F});
+  test("?vocab", "^Alpha", {F, F, F}, true);
+  // Prefixes which are smaller or larger than all entries of the vocabulary.
+  test("?vocab", "^0", {F, F, F});
+  test("?vocab", "^zzz", {F, F, F}, true);
+
+  // Case variants lie in the same range of the prefix.
+  auto testWithFlags = [](std::string variable, std::string regex,
+                          std::string flags, const std::vector<Id>& expected,
+                          bool childAsStr = false,
+                          source_location l = AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(std::move(l), "testWithFlags");
+    auto expr = makeRegexExpression(std::move(variable), std::move(regex),
+                                    std::move(flags), childAsStr);
+    testWithExplicitResult(*expr, expected);
+  };
+  testWithFlags("?vocab", "^bE", "i", {T, F, F});
+  testWithFlags("?vocab", "^ALP", "i", {F, T, F}, true);
+  testWithFlags("?vocab", "^ÄLP", "i", {F, F, T});
+
+  // ?mixed column is `1, -0.1, <x>`. Without `STR()`, the IRI yields UNDEF.
+  test("?mixed", "^x", {U, U, U});
+  test("?mixed", "^x", {F, F, T}, true);
+  test("?mixed", "^y", {F, F, F}, true);
+  test("?mixed", "^1", {T, F, F}, true);
+  test("?mixed", "^-0\\\\.1", {F, T, F}, true);
+
+  // ?localVocab column is `"notInVocabA", "notInVocabB", <notInVocabD>`.
+  test("?localVocab", "^notInVocabB", {F, T, U});
+  test("?localVocab", "^notInVocab[BD]", {F, T, T}, true);
+
+  // ?everything column is `<notInVocabC>, "alpha", UNDEF`.
+  test("?everything", "^al", {U, T, U});
+  test("?everything", "^notInVocabC", {T, F, U}, true);
+}
+
+// `STRSTARTS` with a constant prefix rejects vocabulary entries outside the
+// range of the prefix via their `Id` like a prefix `REGEX` (see
+// `GuaranteedPrefix`). Test that the result is still that of the actual
+// `STRSTARTS`, which only matches IRIs and numbers inside of `STR()`.
+TEST(RegexExpression, strStartsRejectsVocabEntriesById) {
+  auto test = [](std::string var, std::string_view prefix,
+                 const std::vector<Id>& expected, bool childAsStr = false,
+                 source_location l = AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(std::move(l), "test");
+    SparqlExpression::Ptr child = variable(std::move(var));
+    if (childAsStr) {
+      child = makeStrExpression(std::move(child));
+    }
+    auto expr = makeStrStartsExpression(
+        std::move(child), literal(absl::StrCat("\"", prefix, "\"")));
+    testWithExplicitResult(*expr, expected);
+  };
+  // ?vocab column is `"Beta", "alpha", "älpha"`.
+  test("?vocab", "Be", {T, F, F});
+  // Case variants lie in the same range, but do not match.
+  test("?vocab", "be", {F, F, F});
+  test("?vocab", "al", {F, T, F}, true);
+  test("?vocab", "äl", {F, F, T});
+  test("?vocab", "0", {F, F, F});
+  test("?vocab", "zzz", {F, F, F}, true);
+
+  // ?mixed column is `1, -0.1, <x>`.
+  test("?mixed", "x", {U, U, U});
+  test("?mixed", "x", {F, F, T}, true);
+  test("?mixed", "y", {F, F, F}, true);
+  test("?mixed", "1", {T, F, F}, true);
+  test("?mixed", "-0.1", {F, T, F}, true);
+
+  // ?localVocab column is `"notInVocabA", "notInVocabB", <notInVocabD>`.
+  test("?localVocab", "notInVocabB", {F, T, U});
+  test("?localVocab", "notInVocabD", {F, F, U});
+  test("?localVocab", "notInVocabD", {F, F, T}, true);
+
+  // ?everything column is `<notInVocabC>, "alpha", UNDEF`.
+  test("?everything", "al", {U, T, U});
+  test("?everything", "notInVocabC", {T, F, U}, true);
+}
+
+// Local vocab entries are never rejected via their `Id`, also not when they
+// share the prefix with entries of the vocabulary.
+TEST(RegexExpression, prefixRegexOnLocalVocabEntries) {
+  TestContext ctx;
+  const auto& localVocabContext = ctx.qec->getLocalVocabContext();
+  auto local = [&ctx](const LocalVocabEntry& entry) {
+    return Id::makeFromLocalVocabIndex(
+        ctx.localVocab.getIndexAndAddIfNotContained(entry));
+  };
+  auto localLiteral = [&](std::string_view s) {
+    return local(LocalVocabEntry::literalWithoutQuotes(s, localVocabContext));
+  };
+  auto localIri = [&](std::string_view s) {
+    return local(ad_utility::testing::iriLocalVocabEntry(s, localVocabContext));
+  };
+  // Mix local vocab entries with "alpha" and "Beta" from the vocabulary.
+  ctx.table.clear();
+  ctx.table.setNumColumns(1);
+  for (Id id : {ctx.alpha, localLiteral("alphabet"), localLiteral("Alphabet"),
+                localIri("<alphabet>"), localLiteral("Bet"), ctx.Beta}) {
+    ctx.table.push_back({id});
+  }
+  ctx.context._inputTable = ctx.table.asStaticView<0>();
+  ctx.context._endIndex = ctx.table.size();
+  ctx.varToColMap.clear();
+  ctx.varToColMap[Variable{"?x"}] = makeAlwaysDefinedColumn(0);
+
+  auto test = [&ctx](std::string regex, std::optional<std::string> flags,
+                     bool childAsStr, const std::vector<Id>& expected,
+                     source_location l = AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(std::move(l), "test");
+    auto expr = makeRegexExpression("?x", std::move(regex), std::move(flags),
+                                    childAsStr);
+    auto result = expr->evaluate(&ctx.context);
+    ASSERT_TRUE(std::holds_alternative<VectorWithMemoryLimit<Id>>(result));
+    EXPECT_THAT(std::get<VectorWithMemoryLimit<Id>>(result),
+                ::testing::ElementsAreArray(expected));
+  };
+  test("^alpha", std::nullopt, false, {T, T, F, U, F, F});
+  test("^alpha", std::nullopt, true, {T, T, F, T, F, F});
+  test("^ALPHA", "i", false, {T, T, T, U, F, F});
+  test("^Bet", std::nullopt, true, {F, F, F, F, T, T});
+  test("^Beta", std::nullopt, true, {F, F, F, F, F, T});
+}
+
 // Test where the expression is not simply a variable.
 TEST(RegexExpression, inputNotVariable) {
   auto* qec = ad_utility::testing::getQec();
@@ -265,18 +426,14 @@ TEST(RegexExpression, nonPrefixRegexWithFlags) {
   test("?vocab", "b", "", {F, F, F});
   test("?vocab", "b", "i", {T, F, F});
 
-  // Not a special prefix filter because of the explicit flags.
-  // TODO<joka921>, Discuss with Hannah: The behavior here is inconsistent
-  // because of the primary level prefix filter. Should we introduce a special
-  // syntax for the prefix filter, as it is non-standard?
-  // Note that for our special prefix filter the third comparison would be true
-  // (for almost all locales). To remove this inconsistency we could introduce a
-  // special syntax for the prefix filter, but then users would only benefit if
-  // they use the special syntax, which most users will not do.
-  // TODO<joka921> check whether the SPARQL STARTSWITH function is consistent
-  // with the behavior of our prefix filter.
-
+  // A prefix regex with flags is evaluated as a real regex as well, so `^alp`
+  // with the `i` flag does *not* match `"älpha"`, although the prefix range
+  // that the prefilter uses would contain it (that range is computed on the
+  // primary level of the collation, where `a` and `ä` are equal). The dedicated
+  // `ql:prefix-match` function is the one that follows the primary level.
   test("?vocab", "^alp", "i", {F, T, F});
+  test("?vocab", "^ALP", "i", {F, T, F});
+  test("?vocab", "^älp", "i", {F, F, T});
 
   // TODO<joka921>  Add tests for other flags (maybe the non-greedy one?)
 
@@ -311,43 +468,8 @@ TEST(RegexExpression, nonPrefixRegexWithFlags) {
                         {T, F, T, T, T, U, U}, true);
 }
 
-namespace sparqlExpression {
-// Test the `getPrefixRegex` function (which returns `std::nullopt` if the regex
-// is not a simple prefix regex).
-TEST(RegexExpression, getPrefixRegex) {
-  ASSERT_EQ(std::nullopt, detail::getPrefixRegex("alpha"));
-  ASSERT_EQ(std::nullopt, detail::getPrefixRegex("^al.ha"));
-  ASSERT_EQ(std::nullopt, detail::getPrefixRegex("^alh*"));
-  ASSERT_EQ(std::nullopt, detail::getPrefixRegex("^a(lh)"));
-
-  ASSERT_EQ("alpha", detail::getPrefixRegex("^alpha"));
-  ASSERT_EQ(R"(\al*ph.a()", detail::getPrefixRegex(R"(^\\al\*ph\.a\()"));
-  // Escapes of non-special characters (e.g. `\"`) are valid regex features
-  // handled by RE2 in the general regex path, so the prefix check declines
-  // (returns `std::nullopt`) rather than throwing.
-  ASSERT_EQ(std::nullopt, detail::getPrefixRegex(R"(^\")"));
-}
-
-}  // namespace sparqlExpression
-
-// Test that a `REGEX` without flags, with a simple prefix regex on a variable
-// (optionally wrapped in `STR()`), becomes a `PrefixMatchExpression`. The
-// evaluation of that expression is tested in `PrefixMatchExpressionTest.cpp`.
-TEST(RegexExpression, simplePrefixRegexBecomesPrefixMatchExpression) {
-  // A simple prefix regex on a variable, without and with `STR()`.
-  EXPECT_TRUE(isPrefixExpression(makeRegexExpression("?vocab", "^alp")));
-  EXPECT_TRUE(isPrefixExpression(
-      makeRegexExpression("?vocab", "^alp", std::nullopt, true)));
-
-  // The prefix match is a range search on the primary collation level, so
-  // `"alpha"` and `"älpha"` both match the prefix `alp`, but `"Beta"` does not.
-  testWithExplicitResult(*makeRegexExpression("?vocab", "^alp"), {F, T, T});
-
-  // Not a simple prefix regex, or with flags.
-  EXPECT_FALSE(isPrefixExpression(makeRegexExpression("?vocab", "alp")));
-  EXPECT_FALSE(isPrefixExpression(makeRegexExpression("?vocab", "^al.")));
-  EXPECT_FALSE(isPrefixExpression(makeRegexExpression("?vocab", "^alp", "i")));
-}
+// NOTE: The extraction of the literal prefix of a regex (which drives the
+// prefiltering below) is tested separately in `RegexHelpersTest.cpp`.
 
 // _____________________________________________________________________________
 TEST(RegexExpression, getCacheKey) {
@@ -359,11 +481,11 @@ TEST(RegexExpression, getCacheKey) {
   auto map = makeVariableToColumnMap(
       {{Variable{"?first"}, makeAlwaysDefinedColumn(0)},
        {Variable{"?second"}, makeAlwaysDefinedColumn(1)}});
-  EXPECT_TRUE(isPrefixExpression(exp0));
+  // `^alp` is now a regular regex expression (which additionally supports
+  // prefiltering), not a special prefix expression.
+  EXPECT_FALSE(isPrefixExpression(exp0));
   EXPECT_THAT(exp0->getCacheKey(map),
-              AllOf(StartsWith("Prefix match expression"), HasSubstr("str:0"),
-                    HasSubstr("alp"),
-                    HasSubstr(exp0->children()[0]->getCacheKey(map))));
+              HasSubstr(exp0->children()[0]->getCacheKey(map)));
   EXPECT_NE(exp0->getCacheKey(map), exp1->getCacheKey(map));
   ASSERT_EQ(exp1->getCacheKey(map), exp2->getCacheKey(map));
 
@@ -399,10 +521,10 @@ TEST(RegexExpression, getCacheKey) {
                                   variable("?third"));
   EXPECT_NE(exp8->getCacheKey(map), exp9->getCacheKey(map));
 
+  // The `STR()` variant has a different cache key than the non-`STR()` variant.
   auto exp10 = makeRegexExpression("?first", "^alp", std::nullopt, true);
   EXPECT_THAT(exp10->getCacheKey(map),
-              AllOf(HasSubstr("str:1"), HasSubstr("alp"),
-                    HasSubstr(exp10->children()[0]->getCacheKey(map))));
+              HasSubstr(exp10->children()[0]->getCacheKey(map)));
   EXPECT_NE(exp0->getCacheKey(map), exp10->getCacheKey(map));
 }
 
@@ -454,6 +576,18 @@ TEST(RegexExpression, invalidConstruction) {
   EXPECT_THROW(makeTestRegexExpression(variable("?a"), literal("\"a\""),
                                        literal("\"x\"")),
                std::runtime_error);
+
+  // The pattern has to be a simple literal independently of the other
+  // arguments, so the same holds if the first argument is not a variable and if
+  // flags are present.
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      makeTestRegexExpression(literal("\"notAVariable\""),
+                              literal("\"b\"", "@en")),
+      ::testing::HasSubstr("The REGEX function only accepts simple literals"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      makeTestRegexExpression(variable("?a"), literal("\"b\"", "@en"),
+                              literal("\"i\"")),
+      ::testing::HasSubstr("The REGEX function only accepts simple literals"));
 }
 
 // _____________________________________________________________________________
@@ -464,38 +598,171 @@ TEST(RegexExpression, getEstimatesForFilterExpression) {
     return AllOf(AD_FIELD(Estimates, sizeEstimate, Eq(sizeEstimate)),
                  AD_FIELD(Estimates, costEstimate, Eq(costEstimate)));
   };
+  // For a prefix regex we assume that only 10^-k entries remain, where k is the
+  // length of the prefix. In contrast to `ql:prefix-match`, the actual regex
+  // has to be evaluated for each input row, so the cost always contains the
+  // full input size, even if the input is sorted by the variable.
   auto expression = makeRegexExpression("?a", "^abc");
   EXPECT_THAT(expression->getEstimatesForFilterExpression(10000, std::nullopt),
               hasEstimate(10, 10010));
-  EXPECT_THAT(expression->getEstimatesForFilterExpression(100000, std::nullopt),
-              hasEstimate(100, 100100));
-  EXPECT_THAT(
-      expression->getEstimatesForFilterExpression(10000, Variable{"?b"}),
-      hasEstimate(10, 10010));
   EXPECT_THAT(
       expression->getEstimatesForFilterExpression(100000, Variable{"?b"}),
       hasEstimate(100, 100100));
   EXPECT_THAT(
       expression->getEstimatesForFilterExpression(10000, Variable{"?a"}),
-      hasEstimate(10, 10));
-  EXPECT_THAT(
-      expression->getEstimatesForFilterExpression(100000, Variable{"?a"}),
-      hasEstimate(100, 100));
+      hasEstimate(10, 10010));
 
-  auto longRegexExpression = makeRegexExpression("?a", "^thisisverylong");
-  EXPECT_THAT(longRegexExpression->getEstimatesForFilterExpression(
-                  1000000000, std::nullopt),
+  // The reduction factor is capped to prevent numerical stability problems.
+  auto longPrefixExpression = makeRegexExpression("?a", "^thisisverylong");
+  EXPECT_THAT(longPrefixExpression->getEstimatesForFilterExpression(
+                  1000000000, Variable{"?a"}),
               hasEstimate(10, 1000000010));
-  EXPECT_THAT(longRegexExpression->getEstimatesForFilterExpression(
-                  1000000000, Variable{"?a"}),
-              hasEstimate(10, 10));
 
-  auto zeroLengthExpression = makeRegexExpression("?a", "^");
-  ASSERT_TRUE(isPrefixExpression(zeroLengthExpression));
+  // A regex for which no prefix can be derived (and hence no prefiltering is
+  // possible) falls back to the default estimates, where nothing is filtered
+  // out.
+  auto nonPrefixExpression = makeRegexExpression("?a", "abc");
   EXPECT_THAT(
-      zeroLengthExpression->getEstimatesForFilterExpression(100, std::nullopt),
-      hasEstimate(100, 200));
-  EXPECT_THAT(zeroLengthExpression->getEstimatesForFilterExpression(
-                  1000000000, Variable{"?a"}),
-              hasEstimate(1000000000, 1000000000));
+      nonPrefixExpression->getEstimatesForFilterExpression(10000, std::nullopt),
+      hasEstimate(10000, 10000));
+
+  // A prefix regex on `STR(?a)` cannot be prefiltered, but is estimated the
+  // same way, as the values outside the range are still rejected cheaply.
+  auto strExpression = makeRegexExpression("?a", "^abc", std::nullopt, true);
+  EXPECT_THAT(
+      strExpression->getEstimatesForFilterExpression(10000, Variable{"?a"}),
+      hasEstimate(10, 10010));
+
+  // Constant flags are merged into the regex before the prefix is derived, so a
+  // prefix regex with flags is prefiltered (and estimated) as well. The `i`
+  // flag is dropped for that purpose, because the prefix range of the prefilter
+  // ignores case anyway (see `getConstantRegexForPrefiltering`).
+  for (const char* flags : {"", "s", "U", "i", "isU"}) {
+    auto withFlags = makeRegexExpression("?a", "^abc", flags);
+    EXPECT_THAT(withFlags->getEstimatesForFilterExpression(10000, std::nullopt),
+                hasEstimate(10, 10010))
+        << "flags: \"" << flags << "\"";
+  }
+  // With the `m` flag, `^` also matches after a newline, so no prefix can be
+  // derived and nothing is assumed to be filtered out. The same holds for flags
+  // that are not known in advance.
+  for (const char* flags : {"m", "im"}) {
+    auto withFlags = makeRegexExpression("?a", "^abc", flags);
+    EXPECT_THAT(withFlags->getEstimatesForFilterExpression(10000, std::nullopt),
+                hasEstimate(10000, 10000))
+        << "flags: \"" << flags << "\"";
+  }
+  auto variableFlagsExpression =
+      makeRegexExpression(variable("?a"), literal("\"^abc\""), variable("?b"));
+  EXPECT_THAT(variableFlagsExpression->getEstimatesForFilterExpression(
+                  10000, std::nullopt),
+              hasEstimate(10000, 10000));
+}
+
+using ad_utility::testing::filterObjects;
+
+// Test prefixes for which the prefix range of the vocabulary needs special
+// care, both for the rejection via the `Id` and for the prefiltering:
+//
+// 1. The Thai vowel "เ" sorts after the consonant that follows it, so the range
+// of a prefix that ends with it does not contain the values that start with it
+// (see `getPrefixesCoveringExtensions`).
+//
+// 2. The sort key of the Ethiopic syllable "ቻ" ends with the byte `0xFF` (see
+// `upperBoundOfExtensionsOrNullopt`).
+TEST(RegexExpression, prefixRangeOfContractionsAndMaxByte) {
+  std::string kg =
+      "<s1> <p> \"เชียงใหม่\" . <s2> <p> \"กรุงเทพมหานคร\" . "
+      "<s3> <p> \"ቻይና\" . <s4> <p> \"ቼ\" . <s5> <p> \"abc\" .";
+  using V = std::vector<std::string>;
+  auto expect = [&kg](std::string_view filter, const V& expected,
+                      source_location l = AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(l, filter);
+    EXPECT_THAT(filterObjects(kg, filter),
+                ::testing::ElementsAreArray(expected));
+  };
+  expect("REGEX(?o, \"^เ\")", V{"\"เชียงใหม่\""});
+  expect("REGEX(STR(?o), \"^เ\")", V{"\"เชียงใหม่\""});
+  expect("REGEX(?o, \"^กรุงเ\")", V{"\"กรุงเทพมหานคร\""});
+  // The prefix that is guaranteed for all matches of this regex is "เ".
+  expect("REGEX(?o, \"^เชียง|^เมือง\")", V{"\"เชียงใหม่\""});
+  expect("STRSTARTS(?o, \"เ\")", V{"\"เชียงใหม่\""});
+  expect("REGEX(?o, \"^ቻ\")", V{"\"ቻይና\""});
+  expect("REGEX(STR(?o), \"^ቻ\")", V{"\"ቻይና\""});
+  expect("STRSTARTS(?o, \"ቻ\")", V{"\"ቻይና\""});
+  expect("ql:prefix-match(?o, \"ቻ\")", V{"\"ቻይና\""});
+  expect("!REGEX(?o, \"^ቻ\")",
+         V{"\"abc\"", "\"กรุงเทพมหานคร\"", "\"เชียงใหม่\"", "\"ቼ\""});
+}
+
+// A negated `STRSTARTS` or prefix `REGEX` must not drop the blocks within the
+// range of the prefix, as that range also contains values that do not start
+// with the prefix (here the upper-case variants).
+TEST(RegexExpression, negatedPrefixKeepsBlocksWithinRange) {
+  // Enough triples (one per line) that the index has blocks which only contain
+  // values from the range of "abc".
+  std::string kg;
+  for (size_t i = 0; i < 8; ++i) {
+    absl::StrAppend(&kg, "<s", i, "> <p> \"abc", i, "\" .\n");
+    absl::StrAppend(&kg, "<t", i, "> <p> \"ABC", i, "\" .\n");
+  }
+  absl::StrAppend(&kg, "<u> <p> \"xyz\" .\n");
+  std::vector<std::string> expected{"\"xyz\""};
+  for (size_t i = 0; i < 8; ++i) {
+    expected.push_back(absl::StrCat("\"ABC", i, "\""));
+  }
+  ql::ranges::sort(expected);
+  for (std::string_view filter :
+       {"!STRSTARTS(?o, \"abc\")", "!REGEX(?o, \"^abc\")"}) {
+    EXPECT_THAT(filterObjects(kg, filter),
+                ::testing::ElementsAreArray(expected))
+        << filter;
+  }
+  // The non-negated `STRSTARTS` is prefiltered and still finds all matches.
+  EXPECT_THAT(
+      filterObjects(kg, "STRSTARTS(?o, \"ABC\")"),
+      ::testing::ElementsAreArray(expected.begin(), expected.begin() + 8));
+}
+
+// With the `i` flag, a value matches if it starts with a case variant of the
+// prefix. Test a case variant that does not lie in the range of the prefix
+// (U+0345, a case variant of the iota "\xce\xb9", see
+// `getLongestPrefixWithCaseInvariantSortKey`).
+TEST(RegexExpression, caseInsensitivePrefixWithVariantOutsideOfRange) {
+  // Enough triples (one per line) that the prefilter can drop blocks.
+  std::string kg;
+  std::vector<std::string> expected;
+  for (size_t i = 0; i < 4; ++i) {
+    for (std::string_view value :
+         {"x\xce\xb9", "X\xce\x99", "x\xcd\x85", "y"}) {
+      std::string literal = absl::StrCat("\"", value, i, "\"");
+      absl::StrAppend(&kg, "<s", kg.size(), "> <p> ", literal, " .\n");
+      if (value != "y") {
+        expected.push_back(std::move(literal));
+      }
+    }
+  }
+  ql::ranges::sort(expected);
+  EXPECT_THAT(filterObjects(kg, "REGEX(?o, \"^x\xce\xb9\", \"i\")"),
+              ::testing::ElementsAreArray(expected));
+  EXPECT_THAT(filterObjects(kg, "REGEX(STR(?o), \"^x\xce\xb9\", \"i\")"),
+              ::testing::ElementsAreArray(expected));
+}
+
+// `STRSTARTS` only matches an IRI inside of `STR()`, so the prefilter, which
+// only keeps the blocks with literals in the range of the prefix, drops no
+// matches.
+TEST(RegexExpression, strStartsOnIris) {
+  // Enough triples (one per line) that the prefilter can drop blocks.
+  std::string kg;
+  std::vector<std::string> iris;
+  for (size_t i = 0; i < 8; ++i) {
+    iris.push_back(absl::StrCat("<http://example.org/", i, ">"));
+    absl::StrAppend(&kg, "<s", i, "> <p> ", iris.back(), " .\n");
+    absl::StrAppend(&kg, "<t", i, "> <p> \"literal", i, "\" .\n");
+  }
+  EXPECT_THAT(filterObjects(kg, "STRSTARTS(?o, \"http\")"),
+              ::testing::IsEmpty());
+  EXPECT_THAT(filterObjects(kg, "STRSTARTS(STR(?o), \"http\")"),
+              ::testing::ElementsAreArray(iris));
 }

@@ -11,6 +11,18 @@ namespace sparqlExpression::detail::string_expressions {
 
 using LiteralOrIri = ad_utility::triple_component::LiteralOrIri;
 
+// Return true iff the string literals `arg1` and `arg2` are argument compatible
+// (see section 17.4.3.1.2 of the SPARQL 1.1 standard), that is, `arg2` has no
+// language tag or the same one as `arg1`. This is required by `STRSTARTS`,
+// `STRENDS`, `CONTAINS`, `STRBEFORE`, and `STRAFTER`.
+inline bool areArgumentCompatible(
+    const ad_utility::triple_component::Literal& arg1,
+    const ad_utility::triple_component::Literal& arg2) {
+  return !arg2.hasLanguageTag() ||
+         (arg1.hasLanguageTag() &&
+          arg1.getLanguageTag() == arg2.getLanguageTag());
+}
+
 // Convert a `string_view` to a `LiteralOrIri` that stores a `Literal`.
 //
 // NOTE: This currently copies the string, because the `Literal` class has to

@@ -172,20 +172,28 @@ class PrefilterExpression {
 };
 
 // `PrefixRegexExpression` implements the prefilter procedure for the SPARQL
-// expressions `REGEX()` and `STRSTARTS()`.
+// expressions `REGEX()`, `STRSTARTS()`, and `ql:prefix-match()`.
 // For more details refer to the commentary within the declaration and
 // definitions of `PrefixRegexExpression`.
 class PrefixRegexExpression : public PrefilterExpression {
  private:
   TripleComponent::Literal prefixLiteral_;
   // `isNegated_ = true` implies that we prefilter a negated expression, hence
-  // `!REGEX()` or `!STRSTARTS()`.
+  // `!ql:prefix-match()` (a negated `REGEX()` or `STRSTARTS()` is not
+  // prefiltered, see `GuaranteedPrefix::getPrefilterExpressionForMetadata`).
   bool isNegated_;
+  // If true, the values only start with a case variant of the prefix (for a
+  // `REGEX()` with the `i` flag). The prefix is then shortened via
+  // `getLongestPrefixWithCaseInvariantSortKey`.
+  bool caseInsensitive_;
 
  public:
   explicit PrefixRegexExpression(const TripleComponent::Literal& prefixLiteral,
-                                 bool isNegated = false)
-      : prefixLiteral_(prefixLiteral), isNegated_(isNegated) {}
+                                 bool isNegated = false,
+                                 bool caseInsensitive = false)
+      : prefixLiteral_(prefixLiteral),
+        isNegated_(isNegated),
+        caseInsensitive_(caseInsensitive) {}
 
   std::unique_ptr<PrefilterExpression> logicalComplement() const override;
   bool operator==(const PrefilterExpression& other) const override;

@@ -493,7 +493,8 @@ ValueId PrefilterExpression::getValueIdFromIdOrLocalVocabEntry(
 //______________________________________________________________________________
 std::unique_ptr<PrefilterExpression> PrefixRegexExpression::logicalComplement()
     const {
-  return make<PrefixRegexExpression>(prefixLiteral_, !isNegated_);
+  return make<PrefixRegexExpression>(prefixLiteral_, !isNegated_,
+                                     caseInsensitive_);
 }
 
 //______________________________________________________________________________
@@ -504,6 +505,7 @@ bool PrefixRegexExpression::operator==(const PrefilterExpression& other) const {
     return false;
   }
   return isNegated_ == otherPrefixRegex->isNegated_ &&
+         caseInsensitive_ == otherPrefixRegex->caseInsensitive_ &&
          prefixLiteral_ == otherPrefixRegex->prefixLiteral_;
 }
 
@@ -518,7 +520,8 @@ std::string PrefixRegexExpression::asString(
   return absl::StrCat(
       "Prefilter PrefixRegexExpression with prefix ",
       prefixLiteral_.toStringRepresentation(),
-      ".\nExpression is negated: ", isNegated_ ? "true.\n" : "false.\n");
+      ".\nExpression is negated: ", isNegated_ ? "true.\n" : "false.\n",
+      caseInsensitive_ ? "Case-insensitive.\n" : "");
 }
 
 // Return the prefilter `?var > Id(prev("prefix)) && ?var < Id(next("prefix))`
@@ -556,13 +559,21 @@ BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
   };
   const auto& beginIdIri =
       getValueIdFromIdOrLocalVocabEntry(smallestIri(index), localVocab);
+  std::string_view prefix = prefixLiteral_.getContent();
+  if (caseInsensitive_) {
+    prefix = vocab.getLocaleManager().getLongestPrefixWithCaseInvariantSortKey(
+        prefix);
+    // An empty prefix restricts nothing, so all blocks are kept.
+    if (prefix.empty()) {
+      return {BlockMetadataRange{blockRange.begin(), blockRange.end()}};
+    }
+  }
 
   // The `vocab.prefixRanges` returns the correct bounds only for preindexed
   // vocab entries, there might be local vocab entries in `(lowerVocabIndex-1,
   // lowerVocabIndex]` which still match the prefix.
   if (isNegated_) {
-    auto [lowerVocabIndex, upperVocabIndex] =
-        getVocabRange(prefixLiteral_.getContent());
+    auto [lowerVocabIndex, upperVocabIndex] = getVocabRange(prefix);
     // An empty range at the begin of the vocabulary excludes nothing.
     auto upperRefExpr =
         upperVocabIndex.get() == 0
@@ -570,7 +581,7 @@ BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
                   Id::makeFromVocabIndex(upperVocabIndex))
             : make<GreaterThanExpression>(
                   Id::makeFromVocabIndex(upperVocabIndex.decremented()));
-    // Case `!STRSTARTS(?var, "prefix")` or `!REGEX(?var, "^prefix")`.
+    // Case `!ql:prefix-match(?var, "prefix")`.
     // Prefilter ?var >= Id(next("prefix)) || ?var < Id("prefix).
     return OrExpression(
                make<LessThanExpression>(
@@ -580,16 +591,16 @@ BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
         .evaluateImpl(index, idRange, blockRange, getTotalComplement);
   }
 
-  // Case `STRSTARTS(?var, "prefix")` or `REGEX(?var, "^prefix")`.
+  // Case `STRSTARTS(?var, "prefix")`, `REGEX(?var, "^prefix")`, or
+  // `ql:prefix-match(?var, "prefix")`.
   // Prefilter ?var > Id(prev("prefix)) && ?var < Id(next("prefix)) for each of
   // the prefixes whose ranges together contain all matching vocab entries
   // (more than one only because of contractions, see
   // `getPrefixesCoveringExtensions`).
   BlockMetadataRanges result;
-  for (const auto& prefix :
-       vocab.getLocaleManager().getPrefixesCoveringExtensions(
-           prefixLiteral_.getContent())) {
-    auto [lowerVocabIndex, upperVocabIndex] = getVocabRange(prefix);
+  for (const auto& coveringPrefix :
+       vocab.getLocaleManager().getPrefixesCoveringExtensions(prefix)) {
+    auto [lowerVocabIndex, upperVocabIndex] = getVocabRange(coveringPrefix);
     result = detail::logicalOps::getUnionOfBlockRanges(
         result,
         makePrefixRangeExpression(index, lowerVocabIndex, upperVocabIndex,

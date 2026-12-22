@@ -1435,6 +1435,23 @@ TEST(SparqlExpression, binaryStringOperations) {
       S({"", "", "Hällo", "Hällo", "Hällo", "Hällo", "Hällo", "Hällo",
          "Hällo"}),
       S({"", "x", "", "Hallo", "Häl", "Hällo", "Hällox", "ll", "lo"}));
+  // `STRSTARTS` requires argument-compatible string literals (see section
+  // 17.4.3.1.2 of the SPARQL 1.1 standard, the first seven cases are its
+  // examples), all other arguments (including IRIs and numbers) yield UNDEF.
+  auto xsdString = "^^<http://www.w3.org/2001/XMLSchema#string>";
+  checkStrStarts(
+      Ids{T, T, T, T, T, T, T, F, U, U, U, U, U, U, U},
+      IdOrLocalVocabEntryVec{
+          lit("abc"), lit("abc"), lit("abc", xsdString), lit("abc", xsdString),
+          lit("abc", "@en"), lit("abc", "@en"), lit("abc", "@en"),
+          lit("abc", "@en"), lit("abc", "@fr"), lit("abc"), lit("abc"),
+          lit("abc", xsdString), iriref("<abc>"), I(12),
+          lit("abc", "^^<http://example.org/datatype>")},
+      IdOrLocalVocabEntryVec{lit("a"), lit("a", xsdString), lit("a"),
+                             lit("a", xsdString), lit("a"), lit("a", xsdString),
+                             lit("a", "@en"), lit("z", "@en"), lit("a", "@ja"),
+                             lit("a", "@ja"), lit("a", "@en"), lit("a", "@en"),
+                             lit("a"), lit("1"), lit("a")});
   checkStrEnds(Ids{T, F, T, F, T, T, F, F, F},
                S({"", "", "Hällo", "Hällo", "Hällo", "Hällo", "Hällo", "Hällo",
                   "Hällo"}),

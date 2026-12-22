@@ -302,6 +302,36 @@ TEST(LocaleManager, NoICUPrefixSortKey) {
 }
 
 // _____________________________________________________________________________
+// Test that `getLongestPrefixWithCaseInvariantSortKey` ends before the first
+// code point that has a case variant with a different `PRIMARY` weight.
+TEST(LocaleManagerTest, getLongestPrefixWithCaseInvariantSortKey) {
+  auto prefix = [](const auto& loc, std::string_view s) {
+    return std::string{loc.getLongestPrefixWithCaseInvariantSortKey(s)};
+  };
+  LocaleManagerICU en("en", "US", false);
+  EXPECT_EQ(prefix(en, "abc"), "abc");
+  EXPECT_EQ(prefix(en, "Hamburg-1 \xc3\x84rger"), "Hamburg-1 \xc3\x84rger");
+  // "k" and "K" have the Kelvin sign U+212A as another case variant.
+  EXPECT_EQ(prefix(en, "kK"), "kK");
+  // U+0345 (combining Greek ypogegrammeni) is a case variant of "\xce\xb9"
+  // (iota), but has a different weight.
+  EXPECT_EQ(prefix(en, "x\xce\xb9y"), "x");
+  EXPECT_EQ(prefix(en, ""), "");
+
+  // In Turkish, "I" is the upper case of the dotless "\xc4\xb1", not of "i".
+  LocaleManagerICU tr("tr", "TR", false);
+  EXPECT_EQ(prefix(tr, "abc"), "abc");
+  EXPECT_EQ(prefix(tr, "xiy"), "x");
+  EXPECT_EQ(prefix(tr, "xIy"), "x");
+
+  // Without ICU, the sort keys are bytes, so only ASCII bytes other than
+  // letters are kept.
+  LocaleManagerNoICU noIcu;
+  EXPECT_EQ(prefix(noIcu, "12-ab"), "12-");
+  EXPECT_EQ(prefix(noIcu, "1\xc3\xa4"), "1");
+  EXPECT_EQ(prefix(noIcu, "Ab"), "");
+}
+
 TEST(LocaleManager, NoICU) {
   using L = LocaleManagerNoICU::Level;
   LocaleManagerNoICU loc;

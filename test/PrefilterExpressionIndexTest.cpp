@@ -1078,6 +1078,19 @@ TEST_F(PrefilterExpressionOnMetadataTest, testPrefixRegexExpression) {
   makeTestPrefixRegex(prefixRegex(L("Wolfs"), false),
                       {b9RegexTest, b10RegexTest});
 
+  // Case-insensitive: the prefix is shortened to the part whose case variants
+  // lie in the same ranges (see `getLongestPrefixWithCaseInvariantSortKey`).
+  // For "en_US", this is all of "Ham", but nothing of a prefix that starts
+  // with "ι" (U+0345 is a case variant of it), which then keeps all blocks
+  // (unlike the empty prefix above, also the ones without literals).
+  makeTestPrefixRegex(prefixRegex(L("Ham"), false, true),
+                      {b4RegexTest, b5RegexTest, b6RegexTest, b7RegexTest});
+  makeTestPrefixRegex(
+      prefixRegex(L("\xce\xb9Ham"), false, true),
+      {bRegexTest, b0RegexTest, b1RegexTest, b2RegexTest, b3RegexTest,
+       b4RegexTest, b5RegexTest, b6RegexTest, b7RegexTest, b8RegexTest,
+       b9RegexTest, b10RegexTest, b11RegexTest});
+
   // test `mirrored_ = false` and `isNegated_ = true`
   makeTestPrefixRegex(
       prefixRegex(L("H"), true),
@@ -1111,6 +1124,26 @@ TEST_F(PrefilterExpressionOnMetadataTest, testPrefixRegexExpression) {
                       {bRegexTest, b0RegexTest, b1RegexTest, b2RegexTest,
                        b3RegexTest, b4RegexTest, b5RegexTest, b6RegexTest,
                        b7RegexTest, b8RegexTest, b9RegexTest, b10RegexTest});
+}
+
+// Test that a prefix in a different case selects the same blocks: the range of
+// the prefix is computed on the PRIMARY level of the collation, where strings
+// that differ only in case are equal. `REGEX` relies on this when it drops the
+// `i` flag before deriving the prefix (see `getConstantRegexForPrefiltering`).
+TEST_F(PrefilterExpressionOnMetadataTest, prefixRegexPrefixRangesIgnoreCase) {
+  // The vocabulary of the test index contains "Berlin", "Düsseldorf",
+  // "Hamburg (Altona)", "Stuttgart" and similar values.
+  for (const auto& [prefix, sameIgnoringCase] :
+       std::vector<std::pair<std::string, std::string>>{
+           {"Ber", "ber"},
+           {"Ber", "BER"},
+           {"Hamburg Alt", "hamburg alt"},
+           {"Düssel", "düssel"}}) {
+    ASSERT_EQ(toVec(prefixRegex(L(prefix), false)
+                        ->evaluate(indexImpl, blocksRegexTest, 2)),
+              toVec(prefixRegex(L(sameIgnoringCase), false)
+                        ->evaluate(indexImpl, blocksRegexTest, 2)));
+  }
 }
 
 // Test IsDatatype Expressions
@@ -1776,6 +1809,7 @@ TEST_F(PrefilterExpressionOnMetadataTest, testMethodClonePrefilterExpression) {
   makeTestClone(prefixRegex(L("prefixPreeefix")));
   makeTestClone(prefixRegex(L("prefixPreeefix"), true));
   makeTestClone(prefixRegex(L("prefixPreeefix"), false));
+  makeTestClone(prefixRegex(L("prefixPreeefix"), false, true));
 }
 
 //______________________________________________________________________________
@@ -1825,6 +1859,9 @@ TEST_F(PrefilterExpressionOnMetadataTest, testEqualityOperator) {
   // PrefixRegex PrefilterExpression
   ASSERT_NE(*prefixRegex(L("prefix"), true), *prefixRegex(L("pref"), true));
   ASSERT_NE(*prefixRegex(L("prefix"), false), *prefixRegex(L("prefix"), true));
+  ASSERT_NE(*prefixRegex(L("prefix")), *prefixRegex(L("prefix"), false, true));
+  ASSERT_EQ(*prefixRegex(L("prefix"), false, true)->logicalComplement(),
+            *prefixRegex(L("prefix"), true, true));
   ASSERT_EQ(*prefixRegex(L(""), false), *prefixRegex(L(""), false));
   ASSERT_EQ(*prefixRegex(L(""), true), *prefixRegex(L(""), true));
   ASSERT_EQ(*notExpr(prefixRegex(L(""))), *notExpr(prefixRegex(L(""))));
@@ -1976,6 +2013,11 @@ TEST_F(PrefilterExpressionOnMetadataTest,
       matcher(
           "Prefilter PrefixRegexExpression with prefix \"\".\nExpression is "
           "negated: true.\n.\n"));
+  EXPECT_THAT(
+      *prefixRegex(L("str"), false, true),
+      matcher(
+          "Prefilter PrefixRegexExpression with prefix \"str\".\nExpression is "
+          "negated: false.\nCase-insensitive.\n.\n"));
 }
 
 // Test PrefilterExpression unknown `CompOp comparison` value detection.

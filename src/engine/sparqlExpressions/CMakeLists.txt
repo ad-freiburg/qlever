@@ -9,6 +9,7 @@ add_library(sparqlExpressions
         StdevExpression.cpp
         RegexExpression.cpp
         RegexHelpers.cpp
+        GuaranteedPrefix.cpp
         PrefixMatchExpression.cpp
         NumericUnaryExpressions.cpp
         NumericBinaryExpressions.cpp
