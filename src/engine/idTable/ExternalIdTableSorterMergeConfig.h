@@ -26,6 +26,7 @@
 #include "util/CompressedBlockFile.h"
 #include "util/Exception.h"
 #include "util/GlobalExecutor.h"
+#include "util/compressionUsingZstd/ZstdContext.h"
 #include "util/memorySize/MemorySize.h"
 #include "util/parallelBlockMerge/MergeOptions.h"
 
@@ -86,6 +87,28 @@ constexpr inline CompressedBlockFile::CompressionLevel
 // level is used. Level 1 compresses the (typically well compressible) columns
 // of IDs almost as well as the ZSTD default of 3, but roughly twice as fast.
 constexpr inline int DEFAULT_RUN_COMPRESSION = 1;
+
+// The match finder of ZSTD for the runs when they are compressed with the
+// given `compressionLevel` (see `ZstdContext::compressChunks`), `std::nullopt`
+// stands for the default of the level.
+//
+// NOTE: With the split layout, the payloads of a column are an array of 64-bit
+// words, and their upper bytes are almost always zero (with the folded layout,
+// they contain the datatype). On such data the `fast` match finder, which is
+// the default of the levels 1 and 2, is about 30% slower than on the folded
+// `Id`s (for compressing as well as for decompressing its output) and
+// compresses worse. The `dfast` match finder with otherwise the same
+// parameters is as fast on the payloads as `fast` is on the folded `Id`s
+// (measured on the columns of the runs of an index build for DBLP).
+constexpr std::optional<ZSTD_strategy> runCompressionStrategy(
+    [[maybe_unused]] int compressionLevel) {
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+  if (compressionLevel == 1 || compressionLevel == 2) {
+    return ZSTD_dfast;
+  }
+#endif
+  return std::nullopt;
+}
 
 // The smallest number of rows that an output block of the merge phase may have.
 // The number of chunks that are merged concurrently is chosen as large as the

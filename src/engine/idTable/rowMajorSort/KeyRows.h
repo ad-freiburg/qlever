@@ -162,36 +162,63 @@ template <CopyDirection Direction, typename Row, typename Columns>
 void copyKeys(ql::span<Row> keyRows, Columns& columns,
               const Parallelism& parallelism) {
   constexpr bool toKeyRows = Direction == CopyDirection::ColumnsToKeyRows;
-  forRowRanges(keyRows.size(), parallelism,
-               [&keyRows, &columns](size_t begin, size_t end) {
-                 for (size_t i = begin; i < end; ++i) {
-                   auto& keyRow = keyRows[i];
-                   for (size_t k = 0; k < columns.size(); ++k) {
+  forRowRanges(
+      keyRows.size(), parallelism,
+      [&keyRows, &columns](size_t begin, size_t end) {
 #ifdef QLEVER_USE_SPLIT_LAYOUT
-                     // Copy between the raw arrays, which is much cheaper
-                     // than building an `Id` for each key.
-                     auto payloads = columns[k].rawPayloads();
-                     auto datatypes = columns[k].rawDatatypes();
-                     if constexpr (toKeyRows) {
-                       keyRow.payloads_[k] = payloads[i];
-                       keyRow.datatypes_[k] = datatypes[i];
-                     } else {
-                       payloads[i] = keyRow.payloads_[k];
-                       datatypes[i] = keyRow.datatypes_[k];
-                     }
+        // Copy between the raw arrays of the columns and the key
+        // rows, which is much cheaper than building an `Id` for each
+        // key.
+        //
+        // NOTE: The pointers to the arrays are copied to local
+        // variables first. The datatypes are single bytes, and a
+        // write of a byte may alias anything, so without the local
+        // copies the compiler has to reload all the pointers from
+        // the `columns` and the `keyRows` after each such write.
+        static constexpr size_t numKeys =
+            std::tuple_size_v<std::decay_t<Columns>>;
+        using Payload = std::conditional_t<toKeyRows, const Id::PayloadType,
+                                           Id::PayloadType>;
+        using Datatype = std::conditional_t<toKeyRows, const Id::DatatypeType,
+                                            Id::DatatypeType>;
+        std::array<Payload*, numKeys> payloads;
+        std::array<Datatype*, numKeys> datatypes;
+        for (size_t k = 0; k < numKeys; ++k) {
+          payloads[k] = columns[k].rawPayloads().data();
+          datatypes[k] = columns[k].rawDatatypes().data();
+        }
+        Row* const rows = keyRows.data();
+        for (size_t i = begin; i < end; ++i) {
+          auto& keyRow = rows[i];
+          for (size_t k = 0; k < numKeys; ++k) {
+            if constexpr (toKeyRows) {
+              keyRow.payloads_[k] = payloads[k][i];
+              keyRow.datatypes_[k] = datatypes[k][i];
+            } else {
+              payloads[k][i] = keyRow.payloads_[k];
+              datatypes[k][i] = keyRow.datatypes_[k];
+            }
+          }
+          if constexpr (toKeyRows && Row::withIndex) {
+            keyRow.rowIndex_ = i;
+          }
+        }
 #else
-                     if constexpr (toKeyRows) {
-                       keyRow.setKey(k, columns[k][i]);
-                     } else {
-                       columns[k][i] = keyRow.key(k);
-                     }
+        for (size_t i = begin; i < end; ++i) {
+          auto& keyRow = keyRows[i];
+          for (size_t k = 0; k < columns.size(); ++k) {
+            if constexpr (toKeyRows) {
+              keyRow.setKey(k, columns[k][i]);
+            } else {
+              columns[k][i] = keyRow.key(k);
+            }
+          }
+          if constexpr (toKeyRows && Row::withIndex) {
+            keyRow.rowIndex_ = i;
+          }
+        }
 #endif
-                   }
-                   if constexpr (toKeyRows && Row::withIndex) {
-                     keyRow.rowIndex_ = i;
-                   }
-                 }
-               });
+      });
 }
 }  // namespace detail
 
@@ -238,10 +265,12 @@ void permuteColumn(ql::span<const KeyRow<NumKeys, true>> keyRows,
     using T = typename decltype(array)::value_type;
     static_assert(sizeof(T) <= sizeof(Id) && alignof(T) <= alignof(Id));
     T* buffer = reinterpret_cast<T*>(columnBuffer.data());
+    // NOTE: The pointers are captured by value, see the note in `copyKeys`.
     forRowRanges(keyRows.size(), parallelism,
-                 [&keyRows, &array, buffer](size_t begin, size_t end) {
+                 [rows = keyRows.data(), source = array.data(), buffer](
+                     size_t begin, size_t end) {
                    for (size_t i = begin; i < end; ++i) {
-                     buffer[i] = array[keyRows[i].rowIndex_];
+                     buffer[i] = source[rows[i].rowIndex_];
                    }
                  });
     forRowRanges(keyRows.size(), parallelism,

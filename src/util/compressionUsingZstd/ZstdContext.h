@@ -15,6 +15,7 @@
 #include <array>
 #include <cstddef>
 #include <memory>
+#include <optional>
 
 #include "backports/span.h"
 #include "util/Exception.h"
@@ -66,21 +67,44 @@ class ZstdContext {
   // `buffer`, and return the concatenation of the compressed frames, which is
   // a prefix of the `buffer` (see `compress` above for the reuse of the
   // `buffer`). For a single chunk, this is the same as `compress`.
+  //
+  // If a `strategy` is given, it replaces the match finder that ZSTD uses by
+  // default for the `compressionLevel` (all the other parameters of the level
+  // are kept). The frames can be decompressed like all others.
   ql::span<const char> compressChunks(
       ql::span<const ql::span<const std::byte>> chunks, ReusableBuffer& buffer,
-      int compressionLevel = 3) {
+      int compressionLevel = 3,
+      std::optional<ZSTD_strategy> strategy = std::nullopt) {
     size_t bound = 0;
     for (auto chunk : chunks) {
       bound += ZSTD_compressBound(chunk.size());
     }
     auto target = buffer.getAs<char>(bound);
     size_t size = 0;
+    auto* context = getCompressionContext();
+    if (strategy.has_value()) {
+      // NOTE: The parameters stay set for all the chunks, because
+      // `ZSTD_compress2` only resets the session, but not the parameters.
+      ZstdWrapper::checkError(
+          ZSTD_CCtx_reset(context, ZSTD_reset_session_and_parameters));
+      ZstdWrapper::checkError(ZSTD_CCtx_setParameter(
+          context, ZSTD_c_compressionLevel, compressionLevel));
+      ZstdWrapper::checkError(ZSTD_CCtx_setParameter(
+          context, ZSTD_c_strategy, static_cast<int>(strategy.value())));
+    }
     for (auto chunk : chunks) {
-      // NOTE: `ZSTD_compressCCtx` ignores all the parameters that were
-      // previously set on the context, like the one-shot `ZSTD_compress`.
-      size += ZstdWrapper::checkError(ZSTD_compressCCtx(
-          getCompressionContext(), target.data() + size, target.size() - size,
-          chunk.data(), chunk.size(), compressionLevel));
+      if (strategy.has_value()) {
+        size += ZstdWrapper::checkError(
+            ZSTD_compress2(context, target.data() + size, target.size() - size,
+                           chunk.data(), chunk.size()));
+      } else {
+        // NOTE: `ZSTD_compressCCtx` ignores all the parameters that were
+        // previously set on the context (in particular by the branch above in
+        // a previous call), like the one-shot `ZSTD_compress`.
+        size += ZstdWrapper::checkError(ZSTD_compressCCtx(
+            context, target.data() + size, target.size() - size, chunk.data(),
+            chunk.size(), compressionLevel));
+      }
     }
     return target.first(size);
   }
@@ -174,10 +198,11 @@ class ThreadLocalZstdContext : public NoCopyNoMove {
   // compresses again with this object.
   ql::span<const char> compressChunks(
       ql::span<const ql::span<const std::byte>> chunks,
-      int compressionLevel = 3) const {
+      int compressionLevel = 3,
+      std::optional<ZSTD_strategy> strategy = std::nullopt) const {
     auto& perThread = getPerThread();
     return perThread.context_.compressChunks(chunks, perThread.buffer_,
-                                             compressionLevel);
+                                             compressionLevel, strategy);
   }
 
   // Decompress like `ZstdContext::decompressToBuffer`, with the context of the
