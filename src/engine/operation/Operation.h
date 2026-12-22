@@ -366,6 +366,14 @@ class Operation : public std::enable_shared_from_this<Operation> {
     return _runtimeInfo;
   }
 
+  // The runtime information of the whole query. This is the argument of
+  // `createRuntimeInfoFromEstimates` for an operation that is only created
+  // when this operation is computed.
+  std::shared_ptr<const RuntimeInformation> getRuntimeInfoPointerOfWholeQuery()
+      const {
+    return _rootRuntimeInfo;
+  }
+
   QueryPlanningInfo& getQueryPlanningInfo() { return queryPlanningInfo_; }
 
   // Notify the `QueryExecutionContext` of the latest `RuntimeInformation` with

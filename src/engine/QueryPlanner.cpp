@@ -44,6 +44,7 @@
 #include "engine/operation/ExistsJoin.h"
 #include "engine/operation/ExternalValues.h"
 #include "engine/operation/Filter.h"
+#include "engine/operation/GraphFilterJoin.h"
 #include "engine/operation/GroupBy.h"
 #include "engine/operation/HasPredicateScan.h"
 #include "engine/operation/IndexScan.h"
@@ -2668,6 +2669,9 @@ SubtreePlanVec QueryPlanner::createJoinCandidates(
     if (auto opt = createJoinWithHasPredicateScan(a, b, jcs)) {
       candidates.push_back(std::move(opt.value()));
     }
+    if (auto opt = createGraphFilterJoin(a, b, jcs)) {
+      candidates.push_back(std::move(opt.value()));
+    }
   }
 
   // "NORMAL" CASE:
@@ -3170,6 +3174,26 @@ auto QueryPlanner::createJoinWithHasPredicateScan(
                     .getVariable();
   auto plan = makeSubtreePlan<HasPredicateScan>(
       qec, std::move(otherTree), otherTreeJoinColumn, std::move(object));
+  mergeSubtreePlanIds(plan, a, b);
+  return plan;
+}
+
+// _____________________________________________________________________________
+auto QueryPlanner::createGraphFilterJoin(
+    const SubtreePlan& a, const SubtreePlan& b,
+    const JoinColumns& jcs) -> std::optional<SubtreePlan> {
+  // Check for both orders whether one side is a scan that is joined on its
+  // graph variable and the other side yields distinct graphs.
+  bool aIsScan = GraphFilterJoin::isApplicable(*a._qet, jcs[0][0], *b._qet);
+  bool bIsScan = GraphFilterJoin::isApplicable(*b._qet, jcs[0][1], *a._qet);
+  if (!aIsScan && !bIsScan) {
+    return std::nullopt;
+  }
+  const auto& scan = aIsScan ? a._qet : b._qet;
+  const auto& graphs = aIsScan ? b._qet : a._qet;
+  auto qec = scan->getRootOperation()->getExecutionContext();
+  auto plan = makeSubtreePlan<GraphFilterJoin>(
+      qec, scan, aIsScan ? jcs[0][0] : jcs[0][1], graphs);
   mergeSubtreePlanIds(plan, a, b);
   return plan;
 }
