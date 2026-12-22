@@ -216,6 +216,7 @@ TEST(RuntimeParameters, allParametersAreRegistered) {
   check(params.enableMaterializedViewQueryRewrite_);
   check(params.materializedViewPatternMatchNumAssignments_);
   check(params.materializedViewPatternMatchNumReplacementPlans_);
+  check(params.indexScanCostFactorPerAdditionalColumn_);
   check(params.serviceAllowedIriPrefixes_);
   check(params.permutationWriterNumBlocksInFlight_);
   check(params.vacuumMinimumBlockSize_);

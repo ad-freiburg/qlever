@@ -324,16 +324,26 @@ std::optional<size_t> getNumRowsReadOfPartialScanIfPresent(
 
 // _____________________________________________________________________________
 std::vector<size_t> JoinImpl::getNumRowsReadOfChildrenOr(
-    absl::FunctionRef<size_t(QueryExecutionTree&)> fallback) const {
+    absl::FunctionRef<size_t(QueryExecutionTree&)> fallback,
+    bool chargeForColumnsRead) const {
   // The bound never raises the `fallback` (which is zero for a cached scan
   // with `zero-cost-estimate-for-cached-subtree`).
-  auto numRowsRead = [fallback](QueryExecutionTree& child,
-                                QueryExecutionTree& sibling,
-                                ColumnIndex siblingJoinCol) {
+  auto numRowsRead = [fallback, chargeForColumnsRead](
+                         QueryExecutionTree& child, QueryExecutionTree& sibling,
+                         ColumnIndex siblingJoinCol) {
     size_t result = fallback(child);
     auto bound =
         getNumRowsReadOfPartialScanIfPresent(child, sibling, siblingJoinCol);
-    return bound.has_value() ? std::min(result, bound.value()) : result;
+    if (!bound.has_value()) {
+      return result;
+    }
+    // A bound only exists for an index scan.
+    if (chargeForColumnsRead) {
+      bound = static_cast<size_t>(static_cast<double>(bound.value()) *
+                                  IndexScan::getIfSupportsPrefilteredJoin(child)
+                                      ->getCostFactorForColumnsRead());
+    }
+    return std::min(result, bound.value());
   };
   auto [leftJoinCol, rightJoinCol] = singleJoinColumn();
   return {numRowsRead(*left_, *right_, rightJoinCol),
@@ -361,7 +371,7 @@ std::vector<size_t> JoinImpl::getCostEstimatesChargedForChildren() {
   if (joinColumns_.size() > 1) {
     return Operation::getCostEstimatesChargedForChildren();
   }
-  return getNumRowsReadOfChildrenOr(&QueryExecutionTree::getCostEstimate);
+  return getNumRowsReadOfChildrenOr(&QueryExecutionTree::getCostEstimate, true);
 }
 
 // _____________________________________________________________________________

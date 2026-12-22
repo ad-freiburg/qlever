@@ -227,6 +227,11 @@ class IndexScan final : public Operation {
  public:
   size_t getCostEstimate() override;
 
+  // The factor by which reading a row of this scan is more expensive than
+  // reading a row of a scan with two columns (see the runtime parameter
+  // `index-scan-cost-factor-per-additional-column`).
+  double getCostFactorForColumnsRead() const;
+
   void determineMultiplicities();
 
   float getMultiplicity(size_t col) override {

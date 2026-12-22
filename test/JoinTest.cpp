@@ -1359,6 +1359,47 @@ TEST(JoinTest, costEstimateOfJoinWithIndexScan) {
   EXPECT_EQ(withCachedScan.getCostEstimatesChargedForChildren().at(1), 0u);
 }
 
+// Test that `index-scan-cost-factor-per-additional-column` makes an index scan
+// more expensive per column read beyond two, also when a join charges it only
+// for the blocks that it reads.
+TEST(JoinTest, costEstimateChargesColumnsReadOfIndexScan) {
+  // Ten triples with the predicate `<p>`, a scan of all of them reads three
+  // columns, a scan with the fixed predicate reads two.
+  std::string kg;
+  for (size_t i = 0; i < 10; ++i) {
+    kg += absl::StrCat("<s", i, "> <p> <o", i, "> .\n");
+  }
+  auto qec = ad_utility::testing::getQec(kg);
+  auto cleanup = setRuntimeParameterForTest<
+      &RuntimeParameters::lazyIndexScanMaxSizeMaterialization_>(2);
+  auto cleanupFactor = setRuntimeParameterForTest<
+      &RuntimeParameters::indexScanCostFactorPerAdditionalColumn_>(0.5);
+  using V = Variable;
+  auto threeColumns = ad_utility::makeExecutionTree<IndexScan>(
+      qec, Permutation::SPO, SparqlTripleSimple{V{"?s"}, V{"?p"}, V{"?o"}});
+  auto twoColumns = ad_utility::makeExecutionTree<IndexScan>(
+      qec, Permutation::PSO, SparqlTripleSimple{V{"?s"}, iri("<p>"), V{"?o"}});
+
+  // The scan of three columns costs 1.5 per row, the scan of two columns 1.
+  ASSERT_EQ(threeColumns->getSizeEstimate(), 10u);
+  EXPECT_EQ(threeColumns->getCostEstimate(), 15u);
+  EXPECT_EQ(twoColumns->getCostEstimate(), 10u);
+
+  // With one row on the other side, the join charges the scan of three columns
+  // for one block at 1.5 per row, but reads only the rows of that block.
+  const size_t rowsPerBlock = qec->getIndex().rowsPerBlock();
+  ASSERT_LT(rowsPerBlock, 10u);
+  auto one = makeValuesForSingleVariable(qec, "?s", {iri("<s3>")});
+  Join join{qec, one, threeColumns, 0, 0};
+  auto& sorted = *join.getChildren().at(0);
+  EXPECT_THAT(
+      join.getCostEstimatesChargedForChildren(),
+      ::testing::ElementsAre(sorted.getCostEstimate(), rowsPerBlock * 3 / 2));
+  EXPECT_EQ(join.getCostEstimate(),
+            join.getSizeEstimate() + sorted.getSizeEstimate() + rowsPerBlock +
+                sorted.getCostEstimate() + rowsPerBlock * 3 / 2);
+}
+
 // _____________________________________________________________________________
 INSTANTIATE_TEST_SUITE_P(JoinTestWithAndWithoutKeptJoinColumn,
                          JoinTestParametrized, ::testing::Values(true, false));

@@ -256,6 +256,13 @@ struct RuntimeParameters {
   SizeT materializedViewPatternMatchNumReplacementPlans_{
       500, "materialized-view-pattern-match-num-replacement-plans"};
 
+  // The cost of reading a row of an index scan grows by this factor for each
+  // column that is read beyond two (the columns of a scan with a fixed first
+  // column of the main index). `0` makes the cost independent of the number of
+  // columns.
+  Double indexScanCostFactorPerAdditionalColumn_{
+      0.0, "index-scan-cost-factor-per-additional-column"};
+
   // A list of IRI prefixes that are allowed as `SERVICE` endpoints. If empty
   // (the default), all IRIs are allowed. If non-empty, `SERVICE` requests to
   // IRIs that do not start with any of the given prefixes are rejected.
