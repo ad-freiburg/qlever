@@ -80,6 +80,8 @@ TEST(PathSearchTest, cacheKeyContainsColumnsOfStartAndEnd) {
   };
   auto forward = makePathSearch({Var{"?start"}, Var{"?end"}}, {0, 1});
   auto backward = makePathSearch({Var{"?end"}, Var{"?start"}}, {1, 0});
+  EXPECT_EQ(forward.getChildren().at(0)->getCacheKey(),
+            backward.getChildren().at(0)->getCacheKey());
   EXPECT_NE(forward.getCacheKey(), backward.getCacheKey());
   EXPECT_EQ(forward.getResult()->idTableView().numRows(), 1);
   EXPECT_EQ(backward.getResult()->idTableView().numRows(), 0);

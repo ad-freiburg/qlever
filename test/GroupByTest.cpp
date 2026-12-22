@@ -122,7 +122,7 @@ TEST(GroupBy, cacheKeyContainsInputColumnsOfGroupByVariables) {
   };
   auto inputA = makeInput(Variable{"?a"}, Variable{"?b"}, 0);
   auto inputB = makeInput(Variable{"?b"}, Variable{"?a"}, 1);
-  ASSERT_EQ(inputA->getCacheKey(), inputB->getCacheKey());
+  EXPECT_EQ(inputA->getCacheKey(), inputB->getCacheKey());
   GroupBy groupByA{qec, {Variable{"?a"}}, {}, inputA};
   GroupBy groupByB{qec, {Variable{"?a"}}, {}, inputB};
   EXPECT_NE(groupByA.getCacheKey(), groupByB.getCacheKey());

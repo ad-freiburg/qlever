@@ -446,6 +446,12 @@ TEST(Minus, cacheKeyContainsJoinColumns) {
                makeValues({{1}}, {"?a"}, {0})};
   Minus minusB{qec, makeValues({{1, 2}}, {"?a", "?b"}, {1, 0}),
                makeValues({{1}}, {"?b"}, {0})};
+  // The children (including a possible `Sort`) have the same cache keys, so
+  // only the join columns can make the difference.
+  for (size_t i : {0, 1}) {
+    EXPECT_EQ(minusA.getChildren().at(i)->getCacheKey(),
+              minusB.getChildren().at(i)->getCacheKey());
+  }
   EXPECT_NE(minusA.getCacheKey(), minusB.getCacheKey());
   EXPECT_EQ(minusA.getResult()->idTableView().numRows(), 0);
   EXPECT_EQ(minusB.getResult()->idTableView(), makeIdTableFromVector({{1, 2}}));

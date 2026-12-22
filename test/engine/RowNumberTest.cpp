@@ -182,7 +182,7 @@ TEST(RowNumber, cacheKeyContainsSortOrderOfChild) {
   };
   auto childA = makeChild(0);
   auto childB = makeChild(1);
-  ASSERT_EQ(childA->getCacheKey(), childB->getCacheKey());
+  EXPECT_EQ(childA->getCacheKey(), childB->getCacheKey());
   RowNumber byA{qec, childA, Variable{"?n"}};
   RowNumber byB{qec, childB, Variable{"?n"}};
   EXPECT_NE(byA.getCacheKey(), byB.getCacheKey());
