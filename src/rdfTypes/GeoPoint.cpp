@@ -7,6 +7,7 @@
 #include <absl/strings/str_format.h>
 
 #include <cmath>
+#include <cstdlib>
 #include <optional>
 #include <type_traits>
 
@@ -84,12 +85,26 @@ GeoPoint GeoPoint::fromBitRepresentation(T bits) {
 
 // _____________________________________________________________________________
 std::string GeoPoint::toStringRepresentation() const {
-  // Format both coordinates with `%f` (six decimals).
-  //
-  // NOTE: This is what `std::to_string` did for floating-point values before
-  // C++26. Since C++26, it produces the shortest round-trip representation
-  // instead (`42` instead of `42.000000`), which would change this output.
-  return absl::StrFormat("POINT(%f %f)", getLng(), getLat());
+  // Format both coordinates with six decimals if parsing the result gives the
+  // same point again (same quantized coordinates), otherwise with seven
+  // decimals. The six decimals are what `std::to_string` gave before C++26
+  // and reproduce every input coordinate with at most six decimals. Seven
+  // decimals always give the same point again, because the output is then off
+  // by at most 0.5e-7 degrees, which is less than half the quantization step
+  // of either coordinate (see `quantizeCoordinate`). Without the seventh
+  // decimal, distinct points closer than 1e-6 degrees (about 11 cm) can get
+  // the same representation.
+  auto sixDecimalsSuffice = [](double value, double maxValue) {
+    double rounded =
+        std::strtod(absl::StrFormat("%.6f", value).c_str(), nullptr);
+    return quantizeCoordinate(rounded, maxValue) ==
+           quantizeCoordinate(value, maxValue);
+  };
+  if (sixDecimalsSuffice(getLng(), COORDINATE_LNG_MAX) &&
+      sixDecimalsSuffice(getLat(), COORDINATE_LAT_MAX)) {
+    return absl::StrFormat("POINT(%.6f %.6f)", getLng(), getLat());
+  }
+  return absl::StrFormat("POINT(%.7f %.7f)", getLng(), getLat());
 }
 
 // _____________________________________________________________________________
