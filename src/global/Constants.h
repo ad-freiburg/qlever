@@ -204,6 +204,20 @@ constexpr inline std::string_view LANGUAGE_TAGGED_PREDICATE_PREFIX = "@";
 constexpr inline std::string_view HAS_WORD_PREDICATE =
     makeQleverInternalIriConst<constants::details::strings::hasWord>();
 
+// Internal predicates that link an RDF 1.2 triple term to its components.
+// See the storage description in `index/IndexBuilderTypes.h`.
+namespace constants::details::strings {
+constexpr inline std::string_view ttSubject{"tt-subject"};
+constexpr inline std::string_view ttPredicate{"tt-predicate"};
+constexpr inline std::string_view ttObject{"tt-object"};
+}  // namespace constants::details::strings
+constexpr inline std::string_view TRIPLE_TERM_SUBJECT_PREDICATE =
+    makeQleverInternalIriConst<constants::details::strings::ttSubject>();
+constexpr inline std::string_view TRIPLE_TERM_PREDICATE_PREDICATE =
+    makeQleverInternalIriConst<constants::details::strings::ttPredicate>();
+constexpr inline std::string_view TRIPLE_TERM_OBJECT_PREDICATE =
+    makeQleverInternalIriConst<constants::details::strings::ttObject>();
+
 // TODO<joka921> Move them to their own file, make them strings, remove
 // duplications, etc.
 constexpr inline char XSD_STRING[] = "http://www.w3.org/2001/XMLSchema#string";

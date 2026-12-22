@@ -80,10 +80,8 @@ TEST(OrderByComparator, getTermKind) {
   auto kind = [&comparator](Id id) { return comparator.getTermKind(id); };
 
   EXPECT_EQ(kind(UndefId()), TermKind::Undefined);
-  AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
-      kind(Id::makeFromTripleTermIndex(TripleTermIndex::make(3))),
-      ::testing::StrEq("ORDER BY for triple terms is not supported yet"),
-      std::runtime_error);
+  EXPECT_EQ(kind(Id::makeFromTripleTermIndex(TripleTermIndex::make(3))),
+            TermKind::TripleTerm);
 
   EXPECT_EQ(kind(BlankNodeId(3)), TermKind::BlankNode);
 
@@ -162,7 +160,10 @@ TEST(OrderByComparator, compare) {
       {getId("\"alpha\"")},
       {local(alx)},
       {getId("\"Beta\"")},
-      {DateId(DateYearOrDuration::parseXsdDate, "2000-01-01")}};
+      {DateId(DateYearOrDuration::parseXsdDate, "2000-01-01")},
+      // RDF 1.2 triple terms come last, ordered by their ID.
+      {Id::makeFromTripleTermIndex(TripleTermIndex::make(3))},
+      {Id::makeFromTripleTermIndex(TripleTermIndex::make(7))}};
 
   OrderByComparator comparator{context};
   auto sign = [](int i) { return (i > 0) - (i < 0); };

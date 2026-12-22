@@ -18,12 +18,30 @@
 
 #include "backports/span.h"
 #include "engine/idTable/CompressedExternalIdTable.h"
+#include "engine/idTable/rowMajorSort/CompareIds.h"
 #include "global/Id.h"
 #include "index/ConstantsIndexBuilding.h"
 
 template <int i0, int i1, int i2, bool hasGraphColumn = true>
 struct SortTriple {
   using T = std::array<Id, 3>;
+  // The comparison below is a lexicographic comparison of the bits of these
+  // columns, see `ad_utility::rowMajorSort::hasRowMajorKeyColumns`.
+  //
+  // NOTE: Because of these two members, a `CompressedExternalIdTableSorter`
+  // with this comparator sorts its blocks with the much faster
+  // `rowMajorSort::sortIdTable` instead of calling the comparison below (see
+  // `BlockSorterFor`). They must therefore describe exactly the order of that
+  // comparison, which the test `ExternalSortFunctors.rowMajorKeyColumns`
+  // checks.
+  using RowMajorCompareId = ad_utility::rowMajorSort::CompareIdsByBits;
+  static constexpr auto rowMajorKeyColumns = []() {
+    if constexpr (hasGraphColumn) {
+      return std::array<size_t, 4>{i0, i1, i2, ADDITIONAL_COLUMN_GRAPH_ID};
+    } else {
+      return std::array<size_t, 3>{i0, i1, i2};
+    }
+  }();
 
   // comparison function
   template <typename T1, typename T2>
@@ -121,6 +139,8 @@ extern template class CompressedExternalIdTableSorter<
     SortByOSP, NumColumnsIndexBuilding + 1>;
 extern template class CompressedExternalIdTableSorter<SortBySPO,
                                                       NumColumnsIndexBuilding>;
+extern template class CompressedExternalIdTableSorter<
+    SortBySPO, NumColumnsIndexBuilding + 2>;
 extern template class CompressedExternalIdTableSorter<SortByOSP,
                                                       NumColumnsIndexBuilding>;
 extern template class CompressedExternalIdTableSorter<SortByPSO,
