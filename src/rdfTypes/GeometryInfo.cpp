@@ -176,8 +176,10 @@ GeometryInfo GeometryInfo::fromSerialized(ql::span<const uint8_t> bytes,
   // which had 60 bits in both layouts.
   //
   // TODO<pas-kes> With the split layout, the points have 64 bits, so the 60-bit
-  // points of these versions are read wrongly. Convert them together with the
-  // `Id`s of the permutations when the split layout is taken into use.
+  // points of these versions are read wrongly. The same holds for version 8 if
+  // the file was written with the other layout, which the version does not
+  // tell. Store the layout in the index, and convert the points together with
+  // the `Id`s of the permutations when the split layout is taken into use.
   if (version < 8) {
     info.wktType_ = static_cast<uint8_t>(info.centroid_ >> 60);
     info.centroid_ &= bitMaskForLowerBits(60);

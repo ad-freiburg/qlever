@@ -267,10 +267,10 @@ using GeoPointOrWkt = std::variant<GeoPoint, std::string>;
 //    reserved and zero) and `serializationType_`, see below.
 // 7: The bytes `[48, 56)` are the 64-bit field `geometryStoreId_`, see below.
 // 8: The WKT type is the 8-bit field `wktType_` in byte 31 (the former
-//    upper byte of the 16-bit `serializationType_`, which is zero in all
-//    records before) instead of the upper 4 bits of the centroid. This breaks
-//    the rules below, but `fromSerialized` converts the records of the older
-//    versions, so that they stay loadable.
+//    upper byte of the 16-bit `serializationType_`, which was never used)
+//    instead of the upper 4 bits of the centroid. This breaks the rules below,
+//    but `fromSerialized` converts the records of the older versions, so that
+//    they stay loadable.
 //
 // From version 6 on, the binary representation is append-only, so that adding
 // a field does not invalidate existing indices:
