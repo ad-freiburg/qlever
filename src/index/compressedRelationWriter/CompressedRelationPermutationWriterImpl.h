@@ -44,11 +44,9 @@ struct CompressedRelationWriter::AddBlockOfSmallRelationsToSwitched {
     // We only need to sort by the columns of the triple + the graph
     // column, not the additional payload. The comparison is performed on the
     // bits of the `Id`s, which is much cheaper, see `pickBitsOfColumns`.
-    auto compare = [](const auto& a, const auto& b) {
-      auto pickBits =
-          pickBitsOfColumns<c0Idx, c1Idx, c2Idx, ADDITIONAL_COLUMN_GRAPH_ID>;
-      return pickBits(a) < pickBits(b);
-    };
+    constexpr qlever::bitwiseRowComparison::LessByBitsOfColumns<
+        c0Idx, c1Idx, c2Idx, ADDITIONAL_COLUMN_GRAPH_ID>
+        compare{};
     ql::ranges::sort(blockOfSmallRelations, compare);
     AD_CORRECTNESS_CHECK(!blockOfSmallRelations.empty());
     // Note: it is important that we store these two IDs before moving the

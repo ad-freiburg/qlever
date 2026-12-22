@@ -19,7 +19,9 @@
 #include "backports/span.h"
 #include "engine/idTable/CompressedExternalIdTable.h"
 #include "global/Id.h"
+#include "index/BitwiseRowComparison.h"
 #include "index/ConstantsIndexBuilding.h"
+#include "util/CompilerExtensions.h"
 
 template <int i0, int i1, int i2, bool hasGraphColumn = true>
 struct SortTriple {
@@ -27,7 +29,7 @@ struct SortTriple {
 
   // comparison function
   template <typename T1, typename T2>
-  bool operator()(const T1& a, const T2& b) const {
+  AD_ALWAYS_INLINE bool operator()(const T1& a, const T2& b) const {
     if constexpr (!hasGraphColumn) {
       AD_EXPENSIVE_CHECK(a.size() >= 3 && b.size() >= 3);
     } else {
@@ -35,28 +37,20 @@ struct SortTriple {
                          b.size() >= ADDITIONAL_COLUMN_GRAPH_ID);
     }
     // Compare the bits of the columns `i0`, `i1`, `i2` (and of the graph
-    // column, if any) lexicographically via small arrays. The graph column is
-    // the last tie breaker, which is necessary to handle UPDATEs correctly.
+    // column, if any) lexicographically. The graph column is the last tie
+    // breaker, which is necessary to handle UPDATEs correctly.
     //
     // NOTE: During the index build there are no `Id`s of a local vocabulary,
     // so the bits order the `Id`s correctly, exactly like a chain of
-    // `compareWithoutLocalVocab` calls. Comparing the arrays is about as fast
-    // as such a chain with an early exit, see the note at `pickBitsOfColumns`
-    // in `CompressedRelationHelpersImpl.h`.
-    auto bits = [](const Id& id) {
-      AD_EXPENSIVE_CHECK(id.canBeComparedBitwise());
-      return id.getBits();
-    };
-    auto keys = [&bits](const auto& row) {
-      if constexpr (hasGraphColumn) {
-        return std::array<Id::T, 4>{bits(row[i0]), bits(row[i1]), bits(row[i2]),
-                                    bits(row[ADDITIONAL_COLUMN_GRAPH_ID])};
-      } else {
-        return std::array<Id::T, 3>{bits(row[i0]), bits(row[i1]),
-                                    bits(row[i2])};
-      }
-    };
-    return keys(a) < keys(b);
+    // `compareWithoutLocalVocab` calls, see `LessByBitsOfColumns` in
+    // `BitwiseRowComparison.h` for details.
+    using namespace qlever::bitwiseRowComparison;
+    if constexpr (hasGraphColumn) {
+      return LessByBitsOfColumns<i0, i1, i2, ADDITIONAL_COLUMN_GRAPH_ID>{}(a,
+                                                                           b);
+    } else {
+      return LessByBitsOfColumns<i0, i1, i2>{}(a, b);
+    }
   }
 };
 
