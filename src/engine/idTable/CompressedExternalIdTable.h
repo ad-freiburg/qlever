@@ -1737,14 +1737,11 @@ class CompressedExternalIdTableSorter
         reducedParallelismWasLogged_.exchange(true)) {
       return;
     }
-    AD_LOG_WARN << "The merge phase of the external sorter can only merge "
+    AD_LOG_WARN << "Memory limit slows down the external sorter, #chunks "
+                   "merged concurrently = "
                 << parameters.numChunksInFlight_
-                << " chunks concurrently instead of the " << mergeParallelism_
-                << " chunks that the available parallelism offers, because "
-                   "of the memory limit of "
-                << this->memory_.asString()
-                << ". Increasing the memory limit will speed up the merge."
-                << std::endl;
+                << " [possible = " << mergeParallelism_
+                << ", limit = " << this->memory_.asString() << "]" << std::endl;
   }
 
   // Let the sorts of the blocks run on the merge executor with the merge
