@@ -25,6 +25,7 @@
 #include "backports/type_traits.h"
 #include "engine/AddCombinedRowToTable.h"
 #include "engine/CallFixedSize.h"
+#include "engine/HashJoin.h"
 #include "engine/JoinHelpers.h"
 #include "engine/JoinWithIndexScanHelpers.h"
 #include "engine/operation/ColumnStrippingHelpers.h"
@@ -1078,4 +1079,107 @@ std::unique_ptr<Operation> JoinImpl::cloneWithNewChildren(
   // the implementation of `Join`.
   return std::make_unique<Join>(_executionContext, std::move(left),
                                 std::move(right), joinColumns, keepJoinColumn_);
+}
+
+// _____________________________________________________________________________
+Result JoinImpl::hashJoinNew(std::shared_ptr<const Result> left,
+                             std::shared_ptr<const Result> right,
+                             bool requestLaziness, bool leftIsBuildSide) const {
+  // Without the join column, `permutationResult()` would drop the last column
+  // instead of the join column (see `nextSteps.md`).
+  AD_CONTRACT_CHECK(keepJoinColumn_, "...");
+
+  // `HashJoin` does not accept empty build chunks, so an empty materialized
+  // build side is handled here.
+  const Result& buildInput = leftIsBuildSide ? *left : *right;
+  if (buildInput.isFullyMaterialized() && buildInput.idTableView().empty()) {
+    return createEmptyResult();
+  }
+
+  // Use the widths of the children, `idTableView()` throws for lazy inputs.
+  const size_t numBuildColumns =
+      leftIsBuildSide ? left_->getResultWidth() : right_->getResultWidth();
+  const size_t numProbeColumns =
+      leftIsBuildSide ? right_->getResultWidth() : left_->getResultWidth();
+
+  ad_utility::JoinColumnMapping joinColMap = getJoinColumnMapping();
+  auto resultPermutation = joinColMap.permutationResult();
+
+  return createResultFromAction(
+      requestLaziness,
+      // The inputs are moved into the action, because for a lazy result the
+      // action runs later and must keep them alive.
+      [this, left = std::move(left), right = std::move(right),
+       joinColMap = std::move(joinColMap), leftIsBuildSide, numBuildColumns,
+       numProbeColumns](std::function<void(IdTable&, LocalVocab&)> yieldTable)
+          -> Result::IdTableVocabPair {
+        const Result& buildInput = leftIsBuildSide ? *left : *right;
+        const Result& probeInput = leftIsBuildSide ? *right : *left;
+        const auto& buildPermutation = leftIsBuildSide
+                                           ? joinColMap.permutationLeft()
+                                           : joinColMap.permutationRight();
+        const auto& probePermutation = leftIsBuildSide
+                                           ? joinColMap.permutationRight()
+                                           : joinColMap.permutationLeft();
+
+        ad_utility::HashJoin hashJoin{numBuildColumns, allocator()};
+        // `probeChunk` always writes the join column, so the width is not
+        // `getResultWidth()`.
+        IdTable result{numBuildColumns + numProbeColumns - 1, allocator()};
+        LocalVocab resultVocab{allocator()};
+
+        // Phase 1: Partition the complete build side. The permutation moves
+        // the join column to index 0, as required by `HashJoin`.
+        auto buildChunks = resultToView(buildInput, buildPermutation);
+        bool hasBuildRows = false;
+        std::visit(
+            [&](auto& chunks) {
+              for (auto& chunk : chunks) {
+                if (chunk.empty()) {
+                  continue;
+                }
+                hashJoin.addBuildChunk(chunk.template asStaticView<0>(),
+                                       chunk.getLocalVocab());
+                hasBuildRows = true;
+              }
+            },
+            buildChunks);
+
+        // A lazy build side may consist of empty chunks only, but
+        // `buildHashTable` requires at least one row.
+        if (!hasBuildRows) {
+          return {std::move(result), std::move(resultVocab)};
+        }
+
+        // Phase 2: Build the hash table.
+        hashJoin.buildHashTable();
+
+        // Phase 3: Probe chunk by chunk and pass on full blocks.
+        auto probeChunks = resultToView(probeInput, probePermutation);
+        std::visit(
+            [&](auto& chunks) {
+              for (auto& chunk : chunks) {
+                if (chunk.empty()) {
+                  continue;
+                }
+                hashJoin.probeChunk(chunk.template asStaticView<0>(),
+                                    chunk.getLocalVocab(), result, resultVocab,
+                                    leftIsBuildSide);
+                yieldTable(result, resultVocab);
+                // `yieldTable` only moves `result` out if it has at least
+                // `CHUNK_SIZE` rows (and never for a materialized result).
+                // Only then the vocab belongs to the yielded block and has to
+                // be replaced. The moved-from `result` keeps its columns.
+                if (result.empty()) {
+                  resultVocab = LocalVocab{allocator()};
+                }
+              }
+            },
+            probeChunks);
+
+        // The last block, or the only one for a materialized result.
+        return {std::move(result), std::move(resultVocab)};
+      },
+      // The result is not sorted.
+      qlm::vector<ColumnIndex>{allocator()}, std::move(resultPermutation));
 }
