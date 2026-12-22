@@ -956,40 +956,52 @@ TEST(OptionalJoin, columnContainsOnlyActiveGraphs) {
   auto values = ad_utility::makeExecutionTree<ValuesForTesting>(
       qec, makeIdTableFromVector({{0, 1}}),
       std::vector<std::optional<Variable>>{Variable{"?g"}, Variable{"?c"}});
+  auto valuesA = ad_utility::makeExecutionTree<ValuesForTesting>(
+      qec, makeIdTableFromVector({{0}}),
+      std::vector<std::optional<Variable>>{Variable{"?a"}});
   auto scan = ad_utility::makeExecutionTree<IndexScan>(
       qec, Permutation::PSO,
       SparqlTripleSimple{
-          Variable{"?x"},
+          Variable{"?a"},
           Iri::fromIriref("<b>"),
-          Variable{"?y"},
+          Variable{"?b"},
           {std::pair{ADDITIONAL_COLUMN_GRAPH_ID, Variable{"?g"}}}});
+  auto testWithTrees = [qec](std::shared_ptr<QueryExecutionTree> left,
+                             std::shared_ptr<QueryExecutionTree> right, bool a,
+                             bool b, std::optional<bool> c, bool g,
+                             ad_utility::source_location location =
+                                 AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(location);
+    OptionalJoin optionalJoin{qec, std::move(left), std::move(right)};
+    EXPECT_EQ(optionalJoin.columnContainsOnlyActiveGraphs(Variable{"?a"}), a);
+    EXPECT_EQ(optionalJoin.columnContainsOnlyActiveGraphs(Variable{"?b"}), b);
+    // `c` is `std::nullopt` if `?c` is not part of the result.
+    if (c.has_value()) {
+      EXPECT_EQ(optionalJoin.columnContainsOnlyActiveGraphs(Variable{"?c"}),
+                *c);
+    } else {
+      EXPECT_THROW(optionalJoin.columnContainsOnlyActiveGraphs(Variable{"?c"}),
+                   ad_utility::Exception);
+    }
+    EXPECT_EQ(optionalJoin.columnContainsOnlyActiveGraphs(Variable{"?g"}), g);
+    EXPECT_THROW(
+        optionalJoin.columnContainsOnlyActiveGraphs(Variable{"?notExisting"}),
+        ad_utility::Exception);
+  };
 
   // Every row of the result stems from a row of the left side, so for the join
   // column `?g` only the left side counts. Here the left side guarantees it.
-  OptionalJoin scanLeft{qec, scan, values};
-  EXPECT_TRUE(scanLeft.columnContainsOnlyActiveGraphs(Variable{"?g"}));
-  EXPECT_FALSE(scanLeft.columnContainsOnlyActiveGraphs(Variable{"?x"}));
-  EXPECT_FALSE(scanLeft.columnContainsOnlyActiveGraphs(Variable{"?y"}));
   // `?c` only occurs on the right side, so it is UNDEF for the rows without a
   // match.
-  EXPECT_FALSE(scanLeft.columnContainsOnlyActiveGraphs(Variable{"?c"}));
-  EXPECT_THROW(
-      scanLeft.columnContainsOnlyActiveGraphs(Variable{"?notExisting"}),
-      ad_utility::Exception);
+  testWithTrees(scan, values, false, false, false, true);
 
   // Unlike for a `Join`, a guaranteed right side doesn't help: the rows of the
   // left side without a match are kept, together with their (arbitrary) `?g`.
-  OptionalJoin valuesLeft{qec, values, scan};
-  EXPECT_FALSE(valuesLeft.columnContainsOnlyActiveGraphs(Variable{"?g"}));
-  EXPECT_FALSE(valuesLeft.columnContainsOnlyActiveGraphs(Variable{"?c"}));
+  testWithTrees(values, scan, false, false, false, false);
 
   // A column that only occurs on the right side is UNDEF for the rows without a
-  // match, even if the right side guarantees it. Here the join column is `?x`.
-  auto valuesX = ad_utility::makeExecutionTree<ValuesForTesting>(
-      qec, makeIdTableFromVector({{0}}),
-      std::vector<std::optional<Variable>>{Variable{"?x"}});
-  OptionalJoin graphOnlyRight{qec, valuesX, scan};
-  EXPECT_FALSE(graphOnlyRight.columnContainsOnlyActiveGraphs(Variable{"?g"}));
+  // match, even if the right side guarantees it. Here the join column is `?a`.
+  testWithTrees(valuesA, scan, false, false, std::nullopt, false);
 }
 
 // _____________________________________________________________________________
