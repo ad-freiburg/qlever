@@ -19,7 +19,6 @@
 #include "backports/three_way_comparison.h"
 #include "global/Datatype.h"
 #include "global/IdBase.h"
-#include "rdfTypes/GeoPoint.h"
 #include "util/BitUtils.h"
 #include "util/CompilerExtensions.h"
 #include "util/Exception.h"
@@ -65,10 +64,6 @@ class ValueId : public qlever::IdBase<ValueId, uint64_t, uint64_t, uint8_t> {
   static constexpr double minPositiveDouble =
       absl::bit_cast<double>(1ull << numDatatypeBits);
 #endif
-
-  // Assert that the size of an encoded GeoPoint equals the available bits in a
-  // ValueId.
-  static_assert(numDataBits == GeoPoint::numDataBits);
 
   // This exception is thrown if we try to store a value of an index type
   // (VocabIndex, LocalVocabIndex, TextRecordIndex) that is larger than
