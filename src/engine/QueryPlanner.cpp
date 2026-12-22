@@ -83,6 +83,7 @@
 #include "util/Exception.h"
 #include "util/Log.h"
 #include "util/ParseException.h"
+#include "util/Timer.h"
 
 namespace p = parsedQuery;
 namespace {
@@ -3091,7 +3092,7 @@ auto QueryPlanner::createJoinWithTransitivePath(
 
 // _____________________________________________________________________________
 auto QueryPlanner::createMaterializedViewJoinReplacements(
-    const parsedQuery::BasicGraphPattern& triples) const -> ReplacementPlans {
+    const parsedQuery::BasicGraphPattern& triples) -> ReplacementPlans {
   ReplacementPlans plans{allocator()};
 
   // Check if the user allows query rewriting.
@@ -3115,8 +3116,15 @@ auto QueryPlanner::createMaterializedViewJoinReplacements(
   // subsets of `triples` it can rewrite. The individual results do not cover
   // all items of `triples`, instead each has a bitmask of the triple indices
   // it covers (matching `_idsOfIncludedNodes`'s representation).
+  // The matching is recorded in `materializedViewMatching_`.
+  ad_utility::Timer timer{ad_utility::Timer::Started};
+  MaterializedViewMatchingInfo info;
   auto scans = _qec->materializedViewsManager().makeJoinReplacementIndexScans(
-      _qec, triples);
+      _qec, triples, &info);
+  info.numTriples_ = triples._triples.size();
+  info.numReplacementPlans_ = scans.size();
+  info.time_ = timer.value();
+  materializedViewMatching_.push_back(info);
   plans.reserve(triples._triples.size());
 
   // Convert all the `IndexScan`s to `SubtreePlan`s with the appropriate ids

@@ -17,6 +17,7 @@
 #include "./util/RuntimeParametersTestHelpers.h"
 #include "engine/MaterializedViews.h"
 #include "engine/MaterializedViewsQueryAnalysis.h"
+#include "engine/operation/RuntimeInformation.h"
 #include "libqlever/Qlever.h"
 #include "util/AllocatorTestHelpers.h"
 #include "util/File.h"
@@ -501,6 +502,38 @@ TEST_F(MaterializedViewsPatternRewriteContextTest,
                                   ad_utility::HashSet<std::string>{"<g1>"})));
 }
 
+// Test that the planning information records how the materialized views were
+// matched against each basic graph pattern of the query.
+TEST_F(MaterializedViewsPatternRewriteContextTest, MatchingInfoIsRecorded) {
+  auto matchingInfo = [this] {
+    return qlv()
+        .parseAndPlanQuery(std::string{simpleChain})
+        .queryExecutionTree()
+        .getRootOperation()
+        ->getQueryPlanningInfo()
+        .materializedViewMatching;
+  };
+
+  // Without a loaded view, there is no candidate view and no replacement.
+  auto info = matchingInfo();
+  ASSERT_EQ(info.size(), 1u);
+  EXPECT_EQ(info[0].numTriples_, 2u);
+  EXPECT_EQ(info[0].numCandidateViews_, 0u);
+  EXPECT_EQ(info[0].numAssignments_, 0u);
+  EXPECT_EQ(info[0].numReplacementPlans_, 0u);
+
+  // With a view of the same chain, each of its two triples is assigned once,
+  // which gives one replacement plan.
+  qlv().writeMaterializedView("testViewChain", std::string{simpleChain});
+  info = matchingInfo();
+  ASSERT_EQ(info.size(), 1u);
+  EXPECT_EQ(info[0].numTriples_, 2u);
+  EXPECT_EQ(info[0].numCandidateViews_, 1u);
+  EXPECT_EQ(info[0].numAssignments_, 2u);
+  EXPECT_EQ(info[0].numReplacementPlans_, 1u);
+  EXPECT_FALSE(info[0].truncated_);
+}
+
 // An assignment limit too small for one full match (a 2-edge chain needs >= 2
 // attempts) finds nothing and warns; the default limit finds the match.
 TEST_F(MaterializedViewsPatternMatchingTest,
@@ -566,6 +599,35 @@ TEST_F(MaterializedViewsPatternMatchingTest, ReplacementCountIsCapped) {
     auto replacements = match(qpc, hostQuery);
     EXPECT_EQ(replacements.size(), 20u);
   }
+}
+
+// Test that a candidate view that is skipped because an earlier view used up
+// the limits counts as truncation in the `MaterializedViewMatchingInfo`.
+TEST_F(MaterializedViewsPatternMatchingTest, SkippedViewCountsAsTruncated) {
+  // Two views that both match the query once.
+  materializedViewsQueryAnalysis::QueryPatternCache qpc;
+  registerView(qpc, "skipView1", "SELECT * { ?s <sk1> ?m . ?m <sk2> ?o }");
+  registerView(qpc, "skipView2", "SELECT * { ?s <sk1> ?m . ?m <sk2> ?o }");
+  auto triples = parseTriples("SELECT * { ?s <sk1> ?m . ?m <sk2> ?o }");
+
+  // Without a tight limit, both views are matched.
+  MaterializedViewMatchingInfo info;
+  EXPECT_EQ(qpc.makeJoinReplacementIndexScans(qec(), triples, &info).size(),
+            2u);
+  EXPECT_EQ(info.numCandidateViews_, 2u);
+  EXPECT_EQ(info.numAssignments_, 4u);
+  EXPECT_FALSE(info.truncated_);
+
+  // With a limit of one replacement plan, the first view uses it up and the
+  // second view is skipped.
+  auto cleanupNumReplacementPlans = setRuntimeParameterForTest<
+      &RuntimeParameters::materializedViewPatternMatchNumReplacementPlans_>(1);
+  info = {};
+  EXPECT_EQ(qpc.makeJoinReplacementIndexScans(qec(), triples, &info).size(),
+            1u);
+  EXPECT_EQ(info.numCandidateViews_, 2u);
+  EXPECT_EQ(info.numAssignments_, 2u);
+  EXPECT_TRUE(info.truncated_);
 }
 
 // _____________________________________________________________________________

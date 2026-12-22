@@ -286,6 +286,13 @@ class QueryPlanner {
     return planningInfo_;
   }
 
+  // How the materialized views were matched against each basic graph pattern
+  // of the query (see `MaterializedViewMatchingInfo`).
+  const std::vector<MaterializedViewMatchingInfo>& materializedViewMatching()
+      const {
+    return materializedViewMatching_;
+  }
+
   // Create a set of possible execution trees for the given parsed query. The
   // best (cheapest) execution tree according to the QueryPlanner is part of
   // that set. When the query has no `ORDER BY` clause, the set contains one
@@ -340,6 +347,9 @@ class QueryPlanner {
 
   // See `planningInfo()`.
   std::vector<ConnectedComponentPlanningInfo> planningInfo_;
+
+  // See `materializedViewMatching()`.
+  std::vector<MaterializedViewMatchingInfo> materializedViewMatching_;
 
   // The number of candidate plans that `merge` created so far, for the
   // `numCandidatePlans_` of `planningInfo_`. It is `mutable` because `merge`
@@ -609,7 +619,7 @@ class QueryPlanner {
   // necessary steps.
   using ReplacementPlans = SubtreePlanMatrix;
   ReplacementPlans createMaterializedViewJoinReplacements(
-      const parsedQuery::BasicGraphPattern& triples) const;
+      const parsedQuery::BasicGraphPattern& triples);
 
   SubtreePlanVec getOrderByRow(const ParsedQuery& pq,
                                const SubtreePlanMatrix& dpTab) const;
