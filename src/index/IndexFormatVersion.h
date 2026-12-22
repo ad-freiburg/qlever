@@ -131,6 +131,30 @@ struct CriticalSetting {
   ql::span<const std::string_view> supportedValues_;
 };
 
+// The layout of the `Id`s that this version of QLever was built with (see
+// `USE_SPLIT_LAYOUT` in `global/Id.h`): `folded` for the `ValueId` with 4 bits
+// for the datatype and 60 bits for the payload, and `split` for the
+// `SplitLayoutId` with a separate byte for the datatype and 64 bits for the
+// payload.
+//
+// NOTE: The permutations of an index store the `Id`s as they are, so they can
+// only be read with the layout that they were written with.
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+inline constexpr std::string_view currentIdLayout = "split";
+#else
+inline constexpr std::string_view currentIdLayout = "folded";
+#endif
+inline constexpr std::array<std::string_view, 1> supportedIdLayouts{
+    currentIdLayout};
+
+// The critical setting for the layout of the `Id`s of an index (see
+// `currentIdLayout` above). An index has the layout of the version of QLever
+// that built it, and only a version with the same layout loads it. The setting
+// is written in `IndexImpl::writeConfiguration`. There is nothing to read when
+// an index is loaded, because only `currentIdLayout` is supported.
+inline constexpr CriticalSetting idLayoutCriticalSetting{"id-layout", "folded",
+                                                         supportedIdLayouts};
+
 // The critical settings that this version of QLever knows. Add each new
 // critical setting here, write it with `setCriticalSetting` when an index is
 // built, and read it with `getCriticalSetting` when an index is loaded.
@@ -138,7 +162,8 @@ struct CriticalSetting {
 // NOTE: Never remove a setting from this list, also when only one of its
 // values is still supported. Without the setting, an index with that value
 // would be refused because of an unknown setting.
-inline constexpr std::array<CriticalSetting, 0> knownCriticalSettings{};
+inline constexpr std::array<CriticalSetting, 1> knownCriticalSettings{
+    idLayoutCriticalSetting};
 
 // Return `std::nullopt` if this version of QLever can read an index with the
 // given `configuration` as far as the critical settings are concerned, and a

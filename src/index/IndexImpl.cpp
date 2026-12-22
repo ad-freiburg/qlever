@@ -1731,6 +1731,11 @@ void IndexImpl::writeConfiguration() const {
   auto configuration = configurationJson_;
   configuration["git-hash"] =
       *qlever::version::gitShortHashWithoutLinking.wlock();
+  // Record the layout of the `Id`s of this version of QLever, which is also the
+  // layout of a loaded index (see `checkIndexFormatVersion`). It has to be set
+  // before the index format version, which depends on the critical settings.
+  qlever::setCriticalSetting(configuration, qlever::idLayoutCriticalSetting,
+                             qlever::currentIdLayout);
   configuration["index-format-version"] =
       qlever::indexFormatVersionForConfiguration(configuration);
   // Record the encoding of the geo points, which is the encoding of the index
