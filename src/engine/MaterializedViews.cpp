@@ -19,6 +19,7 @@
 #include <optional>
 #include <stdexcept>
 
+#include "backports/StartsWithAndEndsWith.h"
 #include "backports/filesystem.h"
 #include "engine/MaterializedViewsQueryAnalysis.h"
 #include "engine/QueryExecutionContext.h"
@@ -681,16 +682,40 @@ bool MaterializedViewsManager::isViewLoaded(const std::string& name) const {
 }
 
 // _____________________________________________________________________________
-bool MaterializedViewsManager::hasLoadedViews() const {
-  return !loadedViews_.rlock()->views_.empty();
-}
-
-// _____________________________________________________________________________
 std::vector<ql::filesystem::path> MaterializedViewsManager::viewFilesOnDisk(
     const ql::filesystem::path& onDiskBase) {
   // View files are named `<base>.view.<name>...`, so let the shared helper
   // enumerate the files with that infix in the directory of `onDiskBase`.
   return qlever::util::filesWithBaseNameAndSuffix(onDiskBase, VIEW_FILE_INFIX);
+}
+
+// _____________________________________________________________________________
+std::vector<std::pair<std::string, std::optional<std::string>>>
+MaterializedViewsManager::viewNamesAndQueriesOnDisk(
+    const ql::filesystem::path& onDiskBase) {
+  // Each view has exactly one file `<base>.view.<name>.viewinfo.json`, and the
+  // part before `<name>` is the same for all views.
+  size_t prefixLength =
+      MaterializedView::getFilenameBase(onDiskBase.filename().string(), "")
+          .size();
+  std::vector<std::pair<std::string, std::optional<std::string>>> result;
+  for (const auto& file : viewFilesOnDisk(onDiskBase)) {
+    std::string filename = file.filename().string();
+    if (!ql::ends_with(filename, VIEW_INFO_SUFFIX)) {
+      continue;
+    }
+    std::string name = filename.substr(
+        prefixLength, filename.size() - prefixLength - VIEW_INFO_SUFFIX.size());
+    nlohmann::json viewInfoJson;
+    ad_utility::makeIfstream(file.string()) >> viewInfoJson;
+    std::optional<std::string> query;
+    if (viewInfoJson.contains("query")) {
+      query = viewInfoJson.at("query").get<std::string>();
+    }
+    result.emplace_back(std::move(name), std::move(query));
+  }
+  ql::ranges::sort(result);
+  return result;
 }
 
 // _____________________________________________________________________________

@@ -1422,7 +1422,7 @@ TEST(LibQlever, loadFromCompressedBlobFile) {
   auto snapshot = qlever.indexAndViewsSnapshot();
   AD_EXPECT_THROW_WITH_MESSAGE(
       (void)qlever.rebuildIndexToDisk(
-          snapshot->index_,
+          snapshot->index_, snapshot->materializedViewsManager_,
           IndexSwapConfig{"oldSource", "newSource", "oldTarget", "newTarget"},
           std::make_shared<ad_utility::CancellationHandle<>>()),
       HasSubstr("An index rebuild is not supported"));
