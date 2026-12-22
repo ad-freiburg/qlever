@@ -11,6 +11,7 @@
 #include <absl/strings/str_cat.h>
 #include <absl/strings/str_split.h>
 #include <gmock/gmock.h>
+#include <zstd.h>
 
 #include <fstream>
 #include <iostream>
@@ -24,6 +25,7 @@
 #include "../../util/GTestHelpers.h"
 #include "backports/algorithm.h"
 #include "backports/filesystem.h"
+#include "libqlever/BlobCompression.h"
 #include "libqlever/NamedCachedQueryBlobManager.h"
 #include "libqlever/Qlever.h"
 #include "libqlever/blobDiff/BlobDiff.h"
@@ -329,6 +331,7 @@ TEST(BlobDiffProducer, weeklyStepsAreSelfConsistentAndEquivalentToFreshBuilds) {
   EXPECT_THAT(description,
               HasSubstr("The diff probably yields this blob (same size)."));
   EXPECT_THAT(description, HasSubstr("checksums: none"));
+  EXPECT_THAT(description, HasSubstr("compressed with level 1"));
   EXPECT_THAT(BlobDiffProducer::inspect(weeks.blobs_[2],
                                         ql::span<const char>{weeks.diffs_[3]}),
               HasSubstr("The diff probably applies to this blob (same size)."));
@@ -467,18 +470,20 @@ TEST(BlobDiffProducer, diffBetweenSkipsWeeks) {
   EXPECT_THAT(checked.statistics_, HasSubstr("checksums: crc32c"));
   EXPECT_EQ(applyOrFail(weeks.blobs_[3], checked.diffFile_), weeks.blobs_[1]);
 
-  // Blobs that cannot be decompressed, or a target that is not compressed with
-  // the compression level of the config, are rejected.
+  // Blobs that cannot be decompressed, or a target without a blob index, are
+  // rejected.
   std::vector<char> garbage(200, 'x');
   EXPECT_ANY_THROW(
       BlobDiffProducer::diffBetween(config, garbage, weeks.blobs_[1]));
   EXPECT_ANY_THROW(
       BlobDiffProducer::diffBetween(config, weeks.blobs_[1], garbage));
-  auto otherLevel = NamedCachedQueryBlobManager::compressBlob(
-      decompress(weeks.blobs_[1]), 19);
+  auto withoutIndex =
+      NamedCachedQueryBlobManager::compressBlob(decompress(weeks.blobs_[1]));
+  withoutIndex.resize(
+      ZSTD_findFrameCompressedSize(withoutIndex.data(), withoutIndex.size()));
   AD_EXPECT_THROW_WITH_MESSAGE(
-      BlobDiffProducer::diffBetween(config, weeks.blobs_[0], otherLevel),
-      HasSubstr("does not yield the target compressed blob byte for byte"));
+      BlobDiffProducer::diffBetween(config, weeks.blobs_[0], withoutIndex),
+      HasSubstr("no blob index"));
 }
 
 // Test that a literal that only changes its lexical form but not its value is
@@ -728,13 +733,14 @@ TEST(BlobDiffProducer, stateDirectoryBookkeeping) {
   EXPECT_EQ(sameConfig.fingerprint(), config.fingerprint());
   auto changed = BlobDiffProducer::step(sameConfig, snapshotFile(3), stateDir);
   EXPECT_EQ(applyOrFail(next.blob_, changed.diffFile_, 5), changed.blob_);
-  // The new blob is compressed with the level of the config.
-  EXPECT_EQ(changed.blob_, NamedCachedQueryBlobManager::compressBlob(
-                               decompress(changed.blob_), 5));
+  auto index = blobCompression::readBlobIndex(changed.blob_);
+  ASSERT_TRUE(index.has_value());
+  EXPECT_EQ(index->encoding_.compressionLevel_, 5);
   auto description = BlobDiffProducer::inspect(
       changed.blob_, ql::span<const char>{changed.diffFile_});
   EXPECT_THAT(description, HasSubstr("The diff yields this blob."));
   EXPECT_THAT(description, HasSubstr("checksums: sha256"));
+  EXPECT_THAT(description, HasSubstr("compressed with level 5"));
   // With checksums, `inspect` also recognizes the base of the diff for sure,
   // and a blob with the same size as the target, but a different content, is
   // recognized as unrelated.
