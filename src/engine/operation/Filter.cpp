@@ -27,14 +27,16 @@ size_t Filter::getResultWidth() const { return _subtree->getResultWidth(); }
 // _____________________________________________________________________________
 Filter::Filter(QueryExecutionContext* qec,
                std::shared_ptr<QueryExecutionTree> subtree,
-               sparqlExpression::SparqlExpressionPimpl expression)
+               sparqlExpression::SparqlExpressionPimpl expression,
+               bool prefilterSubtree)
     : Operation(qec),
       _subtree(std::move(subtree)),
       _expression{std::move(expression)} {
   _subtree = ExistsJoin::addExistsJoinsToSubtree(
       _expression, std::move(_subtree), getExecutionContext(),
       cancellationHandle());
-  if (getRuntimeParameter<&RuntimeParameters::enablePrefilterOnIndexScans_>()) {
+  if (prefilterSubtree &&
+      getRuntimeParameter<&RuntimeParameters::enablePrefilterOnIndexScans_>()) {
     setPrefilterExpressionForChildren();
   }
 }

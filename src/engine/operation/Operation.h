@@ -242,14 +242,9 @@ class Operation : public std::enable_shared_from_this<Operation> {
   //   - the operation is not deterministic (see `isDeterministic()`), because
   //     such a result could never be retrieved anyway: its cache key is either
   //     unique per instantiation, or the operation is not meant to be reused;
-  //   - `disableStoringInCache()` was called on this operation;
-  //   - `resultDoesMatchCacheKey()` returns `false`, i.e. the operation only
-  //     returns a subset of the actual result associated with its cache key
-  //     because it has been constrained by a parent operation (e.g. an
-  //     `IndexScan` that has been prefiltered by another operation which it is
-  //     joined with).
+  //   - `disableStoringInCache()` was called on this operation.
   virtual bool canResultBeCached() const final {
-    return resultDoesMatchCacheKey() && canResultBeCached_ && isDeterministic();
+    return canResultBeCached_ && isDeterministic();
   }
 
   // After calling this function, `canResultBeCached()` will return `false` (see
@@ -257,16 +252,6 @@ class Operation : public std::enable_shared_from_this<Operation> {
   virtual void disableStoringInCache() final { canResultBeCached_ = false; }
 
  private:
-  // Return whether the result produced by this `Operation` actually matches the
-  // result associated with its cache key. This is `true` for almost all
-  // operations, but `false` e.g. for an `IndexScan` that has been prefiltered
-  // by a parent operation: such a scan shares the cache key of the unfiltered
-  // scan but only produces a subset of its result, so storing it would poison
-  // the cache entry for the full scan. This is independent of
-  // `disableStoringInCache()` and of `isDeterministic()`; see
-  // `canResultBeCached()` for how the three are combined.
-  virtual bool resultDoesMatchCacheKey() const { return true; }
-
   // Per-class component of `isDeterministic()`. Return true iff this specific
   // operation (ignoring children) is deterministic. Override and return false
   // for operations that evaluate non-deterministic expressions (BIND/FILTER
