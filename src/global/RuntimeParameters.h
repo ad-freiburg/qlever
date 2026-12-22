@@ -211,7 +211,8 @@ struct RuntimeParameters {
   //
   // NOTE 1: This is experimental and therefore disabled by default. With a
   // condition, the `OptionalJoin` is only lazy if it has a single join column
-  // without UNDEF, otherwise it is computed fully materialized.
+  // without UNDEF or if it uses the `IndexNestedLoopJoin`. Otherwise, it is
+  // computed fully materialized.
   //
   // NOTE 2: Also if this is set, the condition of an OPTIONAL that shares no
   // variable with the patterns before it, and a FILTER of the condition that is

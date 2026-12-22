@@ -8,6 +8,7 @@
 #include "engine/AddCombinedRowToTable.h"
 #include "engine/JoinHelpers.h"
 #include "engine/JoinWithIndexScanHelpers.h"
+#include "engine/OptionalJoinConditionEvaluator.h"
 #include "engine/OptionalJoinConditionFilter.h"
 #include "engine/operation/ColumnStrippingHelpers.h"
 #include "engine/operation/IndexScan.h"
@@ -714,12 +715,8 @@ bool OptionalJoin::isIndexNestedLoopJoinSuitable() const {
                                                             _right);
   };
   // This algorithm only works well if the left side is smaller and we can avoid
-  // sorting the right side. It currently doesn't support undef. A condition is
-  // only supported by `optionalJoin`.
-  //
-  // TODO<ninofrey> Support a condition in the index nested loop join.
-  return !condition_.has_value() &&
-         std::dynamic_pointer_cast<Sort>(_right->getRootOperation()) &&
+  // sorting the right side. It currently doesn't support undef.
+  return std::dynamic_pointer_cast<Sort>(_right->getRootOperation()) &&
          _left->getSizeEstimate() <= _right->getSizeEstimate() &&
          alwaysDefined();
 }
@@ -741,10 +738,32 @@ std::optional<Result> OptionalJoin::tryIndexNestedLoopJoinIfSuitable(
   // This algorithm doesn't produce sorted output
   AD_CORRECTNESS_CHECK(resultSortedOn().empty());
 
+  // If there is a condition, pass a function to the join that evaluates it. The
+  // join calls this function each time it has appended joined rows to a
+  // `table`. The new rows start at `beginIdx`. For each of them, the function
+  // returns whether the condition holds. The join then removes the rows for
+  // which it doesn't hold.
+  //
+  // NOTE 1: The rows have the columns from `columnsOfJoinedRows`. The zipper
+  // join writes the same columns, so both can use the same evaluator.
+  //
+  // NOTE 2: The evaluator only stores a reference to the `condition_`. If the
+  // result is lazy, this operation has to stay alive until the result is
+  // consumed. The same holds for the lazy result of `lazyOptionalJoin`.
+  ::joinAlgorithms::indexNestedLoop::detail::EvaluateCondition
+      evaluateCondition;
+  if (condition_.has_value()) {
+    evaluateCondition = [evaluator = makeConditionEvaluator()](
+                            const IdTable& table, size_t beginIdx) {
+      return evaluator.evaluate(table, beginIdx);
+    };
+  }
+
   auto lazyResult =
       std::move(nestedLoopJoin)
           .computeOptionalJoin(!requestLaziness, getResultWidth(),
-                               _right->getResultWidth(), keepJoinColumns_);
+                               _right->getResultWidth(), keepJoinColumns_,
+                               std::move(evaluateCondition));
   return requestLaziness
              ? Result{std::move(lazyResult), resultSortedOn()}
              : Result{ad_utility::getSingleElement(std::move(lazyResult)),
@@ -830,18 +849,25 @@ void OptionalJoin::setConditionFilterSortedByJoinValue(
 template <typename Filter, typename... ExtraArgs>
 std::unique_ptr<Filter> OptionalJoin::makeConditionFilter(
     ExtraArgs... extraArgs) const {
+  return std::make_unique<Filter>(makeConditionEvaluator(), extraArgs...);
+}
+
+// _____________________________________________________________________________
+OptionalJoinConditionEvaluator OptionalJoin::makeConditionEvaluator() const {
   AD_CORRECTNESS_CHECK(condition_.has_value());
-  // The condition is evaluated on the rows that the join algorithms write,
-  // before `permutationResult()` is applied, so the columns of the variables
-  // are mapped to this order.
+  return OptionalJoinConditionEvaluator{
+      *getExecutionContext(), condition_.value(), columnsOfJoinedRows(),
+      cancellationHandle(), allocator()};
+}
+
+// _____________________________________________________________________________
+VariableToColumnMap OptionalJoin::columnsOfJoinedRows() const {
   const auto mapping = getJoinColumnMapping();
   VariableToColumnMap columns = computeVariableToColumnMap();
   for (auto& info : columns | ql::views::values) {
     info.columnIndex_ = mapping.permutationResult().at(info.columnIndex_);
   }
-  return std::make_unique<Filter>(*getExecutionContext(), condition_.value(),
-                                  std::move(columns), extraArgs...,
-                                  cancellationHandle(), allocator());
+  return columns;
 }
 
 // _____________________________________________________________________________

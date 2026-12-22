@@ -7,6 +7,7 @@
 
 #include <gtest/gtest_prod.h>
 
+#include <functional>
 #include <vector>
 
 #include "engine/CallFixedSize.h"
@@ -65,40 +66,79 @@ struct RightFiller {
   static constexpr bool isFull() { return false; }
 };
 
+// A function that evaluates the condition of an OPTIONAL on the rows of
+// `table`, starting at row `beginIdx`. It returns one value for each of these
+// rows, which is true if the condition holds for the row. The `table` has the
+// same columns as the result of the join.
+//
+// NOTE: This is a function and not an `OptionalJoinConditionEvaluator`, so that
+// the join algorithm doesn't depend on how the condition is evaluated.
+using EvaluateCondition =
+    std::function<std::vector<char>(const IdTable& table, size_t beginIdx)>;
+
 // Helper class for `IndexNestedLoopJoin::matchLeft` tracks matches to be used
 // by `OptionalJoin`.
+//
+// The `OptionalJoin` can have a condition. Then a left and a right row only
+// match if the condition holds for the joined row.
+//
+// NOTE: The left rows without a match are added at the very end, see
+// `materializeMissing`. Until then, we only have to remember for each left row
+// whether it has a match.
 struct Adder {
-  std::vector<std::array<size_t, 2>> matchingPairs_;
+  // The pairs that were found, but are not yet written to the result. Each pair
+  // consists of the index of a left row and the index of a right row.
+  //
+  // NOTE: The number of pairs is limited. No more right rows are matched once
+  // there are `CHUNK_SIZE` pairs, see `isFull`. The last right row can exceed
+  // this limit, but it has at most one pair with each left row.
+  ad_utility::VectorWithMemoryLimit<std::array<size_t, 2>> matchingPairs_;
   // Should conceptually be bool, but doesn't allow the compiler to use
   // memset in `matchLeft`.
   ad_utility::VectorWithMemoryLimit<char> missingIndices_;
   ad_utility::SharedCancellationHandle cancellationHandle_;
   size_t numJoinColumns_;
   bool keepJoinColumns_;
+  // Evaluates the condition. Empty if the `OptionalJoin` has no condition.
+  EvaluateCondition evaluateCondition_;
 
   explicit Adder(size_t size,
                  const ad_utility::AllocatorWithLimit<char>& allocator,
                  ad_utility::SharedCancellationHandle cancellationHandle,
-                 size_t numJoinColumns, bool keepJoinColumns)
-      : missingIndices_(size, true, allocator),
+                 size_t numJoinColumns, bool keepJoinColumns,
+                 EvaluateCondition evaluateCondition)
+      : matchingPairs_(allocator.as<std::array<size_t, 2>>()),
+        missingIndices_(size, true, allocator),
         cancellationHandle_{std::move(cancellationHandle)},
         numJoinColumns_{numJoinColumns},
-        keepJoinColumns_{keepJoinColumns} {}
+        keepJoinColumns_{keepJoinColumns},
+        evaluateCondition_{std::move(evaluateCondition)} {}
 
   AD_ALWAYS_INLINE void track(size_t offset, size_t size, size_t rightIndex) {
     for (size_t i = 0; i < size; i++) {
       matchingPairs_.push_back({offset + i, rightIndex});
     }
-    ql::ranges::fill(missingIndices_.begin() + offset,
-                     missingIndices_.begin() + offset + size, false);
+    // With a condition, we don't know yet which of the pairs match. This is
+    // checked in `keepPairsWithCondition`.
+    if (!evaluateCondition_) {
+      ql::ranges::fill(missingIndices_.begin() + offset,
+                       missingIndices_.begin() + offset + size, false);
+    }
   }
 
-  // Return false, so that `matchLeft` never stops early and all pairs of a
-  // block of the right input (or of all of it) are collected at once.
-  static constexpr bool isFull() { return false; }
+  // Return true if there are at least `CHUNK_SIZE` pairs. Then `matchLeft`
+  // stops, and the pairs are written to the result before it continues.
+  //
+  // NOTE: This saves memory. Without this limit, all pairs of a large right
+  // input would be stored at once. With a condition, the result would also
+  // contain the rows of all these pairs before any of them are removed.
+  bool isFull() const {
+    return matchingPairs_.size() >= qlever::joinHelpers::CHUNK_SIZE;
+  }
 
-  // Turn collected indices in `matchingPairs_` and write them into an actual
-  // result table and clear `matchingPairs_` afterwards.
+  // Append a row to the `result` for each of the `matchingPairs_`, and clear
+  // the `matchingPairs_` afterwards. If there is a condition, remove the rows
+  // for which it doesn't hold, see `keepPairsWithCondition`.
   void materializeTables(IdTable& result, IdTableView<0> left,
                          IdTableView<0> right) {
     size_t originalSize = result.size();
@@ -129,7 +169,27 @@ struct Adder {
       cancellationHandle_->throwIfCancelled();
       ++resultColIdx;
     }
+    if (evaluateCondition_) {
+      keepPairsWithCondition(result, originalSize);
+    }
     matchingPairs_.clear();
+  }
+
+  // Evaluate the condition on the rows of `result`, starting at row `beginIdx`.
+  // Remove the rows for which it doesn't hold. For each row that is kept, mark
+  // its left row as matched.
+  //
+  // These rows have to be the ones for the `matchingPairs_`, in the same order.
+  void keepPairsWithCondition(IdTable& result, size_t beginIdx) {
+    std::vector<char> conditionHolds = evaluateCondition_(result, beginIdx);
+    AD_CORRECTNESS_CHECK(conditionHolds.size() == matchingPairs_.size());
+    for (const auto& [pair, holds] :
+         ::ranges::views::zip(matchingPairs_, conditionHolds)) {
+      if (holds) {
+        missingIndices_[pair[0]] = false;
+      }
+    }
+    result.keepOnlyRows(beginIdx, conditionHolds);
   }
 
   // Scan `missingIndices_` for indices that haven't found a match so far and
@@ -400,15 +460,19 @@ class IndexNestedLoopJoin {
   }
 
  public:
-  // Main function for OPTIONAL operation.
-  Result::LazyResult computeOptionalJoin(bool yieldOnce, size_t resultWidth,
-                                         size_t numColsRight,
-                                         bool keepJoinColumns) && {
+  // Main function for OPTIONAL operation. `evaluateCondition` is empty if the
+  // OPTIONAL has no condition, see `detail::EvaluateCondition`.
+  Result::LazyResult computeOptionalJoin(
+      bool yieldOnce, size_t resultWidth, size_t numColsRight,
+      bool keepJoinColumns, detail::EvaluateCondition evaluateCondition) && {
     AD_CONTRACT_CHECK(leftResult_->isFullyMaterialized());
     detail::Adder matchTracker{
         leftResult_->idTableView().size(),
         leftResult_->idTableView().getAllocator().as<char>(),
-        cancellationHandle_, joinColumns_.size(), keepJoinColumns};
+        cancellationHandle_,
+        joinColumns_.size(),
+        keepJoinColumns,
+        std::move(evaluateCondition)};
     return ad_utility::callFixedSizeVi(
         static_cast<int>(joinColumns_.size()),
         [this, &matchTracker, yieldOnce, resultWidth, numColsRight,
