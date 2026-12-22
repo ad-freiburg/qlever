@@ -4,6 +4,7 @@
 
 #include "index/IdTableUtils.h"
 
+#include "backports/three_way_comparison.h"
 #include "engine/CallFixedSize.h"
 #ifdef QLEVER_USE_SPLIT_LAYOUT
 #include "engine/idTable/splitLayout/IdColumnAlgorithms.h"
@@ -16,6 +17,8 @@
 // `sortCols`.
 void IdTableUtils::sort(IdTable& idTable, ql::span<const ColumnIndex> sortCols,
                         const SortConfig& sortConfig) {
+  AD_CORRECTNESS_CHECK(!sortCols.empty());
+
   size_t width = idTable.numColumns();
 
   // Instantiate specialized comparison lambdas for one and two sort columns
@@ -49,13 +52,15 @@ void IdTableUtils::sort(IdTable& idTable, ql::span<const ColumnIndex> sortCols,
           IdTableUtils::sort<numColumns>(&idTable, col, sortConfig);
         });
   } else if (sortCols.size() == 2) {
+    // Compare the first column via `compareThreeWay`, which is a single
+    // comparison, while `!=` followed by `<` is two of them.
     auto comparison = [c0 = sortCols[0], c1 = sortCols[1]](const auto& row1,
                                                            const auto& row2) {
-      if (row1[c0] != row2[c0]) {
-        return row1[c0] < row2[c0];
-      } else {
-        return row1[c1] < row2[c1];
+      auto order = ql::compareThreeWay(row1[c0], row2[c0]);
+      if (order != 0) {
+        return order < 0;
       }
+      return row1[c1] < row2[c1];
     };
     ad_utility::callFixedSizeVi(
         idTable.numColumns(),
@@ -63,13 +68,17 @@ void IdTableUtils::sort(IdTable& idTable, ql::span<const ColumnIndex> sortCols,
           IdTableUtils::sort<numColumns>(&idTable, comparison, sortConfig);
         });
   } else {
+    // Compare all but the last column via `compareThreeWay`, which is a single
+    // comparison per column, while `!=` followed by `<` is two of them.
     auto comparison = [&sortCols](const auto& row1, const auto& row2) {
-      for (auto& col : sortCols) {
-        if (row1[col] != row2[col]) {
-          return row1[col] < row2[col];
+      for (auto col : sortCols.first(sortCols.size() - 1)) {
+        auto order = ql::compareThreeWay(row1[col], row2[col]);
+        if (order != 0) {
+          return order < 0;
         }
       }
-      return false;
+      const auto lastCol = sortCols.back();
+      return row1[lastCol] < row2[lastCol];
     };
     ad_utility::callFixedSizeVi(
         idTable.numColumns(),

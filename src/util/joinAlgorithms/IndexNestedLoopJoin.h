@@ -264,6 +264,29 @@ class IndexNestedLoopJoin {
  private:
   FRIEND_TEST(IndexNestedLoopJoin, matchLeftStopsEarlyAndResumes);
 
+  // Like `ql::ranges::equal_range(begin, end, id)`, but with one three-way
+  // comparison per step instead of the two calls `*mid < id` and `id < *mid`,
+  // which GCC does not merge into one comparison of the bits.
+  template <typename It>
+  static ql::ranges::subrange<It> equalRange(It begin, It end, Id id) {
+    auto count = end - begin;
+    while (count > 0) {
+      auto half = count / 2;
+      It mid = begin + half;
+      auto order = ql::compareThreeWay(*mid, id);
+      if (order < 0) {
+        begin = mid + 1;
+        count -= half + 1;
+      } else if (order > 0) {
+        count = half;
+      } else {
+        return {ql::ranges::lower_bound(begin, mid, id),
+                ql::ranges::upper_bound(mid + 1, begin + count, id)};
+      }
+    }
+    return {begin, begin};
+  }
+
   // Check which entries in `rightTable` match entries in `leftTable`, and
   // write for the matching row indices on the left the value `true` into
   // `matchTracker`. The `rightTable` might be a large, fully materialized
@@ -293,8 +316,8 @@ class IndexNestedLoopJoin {
                ::ranges::views::zip(rightRow, leftColumns)) {
             AD_EXPENSIVE_CHECK(!rightId.isUndefined());
             auto currentStart = leftCol.begin() + leftOffset;
-            auto subrange = ql::ranges::equal_range(
-                currentStart, currentStart + leftSize, rightId, std::less{});
+            auto subrange =
+                equalRange(currentStart, currentStart + leftSize, rightId);
             leftSize = ql::ranges::size(subrange);
             if (subrange.empty()) {
               break;

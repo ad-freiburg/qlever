@@ -57,6 +57,12 @@ using qlever::bitwiseRowComparison::pickBitsOfColumns;
 // `ADDITIONAL_COLUMN_GRAPH_ID` only (it ignores the column `c0Idx` as well as
 // any payload columns). The comparison is performed on the bits of the `Id`s,
 // see `pickBitsOfColumns` above.
+//
+// NOTE: This comparator deliberately does not declare `rowMajorKeyColumns` (see
+// `ad_utility::rowMajorSort::hasRowMajorKeyColumns`). The twin sorters of the
+// chunkwise permutation writer sort their blocks serially, but on all threads
+// at the same time. The row-major sort is then slower, because it is limited by
+// the memory bandwidth.
 struct ComparatorForConstCol0 {
   template <typename A, typename B>
   constexpr bool operator()(const A& a, const B& b) const {
