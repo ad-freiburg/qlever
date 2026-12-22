@@ -738,16 +738,18 @@ std::optional<Result> OptionalJoin::tryIndexNestedLoopJoinIfSuitable(
   // This algorithm doesn't produce sorted output
   AD_CORRECTNESS_CHECK(resultSortedOn().empty());
 
-  // If there is a condition, evaluate it on the joined rows of the
-  // `IndexNestedLoopJoin`.
+  // If there is a condition, pass a function to the join that evaluates it. The
+  // join calls this function each time it has appended joined rows to a
+  // `table`. The new rows start at `beginIdx`. For each of them, the function
+  // returns whether the condition holds. The join then removes the rows for
+  // which it doesn't hold.
   //
-  // NOTE 1: These rows have the same columns as those of an
-  // `AddCombinedRowToIdTable`, so the evaluator is the same as in the filters
-  // of `optionalJoin`.
+  // NOTE 1: The rows have the columns from `columnsOfJoinedRows`. The zipper
+  // join writes the same columns, so both can use the same evaluator.
   //
-  // NOTE 2: The evaluator refers to the `condition_`. So with a lazy result,
-  // this operation has to stay alive until the result is consumed, as for the
-  // lazy result of `lazyOptionalJoin`, which captures `this`.
+  // NOTE 2: The evaluator only stores a reference to the `condition_`. If the
+  // result is lazy, this operation has to stay alive until the result is
+  // consumed. The same holds for the lazy result of `lazyOptionalJoin`.
   ::joinAlgorithms::indexNestedLoop::detail::EvaluateCondition
       evaluateCondition;
   if (condition_.has_value()) {
@@ -847,8 +849,7 @@ void OptionalJoin::setConditionFilterSortedByJoinValue(
 template <typename Filter, typename... ExtraArgs>
 std::unique_ptr<Filter> OptionalJoin::makeConditionFilter(
     ExtraArgs... extraArgs) const {
-  return std::make_unique<Filter>(makeConditionEvaluator(), extraArgs...,
-                                  allocator());
+  return std::make_unique<Filter>(makeConditionEvaluator(), extraArgs...);
 }
 
 // _____________________________________________________________________________

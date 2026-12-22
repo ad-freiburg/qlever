@@ -106,10 +106,10 @@ std::unique_ptr<OptionalJoinConditionFilter> makeFilter(
   switch (variant) {
     case Variant::InOrder:
       return std::make_unique<OptionalJoinConditionFilterInOrder>(
-          std::move(evaluator), makeAllocator());
+          std::move(evaluator));
     case Variant::SortedByJoinValue:
       return std::make_unique<OptionalJoinConditionFilterSortedByJoinValue>(
-          std::move(evaluator), 1, makeAllocator());
+          std::move(evaluator), 1);
     default:
       return nullptr;
   }

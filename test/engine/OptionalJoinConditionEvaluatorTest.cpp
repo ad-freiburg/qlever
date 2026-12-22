@@ -12,6 +12,7 @@
 
 #include <gmock/gmock.h>
 
+#include "../util/GTestHelpers.h"
 #include "../util/IdTableHelpers.h"
 #include "../util/IndexTestHelpers.h"
 #include "../util/ParsedQueryTestHelpers.h"
@@ -70,4 +71,25 @@ TEST(OptionalJoinConditionEvaluator, errorMeansConditionDoesNotHold) {
   auto evaluator = makeEvaluator(condition);
   auto table = makeIdTableFromVector({{1, 10, U}, {1, 10, 15}}, IntId);
   EXPECT_THAT(evaluator.evaluate(table, 0), ElementsAre(0, 1));
+}
+
+// Test that the `table` can have a column that belongs to no variable.
+//
+// NOTE: This happens, for example, if a subquery doesn't select a variable.
+TEST(OptionalJoinConditionEvaluator, columnWithoutVariable) {
+  auto condition = parseExpression("?y < ?z");
+  auto evaluator = makeEvaluator(condition);
+  auto table = makeIdTableFromVector({{1, 10, 5, 7}, {1, 10, 15, 7}}, IntId);
+  EXPECT_THAT(evaluator.evaluate(table, 0), ElementsAre(0, 1));
+}
+
+// Test that `evaluate` throws if the `table` has no column for one of the
+// variables.
+TEST(OptionalJoinConditionEvaluator, throwIfColumnIsMissing) {
+  auto condition = parseExpression("?y < ?z");
+  auto evaluator = makeEvaluator(condition);
+  auto table = makeIdTableFromVector({{1, 10}}, IntId);
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      evaluator.evaluate(table, 0),
+      ::testing::HasSubstr("info.columnIndex_ < table.numColumns()"));
 }

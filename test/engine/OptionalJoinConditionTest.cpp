@@ -597,11 +597,11 @@ TEST(OptionalJoinWithCondition, indexNestedLoopJoinWithLazyRightInput) {
                           ElementsAre(Row{I(3), I(30), U})));
 }
 
-// Test that the `IndexNestedLoopJoin` marks a left row as matched if its only
-// match is in a later chunk, when the right input has more than `CHUNK_SIZE`
-// pairs, so that the matching stops and the pairs found so far are written and
-// filtered several times. This is checked for a right input that is a single
-// block and for one that is fully materialized.
+// Test that the `IndexNestedLoopJoin` finds the match of a left row also if it
+// comes after more than `CHUNK_SIZE` other pairs.
+//
+// NOTE: The join then stops several times to write and filter the pairs found
+// so far. The right input is a single lazy block or fully materialized.
 TEST(OptionalJoinWithCondition, indexNestedLoopJoinSeveralChunks) {
   // Left: `?x = ?y = k` for `k < 1'000`. Right: `?x = i % 1'000` and
   // `?z = i / 1'000` for `i < 250'000`, in this order. So each left row has

@@ -10,26 +10,23 @@
 #ifndef QLEVER_SRC_ENGINE_OPTIONALJOINCONDITIONEVALUATOR_H
 #define QLEVER_SRC_ENGINE_OPTIONALJOINCONDITIONEVALUATOR_H
 
+#include <cstddef>
 #include <vector>
 
 #include "engine/VariableToColumnMap.h"
 #include "engine/idTable/IdTable.h"
 #include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
+#include "global/Id.h"
 #include "util/AllocatorWithLimit.h"
 #include "util/CancellationHandle.h"
 
 class QueryExecutionContext;
 
-// Evaluates the condition of an `OptionalJoin` (the FILTERs of the OPTIONAL
-// group that use variables from the left, see `isPartOfOptionalJoinCondition`)
-// on the rows that the join writes for the pairs of a left and a right row.
+// Evaluates the condition of an `OptionalJoin` (from the FILTERs inside the
+// OPTIONAL, see `isPartOfOptionalJoinCondition`) on the rows the join writes.
 //
-// NOTE: This only says for which rows the condition holds. Which rows stay in
-// the result, and when a left row gets its row with UNDEF, depends on the order
-// in which the join writes the rows and is decided by the
-// `OptionalJoinConditionFilter`. The `IndexNestedLoopJoin` uses an evaluator
-// without a filter, because it adds the left rows without a match only at the
-// end.
+// NOTE: This class only says for which rows the condition holds. It doesn't
+// remove any rows, and it doesn't add the left rows without a match.
 class OptionalJoinConditionEvaluator {
   const QueryExecutionContext& qec_;
   // Several FILTERs are combined with `&&`. The object this reference refers
@@ -51,9 +48,14 @@ class OptionalJoinConditionEvaluator {
 
   // Return for each row in `[beginIdx, table.size())` of `table` whether the
   // condition holds for it, that is, whether its effective boolean value is
-  // `true` (not `false` or an error). The columns of `table` are the
-  // `columns_`.
+  // `true` (not `false` or an error). The columns of `table` have to be those
+  // of the `columns` that were passed to the constructor.
   std::vector<char> evaluate(const IdTable& table, size_t beginIdx) const;
+
+  // The allocator that was passed to the constructor.
+  const ad_utility::AllocatorWithLimit<Id>& allocator() const {
+    return allocator_;
+  }
 };
 
 #endif  // QLEVER_SRC_ENGINE_OPTIONALJOINCONDITIONEVALUATOR_H

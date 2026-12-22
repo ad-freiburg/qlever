@@ -215,8 +215,7 @@ Result::IdTableVocabPair OptionalJoinWithoutJoinColumns::joinInputs(
   rowAdder.setRowFilter(std::make_unique<OptionalJoinConditionFilterInOrder>(
       OptionalJoinConditionEvaluator{*getExecutionContext(), condition_,
                                      computeVariableToColumnMap(),
-                                     cancellationHandle(), allocator()},
-      allocator()));
+                                     cancellationHandle(), allocator()}));
 
   auto allColumns = [](size_t numColumns) {
     return ::ranges::to_vector(

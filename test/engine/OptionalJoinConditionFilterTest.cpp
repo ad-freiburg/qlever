@@ -95,13 +95,13 @@ std::unique_ptr<OptionalJoinConditionFilter> makeFilter(
   switch (order) {
     case Order::LeftRowsInOrder:
       return std::make_unique<OptionalJoinConditionFilterInOrder>(
-          std::move(evaluator), makeAllocator());
+          std::move(evaluator));
     case Order::SortedByJoinValue:
       return std::make_unique<OptionalJoinConditionFilterSortedByJoinValue>(
-          std::move(evaluator), 1, makeAllocator());
+          std::move(evaluator), 1);
     default:
       return std::make_unique<OptionalJoinConditionFilterOutOfOrder>(
-          std::move(evaluator), makeAllocator());
+          std::move(evaluator));
   }
 }
 
@@ -722,7 +722,7 @@ struct FilterOnRowAdderWithTwoJoinColumns {
         std::make_unique<OptionalJoinConditionFilterSortedByJoinValue>(
             makeEvaluator(condition_, std::move(columns),
                           std::make_shared<ad_utility::CancellationHandle<>>()),
-            2, makeAllocator()));
+            2));
   }
 };
 
@@ -784,7 +784,7 @@ TEST(OptionalJoinConditionFilter, sortedByJoinValueThrowIfNoJoinColumn) {
       OptionalJoinConditionFilterSortedByJoinValue(
           makeEvaluator(parseExpression("?y < ?z"), xyzColumns(),
                         std::make_shared<ad_utility::CancellationHandle<>>()),
-          0, makeAllocator()),
+          0),
       ::testing::HasSubstr("numJoinColumns_ > 0"));
 }
 
@@ -845,7 +845,7 @@ TEST(OptionalJoinConditionFilter, candidatesKeepTheirLocalVocab) {
   auto condition = parseExpression("?y < ?z");
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
   auto filter = std::make_unique<OptionalJoinConditionFilterOutOfOrder>(
-      makeEvaluator(condition, xyvzColumns(), handle), makeAllocator());
+      makeEvaluator(condition, xyvzColumns(), handle));
   ad_utility::AddCombinedRowToIdTable rowAdder{1, IdTable{4, makeAllocator()},
                                                handle, true, 1};
   rowAdder.setRowFilter(std::move(filter));
@@ -882,7 +882,7 @@ TEST(OptionalJoinConditionFilter, sortedByJoinValueInsertedRowsKeepLocalVocab) {
   auto condition = parseExpression("?y < ?z");
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
   auto filter = std::make_unique<OptionalJoinConditionFilterSortedByJoinValue>(
-      makeEvaluator(condition, xyvzColumns(), handle), 1, makeAllocator());
+      makeEvaluator(condition, xyvzColumns(), handle), 1);
   ad_utility::AddCombinedRowToIdTable rowAdder{1, IdTable{4, makeAllocator()},
                                                handle, true, 1};
   rowAdder.setRowFilter(std::move(filter));
@@ -923,7 +923,7 @@ TEST(OptionalJoinConditionFilter, sortedByJoinValueLocalVocabDoesNotGrow) {
   auto condition = parseExpression("?y < ?z");
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
   auto filter = std::make_unique<OptionalJoinConditionFilterSortedByJoinValue>(
-      makeEvaluator(condition, xyvzColumns(), handle), 1, makeAllocator());
+      makeEvaluator(condition, xyvzColumns(), handle), 1);
   ad_utility::AddCombinedRowToIdTable rowAdder{1, IdTable{4, makeAllocator()},
                                                handle, true, 1};
   rowAdder.setRowFilter(std::move(filter));
@@ -966,7 +966,7 @@ TEST(OptionalJoinConditionFilter, candidatesKeepOnlyTheLocalVocabOfTheirLeft) {
   auto condition = parseExpression("?y < ?z");
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
   auto filter = std::make_unique<OptionalJoinConditionFilterSortedByJoinValue>(
-      makeEvaluator(condition, xyvzColumns(), handle), 1, makeAllocator());
+      makeEvaluator(condition, xyvzColumns(), handle), 1);
   // The nonempty blocks that the callback has taken, with their local vocabs.
   std::vector<IdTable> blocks;
   std::vector<LocalVocab> vocabsOfBlocks;
@@ -1018,7 +1018,7 @@ TEST(OptionalJoinConditionFilter,
   auto condition = parseExpression("?y < ?z");
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
   auto filter = std::make_unique<OptionalJoinConditionFilterSortedByJoinValue>(
-      makeEvaluator(condition, xyvzColumns(), handle), 1, makeAllocator());
+      makeEvaluator(condition, xyvzColumns(), handle), 1);
   // The number of blank node blocks in the local vocab of each nonempty block
   // that the callback has taken.
   std::vector<size_t> numBlankNodeBlocks;

@@ -16,9 +16,8 @@
 
 // _____________________________________________________________________________
 OptionalJoinConditionFilter::OptionalJoinConditionFilter(
-    OptionalJoinConditionEvaluator evaluator,
-    ad_utility::AllocatorWithLimit<Id> allocator)
-    : evaluator_{std::move(evaluator)}, allocator_{std::move(allocator)} {}
+    OptionalJoinConditionEvaluator evaluator)
+    : evaluator_{std::move(evaluator)} {}
 
 // _____________________________________________________________________________
 std::vector<char> OptionalJoinConditionFilter::rowsToKeep(
@@ -82,10 +81,9 @@ void OptionalJoinConditionFilter::appendRowsWithoutMatch(
 
 // _____________________________________________________________________________
 OptionalJoinConditionFilterInOrder::OptionalJoinConditionFilterInOrder(
-    OptionalJoinConditionEvaluator evaluator,
-    ad_utility::AllocatorWithLimit<Id> allocator)
-    : OptionalJoinConditionFilter{std::move(evaluator), std::move(allocator)},
-      candidate_{0, allocator_} {}
+    OptionalJoinConditionEvaluator evaluator)
+    : OptionalJoinConditionFilter{std::move(evaluator)},
+      candidate_{0, allocator()} {}
 
 // _____________________________________________________________________________
 void OptionalJoinConditionFilterInOrder::beforeWritingRows(
@@ -215,12 +213,11 @@ void OptionalJoinConditionFilterInOrder::appendCandidate(IdTable& result) {
 // _____________________________________________________________________________
 OptionalJoinConditionFilterWithStatePerLeftRow::
     OptionalJoinConditionFilterWithStatePerLeftRow(
-        OptionalJoinConditionEvaluator evaluator,
-        ad_utility::AllocatorWithLimit<Id> allocator)
-    : OptionalJoinConditionFilter{std::move(evaluator), std::move(allocator)},
-      stateOfLeftRow_{allocator_},
-      candidates_{0, allocator_},
-      candidatesVocab_{allocator_} {}
+        OptionalJoinConditionEvaluator evaluator)
+    : OptionalJoinConditionFilter{std::move(evaluator)},
+      stateOfLeftRow_{allocator()},
+      candidates_{0, allocator()},
+      candidatesVocab_{allocator()} {}
 
 // _____________________________________________________________________________
 void OptionalJoinConditionFilterWithStatePerLeftRow::updateStateOfLeftRows(
@@ -272,16 +269,14 @@ size_t OptionalJoinConditionFilterWithStatePerLeftRow::finishLeftRowsWithState(
   // NOTE: The `candidatesVocab_` is replaced even if it has no words, because
   // `mergeWith` also adds the blank nodes of the local vocabs of the left
   // inputs.
-  candidatesVocab_ = LocalVocab{allocator_};
+  candidatesVocab_ = LocalVocab{allocator()};
   return validRowIndices.size();
 }
 
 // _____________________________________________________________________________
 OptionalJoinConditionFilterOutOfOrder::OptionalJoinConditionFilterOutOfOrder(
-    OptionalJoinConditionEvaluator evaluator,
-    ad_utility::AllocatorWithLimit<Id> allocator)
-    : OptionalJoinConditionFilterWithStatePerLeftRow{std::move(evaluator),
-                                                     std::move(allocator)} {}
+    OptionalJoinConditionEvaluator evaluator)
+    : OptionalJoinConditionFilterWithStatePerLeftRow{std::move(evaluator)} {}
 
 // _____________________________________________________________________________
 void OptionalJoinConditionFilterOutOfOrder::filterWrittenRows(
@@ -317,12 +312,10 @@ auto joinValueOf(const IdTableView<0>& leftInput, size_t leftRowIdx,
 // _____________________________________________________________________________
 OptionalJoinConditionFilterSortedByJoinValue::
     OptionalJoinConditionFilterSortedByJoinValue(
-        OptionalJoinConditionEvaluator evaluator, size_t numJoinColumns,
-        ad_utility::AllocatorWithLimit<Id> allocator)
-    : OptionalJoinConditionFilterWithStatePerLeftRow{std::move(evaluator),
-                                                     std::move(allocator)},
+        OptionalJoinConditionEvaluator evaluator, size_t numJoinColumns)
+    : OptionalJoinConditionFilterWithStatePerLeftRow{std::move(evaluator)},
       numJoinColumns_{numJoinColumns},
-      lastJoinValueVocab_{allocator_} {
+      lastJoinValueVocab_{allocator()} {
   AD_CONTRACT_CHECK(numJoinColumns_ > 0);
 }
 
@@ -340,7 +333,7 @@ void OptionalJoinConditionFilterSortedByJoinValue::filterWrittenRows(
   auto haveSameJoinValue = [&joinValue](const auto& a, const auto& b) {
     return ql::ranges::equal(joinValue(a), joinValue(b));
   };
-  RowsWithoutMatch rowsWithoutMatch{IdTable{result.numColumns(), allocator_},
+  RowsWithoutMatch rowsWithoutMatch{IdTable{result.numColumns(), allocator()},
                                     {}};
   // The end of the pairs of the `lastJoinValue_` in this call (relative to
   // `beginIdx`), or 0 if it has no pairs in this call.
@@ -503,7 +496,7 @@ void OptionalJoinConditionFilterSortedByJoinValue::
   }
   // The entries might be owned by the old `lastJoinValueVocab_`, so it is only
   // replaced after the copy.
-  LocalVocab vocab{allocator_};
+  LocalVocab vocab{allocator()};
   for (Id& id : lastJoinValue_ | ql::views::filter(isLocalVocabEntry)) {
     id = Id::makeFromLocalVocabIndex(
         vocab.getIndexAndAddIfNotContained(*id.getLocalVocabIndex()));

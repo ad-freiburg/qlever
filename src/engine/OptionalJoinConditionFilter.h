@@ -22,10 +22,12 @@
 
 // Applies the condition of an `OptionalJoin` (see
 // `OptionalJoinConditionEvaluator`) to the rows that an
-// `AddCombinedRowToIdTable` writes, see `OptionalJoinRowFilter` for how the two
-// work together. By the SPARQL standard, a pair of a left and a right row is
-// only part of the result if the condition holds for the joined row. A left
-// row for which this holds for none of its pairs is part of the result once,
+// `AddCombinedRowToIdTable` writes. See `OptionalJoinRowFilter` for how the two
+// work together.
+//
+// By the SPARQL standard, a pair of a left and a right row is only part of the
+// result if the condition holds for the joined row. If the condition holds for
+// none of the pairs of a left row, the left row is part of the result once,
 // with UNDEF in all columns from the right.
 //
 // Terminology:
@@ -49,17 +51,21 @@ class OptionalJoinConditionFilter
       const ad_utility::AddCombinedRowToIdTable::TargetIndexAndRowIndices>;
 
  private:
-  // Says for the rows that the `AddCombinedRowToIdTable` writes whether the
-  // condition holds for them, see `rowsToKeep`.
+  // Evaluates the condition on the rows that the `AddCombinedRowToIdTable`
+  // writes, see `rowsToKeep`.
   OptionalJoinConditionEvaluator evaluator_;
 
  protected:
-  ad_utility::AllocatorWithLimit<Id> allocator_;
-
   // The columns of the `evaluator` have to be those of the rows that the
-  // `AddCombinedRowToIdTable` writes.
-  OptionalJoinConditionFilter(OptionalJoinConditionEvaluator evaluator,
-                              ad_utility::AllocatorWithLimit<Id> allocator);
+  // `AddCombinedRowToIdTable` writes. The filter also uses the allocator of the
+  // `evaluator`, see `allocator()`.
+  explicit OptionalJoinConditionFilter(
+      OptionalJoinConditionEvaluator evaluator);
+
+  // The allocator for everything that the filter stores.
+  const ad_utility::AllocatorWithLimit<Id>& allocator() const {
+    return evaluator_.allocator();
+  }
 
   // Return for each row in `[beginIdx, result.size())` of `result` whether it
   // stays: The pairs in `matches` stay iff they match, all other rows (from
@@ -121,9 +127,8 @@ class OptionalJoinConditionFilterInOrder : public OptionalJoinConditionFilter {
   IdTable candidate_;
 
  public:
-  OptionalJoinConditionFilterInOrder(
-      OptionalJoinConditionEvaluator evaluator,
-      ad_utility::AllocatorWithLimit<Id> allocator);
+  explicit OptionalJoinConditionFilterInOrder(
+      OptionalJoinConditionEvaluator evaluator);
 
   // ___________________________________________________________________________
   void beforeWritingRows(IdTable& result, LeftRowId firstLeftRow) override;
@@ -173,9 +178,8 @@ class OptionalJoinConditionFilterWithStatePerLeftRow
   LocalVocab candidatesVocab_;
 
  protected:
-  OptionalJoinConditionFilterWithStatePerLeftRow(
-      OptionalJoinConditionEvaluator evaluator,
-      ad_utility::AllocatorWithLimit<Id> allocator);
+  explicit OptionalJoinConditionFilterWithStatePerLeftRow(
+      OptionalJoinConditionEvaluator evaluator);
 
   // Update the state of the left rows of the `matches` from the left input
   // `leftTableIdentifier`. `isKept` says for each of the written rows whether
@@ -212,9 +216,8 @@ class OptionalJoinConditionFilterOutOfOrder
   size_t numRowsWithoutMatch_ = 0;
 
  public:
-  OptionalJoinConditionFilterOutOfOrder(
-      OptionalJoinConditionEvaluator evaluator,
-      ad_utility::AllocatorWithLimit<Id> allocator);
+  explicit OptionalJoinConditionFilterOutOfOrder(
+      OptionalJoinConditionEvaluator evaluator);
 
   // The left rows are only finished in `finishPreviousLeftRows`, so nothing is
   // done here.
@@ -315,10 +318,9 @@ class OptionalJoinConditionFilterSortedByJoinValue
 
  public:
   // The `numJoinColumns` (at least one) are the first columns of each left
-  // input. The other arguments are those of `OptionalJoinConditionFilter`.
+  // input. For the `evaluator`, see `OptionalJoinConditionFilter`.
   OptionalJoinConditionFilterSortedByJoinValue(
-      OptionalJoinConditionEvaluator evaluator, size_t numJoinColumns,
-      ad_utility::AllocatorWithLimit<Id> allocator);
+      OptionalJoinConditionEvaluator evaluator, size_t numJoinColumns);
 
   // ___________________________________________________________________________
   void beforeWritingRows([[maybe_unused]] IdTable& result,

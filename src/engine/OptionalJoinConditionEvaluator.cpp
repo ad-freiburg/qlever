@@ -9,10 +9,13 @@
 
 #include "engine/OptionalJoinConditionEvaluator.h"
 
+#include "backports/algorithm.h"
 #include "engine/QueryExecutionContext.h"
 #include "engine/sparqlExpressions/SparqlExpression.h"
 #include "engine/sparqlExpressions/SparqlExpressionGenerators.h"
 #include "engine/sparqlExpressions/SparqlExpressionValueGetters.h"
+#include "util/Exception.h"
+#include "util/Views.h"
 
 // _____________________________________________________________________________
 OptionalJoinConditionEvaluator::OptionalJoinConditionEvaluator(
@@ -30,8 +33,17 @@ OptionalJoinConditionEvaluator::OptionalJoinConditionEvaluator(
 // _____________________________________________________________________________
 std::vector<char> OptionalJoinConditionEvaluator::evaluate(
     const IdTable& table, size_t beginIdx) const {
-  // Strings that are created while the condition is evaluated are not part of
-  // the result.
+  // Each variable needs a column in the `table`.
+  //
+  // NOTE: The `table` can have more columns than there are variables, for
+  // example, if a variable is hidden because a subquery doesn't select it.
+  AD_CONTRACT_CHECK(ql::ranges::all_of(
+      columns_ | ql::views::values, [&table](const auto& info) {
+        return info.columnIndex_ < table.numColumns();
+      }));
+
+  // The evaluation might create new strings. They are not part of the `table`,
+  // so they are thrown away afterwards.
   LocalVocab localVocab{allocator_};
   sparqlExpression::EvaluationContext context{
       qec_,       columns_,   table.asStaticView<0>(),
