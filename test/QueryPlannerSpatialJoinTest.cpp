@@ -22,6 +22,7 @@
 #include "rdfTypes/GeoSparqlHelpers.h"
 #include "util/ColumnStrippingTestHelpers.h"
 #include "util/IdTableHelpers.h"
+#include "util/ParseException.h"
 #include "util/TripleComponentTestHelpers.h"
 
 namespace h = queryPlannerTestHelpers;
@@ -2686,4 +2687,95 @@ TEST(QueryPlanner, InvalidInlineWktIsUndef) {
     ASSERT_TRUE(col.has_value());
     EXPECT_TRUE(result->idTableView()(0, col.value()).isUndefined()) << expr;
   }
+}
+
+// Test that a spatial search with a variable that is not bound in its scope
+// gives a clear error message during query planning (instead of a failed
+// assertion when the incomplete `SpatialJoin` is computed).
+TEST(QueryPlanner, SpatialJoinWithUnboundVariable) {
+  auto expectUnbound = [](std::string query, std::string_view message,
+                          ad_utility::source_location loc =
+                              AD_CURRENT_SOURCE_LOC()) {
+    auto t = generateLocationTrace(loc);
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+        h::expect(std::move(query), ::testing::_),
+        ::testing::HasSubstr(message), InvalidSparqlQueryException);
+  };
+  std::string prefix =
+      "PREFIX spatialSearch: "
+      "<https://qlever.cs.uni-freiburg.de/spatialSearch/> ";
+  std::string rightUnbound =
+      "The spatial search on the variables ?ga and ?gb cannot be computed, "
+      "because the variable ?gb is not bound in the scope of the spatial "
+      "search. Both variables of a spatial search must be bound in the same "
+      "scope as the spatial search, for example by a triple pattern that binds "
+      "them to geometries. Bindings from a different scope, for example from "
+      "outside of a subquery that contains the spatial search, are not visible "
+      "to it.";
+  std::string leftUnbound =
+      "The spatial search on the variables ?ga and ?gb cannot be computed, "
+      "because the variable ?ga is not bound in the scope of the spatial "
+      "search.";
+
+  // The legacy special predicates, with and without a subquery.
+  expectUnbound(
+      "SELECT ?a WHERE { ?a <p> ?ga . ?ga <nearest-neighbors:2> ?gb }",
+      rightUnbound);
+  expectUnbound(
+      "SELECT ?a WHERE { { SELECT ?a WHERE { ?a <type> <A> . ?a <p> ?ga . "
+      "?ga <nearest-neighbors:2> ?gb } } }",
+      rightUnbound);
+  // `?gb` is bound in the query, but only outside of the subquery.
+  expectUnbound(
+      "SELECT ?a ?b WHERE { { SELECT ?a WHERE { ?a <p> ?ga . "
+      "?ga <nearest-neighbors:2> ?gb } } ?b <p> ?gb }",
+      rightUnbound);
+  expectUnbound(
+      "SELECT ?b WHERE { ?b <p> ?gb . ?ga <max-distance-in-meters:5> ?gb }",
+      leftUnbound);
+  expectUnbound(
+      "SELECT * WHERE { ?ga <max-distance-in-meters:5> ?gb }",
+      "The spatial search on the variables ?ga and ?gb cannot be computed, "
+      "because the variables ?ga and ?gb are not bound in the scope "
+      "of the spatial search.");
+
+  // The `SERVICE` syntax with the left variable not bound, and with the right
+  // variable declared outside of the `SERVICE`, but not bound.
+  expectUnbound(absl::StrCat(prefix,
+                             "SELECT * WHERE { SERVICE spatialSearch: {"
+                             "_:c spatialSearch:algorithm spatialSearch:s2 ;"
+                             "spatialSearch:left ?ga ;"
+                             "spatialSearch:right ?gb ;"
+                             "spatialSearch:numNearestNeighbors 2 ."
+                             "{ ?b <p> ?gb } } }"),
+                leftUnbound);
+  expectUnbound(absl::StrCat(prefix,
+                             "SELECT * WHERE { ?a <p> ?ga ."
+                             "SERVICE spatialSearch: {"
+                             "_:c spatialSearch:algorithm spatialSearch:s2 ;"
+                             "spatialSearch:left ?ga ;"
+                             "spatialSearch:right ?gb ;"
+                             "spatialSearch:maxDistance 5 . } }"),
+                rightUnbound);
+
+  // The right variable is not bound by the group graph pattern inside of the
+  // `SERVICE`.
+  expectUnbound(absl::StrCat(prefix,
+                             "SELECT * WHERE { ?a <p> ?ga ."
+                             "SERVICE spatialSearch: {"
+                             "_:c spatialSearch:algorithm spatialSearch:s2 ;"
+                             "spatialSearch:left ?ga ;"
+                             "spatialSearch:right ?gb ;"
+                             "spatialSearch:maxDistance 5 ."
+                             "{ ?b <p> ?gx } } }"),
+                "The right variable ?gb of the spatial search is not bound by "
+                "the group graph pattern inside the SERVICE. If a spatial "
+                "search has a group graph pattern, this pattern must bind the "
+                "right variable.");
+
+  // Inside of an `EXISTS`.
+  expectUnbound(
+      "SELECT * WHERE { ?x <p> ?y FILTER EXISTS { ?a <p> ?ga . "
+      "?ga <max-distance-in-meters:5> ?gb } }",
+      rightUnbound);
 }

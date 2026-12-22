@@ -29,6 +29,26 @@ void SpatialJoinAlgorithmBase::addResultTableEntry(
     IdTable* result, const IdTableView<0>* idTableLeft,
     const IdTableView<0>* idTableRight, size_t rowLeft, size_t rowRight,
     Id distance, bool swapLeftAndRight) const {
+  // For a `SpatialJoinType::WITHIN` join, the tables are swapped, but the
+  // `sharedCols_` refer to the original children.
+  auto getSharedIds = [idTableLeft, idTableRight, rowLeft, rowRight,
+                       swapLeftAndRight](const auto& shared) {
+    Id left = swapLeftAndRight ? idTableRight->at(rowRight, shared.leftCol_)
+                               : idTableLeft->at(rowLeft, shared.leftCol_);
+    Id right = swapLeftAndRight ? idTableLeft->at(rowLeft, shared.rightCol_)
+                                : idTableRight->at(rowRight, shared.rightCol_);
+    return std::pair{left, right};
+  };
+
+  // Skip pairs of rows that have different values for a variable that is
+  // contained in both children. As usual, UNDEF is compatible with everything.
+  for (const auto& shared : params_.sharedCols_) {
+    auto [left, right] = getSharedIds(shared);
+    if (left != right && !left.isUndefined() && !right.isUndefined()) {
+      return;
+    }
+  }
+
   auto resrow = result->numRows();
   result->emplace_back();
   size_t rescol = 0;
@@ -51,6 +71,14 @@ void SpatialJoinAlgorithmBase::addResultTableEntry(
   } else {
     addColumns(idTableLeft, rowLeft, params_.leftSelectedCols_);
     addColumns(idTableRight, rowRight, params_.rightSelectedCols_);
+  }
+
+  // If a shared variable is UNDEF on the right, take the value from the left.
+  for (const auto& shared : params_.sharedCols_) {
+    auto [left, right] = getSharedIds(shared);
+    if (right.isUndefined()) {
+      result->at(resrow, shared.resultCol_) = left;
+    }
   }
 
   if (config_.distanceVariable_.has_value()) {

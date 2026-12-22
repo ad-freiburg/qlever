@@ -534,7 +534,9 @@ inline BoundingBoxAlgorithm getDummySpatialJoinAlgsForWrapperTesting(
       0,
       qlm::vector<ColumnIndex>{qec.value()->getAllocator()},
       qlm::vector<ColumnIndex>{qec.value()->getAllocator()},
-      1};
+      1,
+      qlm::vector<PreparedSpatialJoinParams::SharedColumn>{
+          qec.value()->getAllocator()}};
 
   return {qec.value(), params, spatialJoin->onlyForTestingGetConfig()};
 }

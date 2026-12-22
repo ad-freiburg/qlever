@@ -525,6 +525,13 @@ class SpatialJoinVarColParamTest
           auto vc = spatialJoin->computeVariableToColumnMap();
           ASSERT_THAT(
               vc, ::testing::UnorderedElementsAreArray(expectedVarToColMap));
+          // The result width must be consistent with the variable to column
+          // map, also if some payload variables are not bound by the right
+          // child, and the multiplicities of all columns can be computed.
+          EXPECT_EQ(spatialJoin->getResultWidth(), vc.size());
+          for (size_t col = 0; col < vc.size(); ++col) {
+            EXPECT_NO_THROW(spatialJoin->getMultiplicity(col));
+          }
           if (matchWarning) {
             // The payload variables are also checked when computing the cache
             // key, which must not add the warning a second time (hence
@@ -695,6 +702,175 @@ TEST(SpatialJoinVarColParamTest, testLibspatialjoinFromvalues) {
 
 TEST_P(SpatialJoinVarColParamTest, payloadVariables) {
   testPayloadVariablesVarToColMap(GetParam());
+}
+
+// Test that a payload variable that is not bound by the right child is
+// ignored with a warning, also when computing the result width and the result
+// (this used to throw `vector::_M_range_check`, because the result width also
+// counted the missing payload variable).
+TEST(SpatialJoinVarColTest, PayloadVariableNotInRightChild) {
+  auto qec = buildTestQEC();
+  auto spatialJoin = makeSpatialJoinFromValues(
+      qec, PayloadVariables{std::vector<V>{V{"?typo"}}},
+      SpatialJoinAlgorithm::LIBSPATIALJOIN);
+  auto& op = *spatialJoin;
+  std::string_view warning =
+      "Variable '?typo' selected as payload to spatial join but not present "
+      "in right child.";
+
+  // The result only has the columns of `?a` and `?b`.
+  EXPECT_EQ(op.getResultWidth(), 2);
+  EXPECT_THAT(op.getExternallyVisibleVariableColumns(),
+              ::testing::UnorderedElementsAre(::testing::Key(V{"?a"}),
+                                              ::testing::Key(V{"?b"})));
+  for (size_t col = 0; col < op.getResultWidth(); ++col) {
+    EXPECT_NO_THROW(op.getMultiplicity(col));
+  }
+  auto result = op.getResult();
+  EXPECT_EQ(result->idTableView().numColumns(), 2);
+  EXPECT_EQ(result->idTableView().size(), 1);
+  EXPECT_THAT(op.collectWarnings(),
+              ::testing::Contains(::testing::HasSubstr(warning)).Times(1));
+
+  // With `throw-on-unbound-variables`, the warning becomes an error. Use a new
+  // `SpatialJoin`, because the variable to column map of `op` is cached.
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::throwOnUnboundVariables_>(
+          true);
+  AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+      makeSpatialJoinFromValues(qec,
+                                PayloadVariables{std::vector<V>{V{"?typo"}}},
+                                SpatialJoinAlgorithm::LIBSPATIALJOIN)
+          ->getResultWidth(),
+      ::testing::HasSubstr(warning), InvalidSparqlQueryException);
+}
+
+// Test that a variable that is contained in both children of a `SpatialJoin`
+// (in addition to the two join variables) is joined on, like in an ordinary
+// join (the value from the right child used to replace the one from the left).
+TEST(SpatialJoinVarColTest, VariableInBothChildren) {
+  auto qec = buildTestQEC();
+  EncodedIriManager encodedIriManager;
+  auto makeChild = [&](std::string_view vars, std::string_view values) {
+    auto pq = SparqlParser::parseQuery(
+        &encodedIriManager, makeAllocator(),
+        absl::StrCat("PREFIX geo: <http://www.opengis.net/ont/geosparql#> "
+                     "SELECT * { VALUES (",
+                     vars, ") {", values, "} }"));
+    QueryPlanner qp{qec, std::make_shared<ad_utility::CancellationHandle<>>()};
+    return qp.createExecutionTree(pq);
+  };
+  // All the geometries match, so only `?s` decides which rows match.
+  std::string point = "\"POINT(8.5 47.5)\"^^geo:wktLiteral";
+  auto left =
+      makeChild("?s ?i ?a", absl::StrCat("(1 10 ", point, ") (2 20 ", point,
+                                         ") (UNDEF 30 ", point, ")"));
+  auto makeRight = [&](const std::string& geometry) {
+    return makeChild("?b ?s ?j",
+                     absl::StrCat("(", geometry, " 1 100) (", geometry,
+                                  " 3 300) (", geometry, " UNDEF 400)"));
+  };
+  auto right = makeRight(point);
+  auto leftDefined = makeChild("?s ?i ?a", absl::StrCat("(1 10 ", point, ")"));
+
+  auto makeJoin = [&](SpatialJoinConfiguration config,
+                      std::shared_ptr<QueryExecutionTree> leftChild) {
+    return std::make_shared<SpatialJoin>(qec, std::move(config),
+                                         std::move(leftChild), right);
+  };
+  auto makeConfig = [](auto task, PayloadVariables payload,
+                       SpatialJoinAlgorithm algorithm) {
+    return SpatialJoinConfiguration{task,         V{"?a"}, V{"?b"},
+                                    std::nullopt, payload, algorithm};
+  };
+
+  // Return the rows of the result as tuples `(?s, ?i, ?j)`, where UNDEF is
+  // represented by `-1`.
+  using Row = std::array<int64_t, 3>;
+  auto getRows = [](SpatialJoin& join) {
+    auto result = join.computeResultOnlyForTesting();
+    const auto& table = result.idTableView();
+    const auto& columns = join.getExternallyVisibleVariableColumns();
+    EXPECT_EQ(join.getResultWidth(), table.numColumns());
+    for (size_t col = 0; col < join.getResultWidth(); ++col) {
+      EXPECT_NO_THROW(join.getMultiplicity(col));
+    }
+    std::vector<Row> rows;
+    for (size_t i = 0; i < table.numRows(); ++i) {
+      Row row;
+      for (auto [idx, var] : {std::pair{0, "?s"}, {1, "?i"}, {2, "?j"}}) {
+        Id id = table(i, columns.at(V{var}).columnIndex_);
+        row.at(idx) = id.isUndefined() ? -1 : id.getInt();
+      }
+      rows.push_back(row);
+    }
+    return rows;
+  };
+  auto expectedRows = ::testing::UnorderedElementsAre(
+      Row{1, 10, 100}, Row{1, 10, 400}, Row{2, 20, 400}, Row{1, 30, 100},
+      Row{3, 30, 300}, Row{-1, 30, 400});
+
+  using enum SpatialJoinAlgorithm::Enum;
+  for (auto algorithm : {BASELINE, S2_GEOMETRY, BOUNDING_BOX}) {
+    auto join = makeJoin(
+        makeConfig(MaxDistanceConfig{10}, PayloadVariables::all(), algorithm),
+        left);
+    // Both children have three columns, but there are only five variables.
+    EXPECT_EQ(join->getResultWidth(), 6);
+    EXPECT_EQ(join->getExternallyVisibleVariableColumns().size(), 5);
+    EXPECT_THAT(getRows(*join), expectedRows);
+  }
+
+  // Also test `libspatialjoin` with a polygon that contains the point. The
+  // tables are swapped internally for `WITHIN`.
+  right =
+      makeRight("\"POLYGON((8 47, 9 47, 9 48, 8 48, 8 47))\"^^geo:wktLiteral");
+  for (auto joinType : {SpatialJoinType::INTERSECTS, SpatialJoinType::WITHIN}) {
+    auto join = makeJoin(makeConfig(LibSpatialJoinConfig{joinType},
+                                    PayloadVariables::all(), LIBSPATIALJOIN),
+                         left);
+    EXPECT_THAT(getRows(*join), expectedRows);
+  }
+  right = makeRight(point);
+
+  // `?s` is always defined in the result if it is always defined in one of the
+  // children.
+  auto definedConfig =
+      makeConfig(MaxDistanceConfig{10}, PayloadVariables::all(), S2_GEOMETRY);
+  auto isDefined = [](const SpatialJoin& join) {
+    return join.getExternallyVisibleVariableColumns()
+               .at(V{"?s"})
+               .mightContainUndef_ == ColumnIndexAndTypeInfo::AlwaysDefined;
+  };
+  auto defined = makeJoin(definedConfig, leftDefined);
+  EXPECT_TRUE(isDefined(*defined));
+  EXPECT_FALSE(isDefined(*makeJoin(definedConfig, left)));
+  EXPECT_THAT(getRows(*defined), ::testing::UnorderedElementsAre(
+                                     Row{1, 10, 100}, Row{1, 10, 400}));
+
+  // If `?s` is not selected as payload, then the `?s` of the right child is a
+  // different variable, and all nine pairs match.
+  auto notSelected = makeJoin(
+      makeConfig(MaxDistanceConfig{10},
+                 PayloadVariables{std::vector<V>{V{"?j"}}}, S2_GEOMETRY),
+      left);
+  EXPECT_EQ(notSelected->getResultWidth(), 5);
+  EXPECT_EQ(getRows(*notSelected).size(), 9);
+
+  // The cache key has to distinguish the case that the same column of the left
+  // child has a different name and therefore is not joined on.
+  // Use index scans, because their cache keys don't contain variable names.
+  auto makeScan = [&](std::string query) {
+    auto pq = SparqlParser::parseQuery(&encodedIriManager, makeAllocator(),
+                                       std::move(query));
+    QueryPlanner qp{qec, std::make_shared<ad_utility::CancellationHandle<>>()};
+    return qp.createExecutionTree(pq);
+  };
+  auto scanShared = makeScan("SELECT * { ?s <asWKT> ?a }");
+  auto scanNotShared = makeScan("SELECT * { ?t <asWKT> ?a }");
+  EXPECT_EQ(scanShared->getCacheKey(), scanNotShared->getCacheKey());
+  EXPECT_NE(makeJoin(definedConfig, scanShared)->getCacheKey(),
+            makeJoin(definedConfig, scanNotShared)->getCacheKey());
 }
 
 INSTANTIATE_TEST_SUITE_P(SpatialJoin, SpatialJoinVarColParamTest,
