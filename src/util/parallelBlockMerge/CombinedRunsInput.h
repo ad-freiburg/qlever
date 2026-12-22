@@ -34,6 +34,10 @@ class CombinedRunsInput : public ad_utility::NoCopy {
   using OutputBlock = detail::OutputBlockT<Input>;
   using Element = typename Input::Element;
   using value_type = typename Input::value_type;
+  // The chunks of a merge share the blocks of the combined runs if and only if
+  // they share those of a single `Input`, see `detail::sharesInputBlocks`.
+  static constexpr bool shareInputBlocksBetweenChunks =
+      detail::sharesInputBlocks<Input>;
 
  private:
   std::vector<Input> inputs_;

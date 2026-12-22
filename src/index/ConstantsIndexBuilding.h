@@ -52,11 +52,10 @@ constexpr inline std::string_view PARTIAL_VOCAB_WORDS_INFIX =
 // The size of the blocks into which the words of a partial vocabulary are
 // grouped on disk (see `index/vocabularyMerger/PartialVocabularyFile.h`).
 //
-// NOTE: Each chunk of the parallel vocabulary merge (see
-// `PartialVocabularyRunsInput` in that header) reads about one block per
-// partial vocabulary beyond the ones it really needs, and holds one decoded
-// block per partial vocabulary in memory, so this should be small. But a block
-// is also the unit of a single `pread`, so it should not be tiny.
+// NOTE: The parallel vocabulary merge (see `PartialVocabularyRunsInput` in that
+// header) holds one decoded block per partial vocabulary in memory, so this
+// should be small. But a block is also the unit of a single `pread`, so it
+// should not be tiny.
 constexpr inline ad_utility::MemorySize PARTIAL_VOCAB_BLOCK_SIZE =
     ad_utility::MemorySize::kilobytes(32);
 constexpr inline std::string_view PARTIAL_VOCAB_IDMAP_INFIX =
@@ -154,21 +153,27 @@ constexpr inline size_t VOCAB_MERGER_NUM_ID_MAP_WRITER_GROUPS = 8;
 // The amount of input (the serialized words of the partial vocabularies,
 // counted with their repetitions in different partial vocabularies) that a
 // chunk of the parallel merge of the partial vocabularies (see
-// `mergeVocabulary` in `index/VocabularyMerger.h`) merges. A chunk keeps its
-// whole output in memory until the pipeline behind the merge takes it, see
-// `vocabularyMergeOptions`.
+// `mergeVocabulary` in `index/VocabularyMerger.h`) merges: the first value, or
+// the second value times the number of partial vocabularies if that is more.
+// With little memory, the chunks are smaller by a factor of up to
+// `VOCAB_MERGER_MAX_REDUCTION_OF_INPUT_PER_CHUNK`, see `vocabularyMergeOptions`
+// in `index/VocabularyMergerImpl.h`.
 //
 // NOTE 1: The chunks are cut by bytes and not by words, because the cost of
 // comparing two words grows with their length, so that all chunks cost about
 // the same to merge.
 //
-// NOTE 2: Smaller chunks mean more chunks in flight for the same memory, which
-// matters more than the overhead per chunk: on dblp (507 partial
-// vocabularies) with a memory limit of 2 GB, chunks of 128 MB allowed only two
-// chunks in flight, which made the merge three times slower than with chunks
-// of 32 MB.
+// NOTE 2: Small chunks take less memory, and more of the merge happens inside
+// the CPU caches. But for each chunk, the merge has to look up its words in
+// each of the partial vocabularies, which takes about as long as merging 100
+// bytes. On dblp, with 507 to 10,201 partial vocabularies, everything between 1
+// MB and 4 MB is about equally fast, and 32 MB is slower.
 constexpr inline ad_utility::MemorySize VOCAB_MERGER_INPUT_PER_CHUNK =
-    ad_utility::MemorySize::megabytes(32);
+    ad_utility::MemorySize::megabytes(2);
+constexpr inline ad_utility::MemorySize
+    VOCAB_MERGER_INPUT_PER_CHUNK_AND_VOCABULARY =
+        ad_utility::MemorySize::bytes(400);
+constexpr inline size_t VOCAB_MERGER_MAX_REDUCTION_OF_INPUT_PER_CHUNK = 4;
 
 // The number of chunks of that merge that may be in flight per thread of the
 // pool (bounded further by the memory), see `vocabularyMergeOptions` in
@@ -176,29 +181,21 @@ constexpr inline ad_utility::MemorySize VOCAB_MERGER_INPUT_PER_CHUNK =
 constexpr inline size_t VOCAB_MERGER_CHUNKS_IN_FLIGHT_PER_THREAD = 4;
 
 // The number of output blocks that a chunk of that merge may buffer before it
-// suspends (the thread behind the merge takes the chunks in order), chosen
-// such that the whole output of a chunk fits (only the blocks that exist take
-// memory). A chunk with more blocks than this doesn't fail, it only suspends
-// until its first blocks have been taken.
+// suspends (the thread behind the merge takes the chunks in order). This is
+// chosen such that the whole output of a chunk fits (only the blocks that exist
+// take memory). A chunk with more blocks than this doesn't fail, it only
+// suspends until its first blocks have been taken.
 //
 // NOTE: A block ends at `VOCAB_MERGER_WORD_BATCH_SIZE` words or at
 // `VOCAB_MERGER_WORD_BATCH_MEMORY_SIZE` of merged words, whichever comes first.
 // The serialized form of a word (see `PartialVocabularyWriter`) takes at least
-// 17 bytes (the length, the external flag and the index), so the number of
-// words cuts a chunk of `VOCAB_MERGER_INPUT_PER_CHUNK` of input into at most
-// `VOCAB_MERGER_INPUT_PER_CHUNK / (17 * VOCAB_MERGER_WORD_BATCH_SIZE)` blocks
-// (about 20 for the current values), and a merged word takes less than three
-// times its serialized size (a `MergedWord` of 32 bytes and an `Occurrence` of
-// 16 bytes next to the word, see `MergedBlock::memorySizeOfAppended`), so the
-// memory cuts it into fewer than `3 * VOCAB_MERGER_INPUT_PER_CHUNK /
-// VOCAB_MERGER_WORD_BATCH_MEMORY_SIZE` blocks (about 10). The factor `8` is a
-// round number close to the sum of the two (it is unrelated to the eight
-// buffers of a block, see `VOCAB_MERGER_MERGED_WORDS_BUFFER_SIZE`); a chunk
-// with more blocks only suspends, see above.
-constexpr inline size_t VOCAB_MERGER_NUM_BUFFERED_BLOCKS_PER_CHUNK =
-    8 * VOCAB_MERGER_INPUT_PER_CHUNK.getBytes() /
-        VOCAB_MERGER_WORD_BATCH_MEMORY_SIZE.getBytes() +
-    2;
+// 17 bytes (the length, the external flag and the index), and a merged word
+// takes less than three times its serialized size (a `MergedWord` of 32 bytes
+// and an `Occurrence` of 16 bytes next to the word, see
+// `MergedBlock::memorySizeOfAppended`). A megabyte of input thus gives less
+// than one block, so this value suffices for chunks of 32 MB, which is the size
+// for 80,000 partial vocabularies.
+constexpr inline size_t VOCAB_MERGER_NUM_BUFFERED_BLOCKS_PER_CHUNK = 32;
 
 // The maximal number of segments that may be waiting in the queue of each
 // group of the ID map writers of the vocabulary merger (see

@@ -80,40 +80,92 @@ TEST(IndexVocabularyMergerImpl, writePartialVocabularyToFile) {
 TEST(IndexVocabularyMergerImpl, vocabularyMergeOptions) {
   using ad_utility::MemorySize;
   using ad_utility::vocabulary_merger::vocabularyMergeOptions;
+  using Statistics =
+      ad_utility::vocabulary_merger::PartialVocabularyRunsInput::Statistics;
   const size_t parallelism = ad_utility::globalExecutorNumThreads();
-  const size_t inputPerChunk = VOCAB_MERGER_INPUT_PER_CHUNK.getBytes();
+  const size_t maxInFlight =
+      VOCAB_MERGER_CHUNKS_IN_FLIGHT_PER_THREAD * parallelism;
+  const size_t maxInput = VOCAB_MERGER_INPUT_PER_CHUNK.getBytes();
+  // The statistics of partial vocabularies with 50 bytes per word.
+  auto statistics = [](size_t numBytes) {
+    Statistics result;
+    result.numBytes_ = numBytes;
+    result.numWords_ = numBytes / 50;
+    result.numBlocks_ = numBytes / PARTIAL_VOCAB_BLOCK_SIZE.getBytes();
+    return result;
+  };
 
-  // The output blocks are cut into segments behind the merge.
-  auto options = vocabularyMergeOptions(3, 0, MemorySize::gigabytes(4));
+  // The output blocks are cut into segments behind the merge. No input still
+  // gives one chunk per thread.
+  auto options =
+      vocabularyMergeOptions(3, statistics(0), MemorySize::gigabytes(4));
   EXPECT_EQ(options.outputBlockSize.maxNumElements(),
             VOCAB_MERGER_WORD_BATCH_SIZE);
   EXPECT_EQ(options.outputBlockSize.maxMemory(),
             VOCAB_MERGER_WORD_BATCH_MEMORY_SIZE);
   EXPECT_EQ(options.parallelism(), parallelism);
-
-  // No input still gives one chunk per thread, `10.5` chunks worth of input
-  // gives `11` chunks, distributed over the threads.
   EXPECT_EQ(options.targetChunksPerThread, 1u);
-  options = vocabularyMergeOptions(3, 10 * inputPerChunk + inputPerChunk / 2,
-                                   MemorySize::gigabytes(4));
+
+  // With unlimited memory, the chunks have the maximal size, and their number
+  // in flight is only bounded by the threads. `10.5` chunks worth of input
+  // give `11` chunks, distributed over the threads.
+  options = vocabularyMergeOptions(3, statistics(10 * maxInput + maxInput / 2),
+                                   MemorySize::terabytes(100));
   EXPECT_EQ(options.targetChunksPerThread,
             (11 + parallelism - 1) / parallelism);
+  EXPECT_EQ(options.maxNumChunksInFlight, maxInFlight);
 
-  // The chunks in flight are bounded by the memory from below (at least one)
-  // and by the threads from above.
-  options = vocabularyMergeOptions(3, 0, MemorySize::bytes(1));
+  // With (almost) no memory, there still is a chunk in flight.
+  const auto large = statistics(1'000'000'000'000);
+  options = vocabularyMergeOptions(3, large, MemorySize::bytes(1));
   EXPECT_EQ(options.maxNumChunksInFlight, 1u);
-  options = vocabularyMergeOptions(3, 0, MemorySize::terabytes(100));
-  EXPECT_EQ(options.maxNumChunksInFlight,
-            VOCAB_MERGER_CHUNKS_IN_FLIGHT_PER_THREAD * parallelism);
-  // In between, the memory decides: one chunk takes three times its input
-  // plus one block per partial vocabulary.
-  const size_t memoryPerChunk =
-      3 * (3 * PARTIAL_VOCAB_BLOCK_SIZE.getBytes() + inputPerChunk);
-  options = vocabularyMergeOptions(3, 0, MemorySize::bytes(3 * memoryPerChunk));
-  EXPECT_EQ(options.maxNumChunksInFlight,
-            std::min<size_t>(
-                3, VOCAB_MERGER_CHUNKS_IN_FLIGHT_PER_THREAD * parallelism));
+
+  // The average input of a chunk and of all the chunks in flight.
+  auto inputPerChunk = [&large](const auto& options) {
+    return large.numBytes_ / options.targetNumChunks();
+  };
+  auto inputInFlight = [&inputPerChunk](const auto& options) {
+    return inputPerChunk(options) * options.maxNumChunksInFlight;
+  };
+
+  // With less memory, the chunks first become smaller, such that all threads
+  // still have enough of them.
+  options =
+      vocabularyMergeOptions(3, large, MemorySize::megabytes(20 * parallelism));
+  EXPECT_EQ(options.maxNumChunksInFlight, maxInFlight);
+  EXPECT_LT(inputPerChunk(options), maxInput * 3 / 4);
+  // The minimal size is reached, so there are fewer chunks in flight.
+  options =
+      vocabularyMergeOptions(3, large, MemorySize::megabytes(5 * parallelism));
+  EXPECT_LT(options.maxNumChunksInFlight, maxInFlight);
+  EXPECT_GE(options.maxNumChunksInFlight, 1u);
+  EXPECT_NEAR(static_cast<double>(inputPerChunk(options)),
+              static_cast<double>(maxInput) / 4, 1e4);
+
+  // The chunks in flight fit into the memory, but also make use of it.
+  for (size_t megabytesPerThread : {5, 10, 20, 40}) {
+    auto memory = MemorySize::megabytes(megabytesPerThread * parallelism);
+    options = vocabularyMergeOptions(3, large, memory);
+    EXPECT_LT(inputInFlight(options), memory.getBytes() / 2);
+    EXPECT_GT(inputInFlight(options), memory.getBytes() / 10);
+  }
+
+  // For many partial vocabularies, the chunks are larger. The memory for a
+  // block of each of them is only subtracted once, and not once per chunk in
+  // flight.
+  const size_t numMany = 10'000;
+  const auto memory =
+      MemorySize::gigabytes(1) + MemorySize::megabytes(100) * parallelism;
+  options = vocabularyMergeOptions(numMany, large, memory);
+  EXPECT_EQ(options.maxNumChunksInFlight, maxInFlight);
+  EXPECT_NEAR(static_cast<double>(inputPerChunk(options)), 4e6, 1e5);
+
+  // With too little memory even for these blocks, the chunks get a quarter of
+  // the memory.
+  options = vocabularyMergeOptions(numMany, large, MemorySize::megabytes(100));
+  EXPECT_NEAR(static_cast<double>(inputPerChunk(options)), 1e6, 1e4);
+  EXPECT_GT(inputInFlight(options), 25'000'000u / 10);
+  EXPECT_LT(inputInFlight(options), 25'000'000u);
 }
 
 // Test that the memory of the vocabulary merge is split between the chunks of

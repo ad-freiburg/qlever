@@ -165,7 +165,10 @@ class IdMapWriters {
     for (auto& queue : queues_) {
       queue->finish();
     }
-    for (auto& writer : idMapWriters_) {
+    // Close the files in the reverse order in which they were opened. `fclose`
+    // searches the file in a linked list of all open files that starts with the
+    // most recently opened one, so the other order takes quadratic time.
+    for (auto& writer : ql::views::reverse(idMapWriters_)) {
       writer.finish();
     }
     exceptionCollector_.rethrowIfException();
