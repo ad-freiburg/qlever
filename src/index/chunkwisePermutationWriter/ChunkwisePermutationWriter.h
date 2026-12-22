@@ -78,9 +78,10 @@
 //
 // IMPORTANT: The callbacks that are invoked for the input blocks (see
 // `ConcurrentBlockCallback`) are invoked concurrently and in an arbitrary order
-// of the blocks. This writer can therefore not be used if a callback needs the
-// blocks in order (as for example the pattern creation does), the classical
-// writer has to be used then.
+// of the blocks. A consumer that needs the blocks in order (as for example the
+// pattern creation does) has to use a `ChunkHook` instead (see
+// `Options::hook_`), which sees the blocks of every chunk in order and the
+// chunks in order during the consolidation.
 namespace chunkwisePermutationWriter {
 
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
@@ -131,6 +132,9 @@ class ChunkwisePermutationWriter
   const size_t numChunks_;
   std::vector<std::unique_ptr<ChunkWriter>> chunkWriters_;
 
+  // The optional hook, see `Options::hook_`.
+  ChunkHook* hook_;
+
   struct PrivateTag {};
 
  public:
@@ -172,7 +176,7 @@ class ChunkwisePermutationWriter
   // `shared_ptr` until the last of its coroutines is done (possibly after the
   // driving thread has returned from `finish`), and the callbacks that are
   // still in flight keep the writer alive via `shared_from_this()` (see
-  // `pushImpl`).
+  // `dispatchToCallbacks`).
   static std::shared_ptr<ChunkwisePermutationWriter> create(
       size_t numChunks, const std::string& basename,
       WriterAndCallback writerAndCallback1,
@@ -238,6 +242,10 @@ class ChunkwisePermutationWriter
   net::awaitable<bool> pushImpl(size_t chunkIndex, Block block);
   net::awaitable<bool> finishChunkImpl(size_t chunkIndex);
 
+  // Pass the `block` on to the callbacks (if it is not `nullptr`). Return
+  // `false` iff the dispatcher was cancelled.
+  net::awaitable<bool> dispatchToCallbacks(SharedBlock block);
+
   // Store the `exception` (if it is the first one) and stop the merge.
   void storeException(std::exception_ptr exception);
   // Stop the merge: wake up the chunks that wait for the callbacks and the
@@ -261,7 +269,8 @@ class ChunkwisePermutationWriter
 // `sortedInput`, which has to be sorted by the `permutation`. The sorter is
 // consumed (see `CompressedExternalIdTableSorter::mergeToSink`) and is released
 // again when this function returns. The `callbacks` are invoked for every
-// input block, concurrently and in an arbitrary order, see
+// input block (or, if `options.hook_` is set, for every block that the hook
+// passes on, see `ChunkHook`), concurrently and in an arbitrary order, see
 // `ConcurrentBlockCallback`. The `executor` is the one of the writer, see
 // `ChunkwisePermutationWriter::create`. It should typically be the executor
 // that the merge of the `sortedInput` runs on (see

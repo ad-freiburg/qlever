@@ -17,6 +17,7 @@
 #include <utility>
 
 #include "engine/idTable/IdTable.h"
+#include "index/chunkwisePermutationWriter/ChunkHook.h"
 #include "index/chunkwisePermutationWriter/ChunkWriter.h"
 #include "index/compressedRelationWriter/CompressedRelationWriter.h"
 #include "util/memorySize/MemorySize.h"
@@ -28,7 +29,8 @@ namespace chunkwisePermutationWriter {
 using WriterAndCallback = CompressedRelationWriter::WriterAndCallback;
 using PermutationPairResult = CompressedRelationWriter::PermutationPairResult;
 
-// A callback that is invoked for every input block, from the thread of the
+// A callback that is invoked for every input block (or for every block that
+// the `ChunkHook` passes on, see `Options::hook_`), from the thread of the
 // chunk that the block belongs to. It has to be thread-safe, because it is
 // invoked for several blocks at the same time, and it is invoked for the
 // blocks in an arbitrary order (so it can't be used for anything that needs
@@ -97,6 +99,11 @@ struct Options {
   // in flight at the same time, see there. Each of them keeps its block in
   // memory.
   size_t numCallbackBlocksInFlight_ = 8;
+  // An optional hook that sees the blocks of every chunk in order, may
+  // transform them before they are written, and may replace the blocks that
+  // are passed on to the callbacks, see `ChunkHook`. It is not owned by the
+  // writer and has to outlive the call to `createPermutationPair`.
+  ChunkHook* hook_ = nullptr;
 };
 
 // The blocks that the twin sorters yield for a large relation are this many
