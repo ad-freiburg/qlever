@@ -20,12 +20,15 @@
 #include "rdfTypes/Variable.h"
 #include "util/AllocatorWithLimit.h"
 #include "util/ContainersWithAllocator.h"
+#include "util/HashMap.h"
 #include "util/HashSet.h"
 #include "util/TypeTraits.h"
 #include "util/VectorWithMemoryLimit.h"
 #include "util/VisitMixin.h"
 
 namespace sparqlExpression {
+
+class SparqlExpression;
 
 // `VectorWithMemoryLimit` used to live here, but has been moved to
 // `ad_utility`. Make it available under the (historic) `sparqlExpression`
@@ -154,6 +157,27 @@ struct EvaluationContext {
   // here, because its construction is too expensive for each comparison.
   OrderByComparator orderByComparator_;
 
+  // The following two members store state that belongs to the evaluation of an
+  // expression. It must not be stored in the expression itself, because the
+  // same expression can be evaluated several times (also concurrently, and for
+  // different indexes).
+
+  // The values of the constant IRIs and literals that were already evaluated,
+  // the keys are their string representations. This avoids looking up the same
+  // constant in the vocabulary for each group of a GROUP BY.
+  ad_utility::HashMap<std::string, IdOrLocalVocabEntry> resolvedConstants_;
+
+  // Precomputed results: If an expression is contained in this map, then
+  // evaluating it returns the stored result. The keys are the addresses of the
+  // expressions, so an entry must be removed before its expression is
+  // destroyed. This is used by the GROUP BY to
+  // evaluate an alias for already computed aggregates and grouped variables.
+  // It is only supported for variables, `EXISTS`, and the aggregates for which
+  // `GroupByImpl::isSupportedAggregate` is true, which have to call
+  // `getPrecomputedResult` at the beginning of their `evaluate` function.
+  ad_utility::HashMap<const SparqlExpression*, ExpressionResult>
+      precomputedResults_;
+
   /// Constructor for evaluating an expression on the complete input.
   EvaluationContext(const QueryExecutionContext& qec,
                     const VariableToColumnMap& variableToColumnMap,
@@ -182,6 +206,11 @@ struct EvaluationContext {
   // _____________________________________________________________________________
   std::optional<ExpressionResult> getResultFromPreviousAggregate(
       const Variable& var) const;
+
+  // Return a copy of the result for the `expression` from `precomputedResults_`
+  // or `std::nullopt` if there is none.
+  std::optional<ExpressionResult> getPrecomputedResult(
+      const SparqlExpression* expression) const;
 
   // Currently a helper function that returns the index from `qec_`. Might
   // change in the future so we hide the implementation details behind this

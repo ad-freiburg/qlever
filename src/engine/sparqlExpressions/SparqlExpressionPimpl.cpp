@@ -288,8 +288,7 @@ std::vector<SparqlExpressionPimpl> SparqlExpressionPimpl::splitConjunction()
     // The aliasing constructor of `std::shared_ptr` keeps the complete tree
     // alive as long as the conjunct is used.
     result.push_back(SparqlExpressionPimpl{
-        std::shared_ptr<SparqlExpression>{_pimpl, &expression},
-        expression.descriptor()});
+        std::shared_ptr<SparqlExpression>{_pimpl, &expression}});
   };
   split(*_pimpl, split);
   return result;

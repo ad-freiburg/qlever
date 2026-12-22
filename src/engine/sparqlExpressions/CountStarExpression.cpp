@@ -21,6 +21,9 @@ CountStarExpression::CountStarExpression(bool distinct) : distinct_{distinct} {
 // _____________________________________________________________________________
 ExpressionResult CountStarExpression::evaluate(
     sparqlExpression::EvaluationContext* ctx) const {
+  if (auto result = ctx->getPrecomputedResult(this)) {
+    return std::move(result).value();
+  }
   // The case of a simple `COUNT *` is trivial, just return the size
   // of the evaluation context.
   if (!distinct_) {

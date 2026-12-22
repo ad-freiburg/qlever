@@ -7,6 +7,7 @@
 
 #include "engine/operation/GroupByImpl.h"
 
+#include <absl/cleanup/cleanup.h>
 #include <absl/strings/str_join.h>
 
 #include "backports/algorithm.h"
@@ -1313,7 +1314,7 @@ GroupByImpl::computeUnsequentialProcessingMetadata(
   size_t numAggregates = 0;
   std::vector<HashMapAliasInformation> aliasesWithAggregateInfo;
   for (auto& alias : aliases) {
-    auto expr = alias._expression.getPimpl();
+    const auto* expr = std::as_const(alias._expression).getPimpl();
 
     // Find all aggregates in the expression of the current alias.
     auto foundAggregates = findAggregates(expr);
@@ -1364,7 +1365,7 @@ GroupByImpl::checkIfHashMapOptimizationPossible(
 // _____________________________________________________________________________
 std::variant<std::vector<GroupByImpl::ParentAndChildIndex>,
              GroupByImpl::OccurAsRoot>
-GroupByImpl::findGroupedVariable(sparqlExpression::SparqlExpression* expr,
+GroupByImpl::findGroupedVariable(const sparqlExpression::SparqlExpression* expr,
                                  const Variable& groupedVariable) {
   std::variant<std::vector<ParentAndChildIndex>, OccurAsRoot> substitutions;
   findGroupedVariableImpl(expr, std::nullopt, substitutions, groupedVariable);
@@ -1373,12 +1374,13 @@ GroupByImpl::findGroupedVariable(sparqlExpression::SparqlExpression* expr,
 
 // _____________________________________________________________________________
 void GroupByImpl::findGroupedVariableImpl(
-    sparqlExpression::SparqlExpression* expr,
+    const sparqlExpression::SparqlExpression* expr,
     std::optional<ParentAndChildIndex> parentAndChildIndex,
     std::variant<std::vector<ParentAndChildIndex>, OccurAsRoot>& substitutions,
     const Variable& groupedVariable) {
   AD_CORRECTNESS_CHECK(expr != nullptr);
-  if (auto value = dynamic_cast<sparqlExpression::VariableExpression*>(expr)) {
+  if (auto value =
+          dynamic_cast<const sparqlExpression::VariableExpression*>(expr)) {
     const auto& variable = value->value();
     if (variable != groupedVariable) return;
     if (parentAndChildIndex.has_value()) {
@@ -1405,7 +1407,7 @@ void GroupByImpl::findGroupedVariableImpl(
 
 // _____________________________________________________________________________
 std::optional<std::vector<GroupByImpl::HashMapAggregateInformation>>
-GroupByImpl::findAggregates(sparqlExpression::SparqlExpression* expr) {
+GroupByImpl::findAggregates(const sparqlExpression::SparqlExpression* expr) {
   std::vector<HashMapAggregateInformation> result;
   if (!findAggregatesImpl(expr, std::nullopt, result))
     return std::nullopt;
@@ -1415,7 +1417,8 @@ GroupByImpl::findAggregates(sparqlExpression::SparqlExpression* expr) {
 
 // _____________________________________________________________________________
 std::optional<GroupByImpl::HashMapAggregateTypeWithData>
-GroupByImpl::isSupportedAggregate(sparqlExpression::SparqlExpression* expr) {
+GroupByImpl::isSupportedAggregate(
+    const sparqlExpression::SparqlExpression* expr) {
   using enum HashMapAggregateType;
   using namespace sparqlExpression;
 
@@ -1433,21 +1436,21 @@ GroupByImpl::isSupportedAggregate(sparqlExpression::SparqlExpression* expr) {
 
   using H = HashMapAggregateTypeWithData;
 
-  if (dynamic_cast<AvgExpression*>(expr)) return H{AVG};
-  if (dynamic_cast<CountExpression*>(expr)) return H{COUNT};
+  if (dynamic_cast<const AvgExpression*>(expr)) return H{AVG};
+  if (dynamic_cast<const CountExpression*>(expr)) return H{COUNT};
   // We reuse the COUNT implementation which works, but leaves some optimization
   // potential on the table because `COUNT(*)` doesn't need to check for
   // undefined values.
-  if (dynamic_cast<CountStarExpression*>(expr)) return H{COUNT};
-  if (dynamic_cast<MinExpression*>(expr)) return H{MIN};
-  if (dynamic_cast<MaxExpression*>(expr)) return H{MAX};
-  if (dynamic_cast<SumExpression*>(expr)) return H{SUM};
-  if (auto val = dynamic_cast<GroupConcatExpression*>(expr)) {
+  if (dynamic_cast<const CountStarExpression*>(expr)) return H{COUNT};
+  if (dynamic_cast<const MinExpression*>(expr)) return H{MIN};
+  if (dynamic_cast<const MaxExpression*>(expr)) return H{MAX};
+  if (dynamic_cast<const SumExpression*>(expr)) return H{SUM};
+  if (auto val = dynamic_cast<const GroupConcatExpression*>(expr)) {
     return H{GROUP_CONCAT, val->getSeparator()};
   }
   // NOTE: The STDEV function is not suitable for lazy and hash map
   // optimizations.
-  if (dynamic_cast<SampleExpression*>(expr)) return H{SAMPLE};
+  if (dynamic_cast<const SampleExpression*>(expr)) return H{SAMPLE};
 
   // `expr` is an unsupported aggregate
   return std::nullopt;
@@ -1455,7 +1458,7 @@ GroupByImpl::isSupportedAggregate(sparqlExpression::SparqlExpression* expr) {
 
 // _____________________________________________________________________________
 bool GroupByImpl::findAggregatesImpl(
-    sparqlExpression::SparqlExpression* expr,
+    const sparqlExpression::SparqlExpression* expr,
     std::optional<ParentAndChildIndex> parentAndChildIndex,
     std::vector<HashMapAggregateInformation>& info) {
   if (expr->isAggregate() !=
@@ -1571,59 +1574,41 @@ GroupByImpl::getHashMapAggregationResults(
 }
 
 // _____________________________________________________________________________
-std::vector<std::unique_ptr<sparqlExpression::SparqlExpression>>
-GroupByImpl::substituteGroupVariable(
+void GroupByImpl::precomputeGroupVariable(
     const std::vector<ParentAndChildIndex>& occurrences, IdTable* resultTable,
     size_t beginIndex, size_t count, size_t columnIndex,
-    const Allocator& allocator) {
+    const Allocator& allocator,
+    sparqlExpression::EvaluationContext& evaluationContext) {
   decltype(auto) groupValues =
       resultTable->getColumn(columnIndex).subspan(beginIndex, count);
 
-  std::vector<std::unique_ptr<sparqlExpression::SparqlExpression>>
-      originalChildren;
-  originalChildren.reserve(occurrences.size());
   for (const auto& occurrence : occurrences) {
     sparqlExpression::VectorWithMemoryLimit<ValueId> values(allocator);
     values.resize(groupValues.size());
     ql::ranges::copy(groupValues, values.begin());
 
-    auto newExpression = std::make_unique<sparqlExpression::VectorIdExpression>(
+    evaluationContext.precomputedResults_.insert_or_assign(
+        occurrence.parent_->children()[occurrence.nThChild_].get(),
         std::move(values));
-
-    originalChildren.push_back(occurrence.parent_->replaceChild(
-        occurrence.nThChild_, std::move(newExpression)));
   }
-  return originalChildren;
 }
 
 // _____________________________________________________________________________
 template <size_t NUM_GROUP_COLUMNS>
-std::vector<std::unique_ptr<sparqlExpression::SparqlExpression>>
-GroupByImpl::substituteAllAggregates(
+void GroupByImpl::precomputeAllAggregates(
     std::vector<HashMapAggregateInformation>& info, size_t beginIndex,
     size_t endIndex,
     const HashMapAggregationData<NUM_GROUP_COLUMNS>& aggregationData,
     IdTable* resultTable, const LocalVocabContext& context,
-    LocalVocab* localVocab, const Allocator& allocator) {
-  std::vector<std::unique_ptr<sparqlExpression::SparqlExpression>>
-      originalChildren;
-  originalChildren.reserve(info.size());
-  // Substitute in the results of all aggregates of `info`.
+    LocalVocab* localVocab, const Allocator& allocator,
+    sparqlExpression::EvaluationContext& evaluationContext) {
   for (auto& aggregate : info) {
-    auto aggregateResults = getHashMapAggregationResults(
-        resultTable, aggregationData, aggregate.aggregateDataIndex_, beginIndex,
-        endIndex, context, localVocab, allocator);
-
-    // Substitute the resulting vector as a literal
-    auto newExpression = std::make_unique<sparqlExpression::VectorIdExpression>(
-        std::move(aggregateResults));
-
-    AD_CONTRACT_CHECK(aggregate.parentAndIndex_.has_value());
-    auto parentAndIndex = aggregate.parentAndIndex_.value();
-    originalChildren.push_back(parentAndIndex.parent_->replaceChild(
-        parentAndIndex.nThChild_, std::move(newExpression)));
+    evaluationContext.precomputedResults_.insert_or_assign(
+        aggregate.expr_,
+        getHashMapAggregationResults(resultTable, aggregationData,
+                                     aggregate.aggregateDataIndex_, beginIndex,
+                                     endIndex, context, localVocab, allocator));
   }
-  return originalChildren;
 }
 
 // _____________________________________________________________________________
@@ -1722,58 +1707,27 @@ void GroupByImpl::substituteAndEvaluate(
     const LocalVocabContext& context, LocalVocab* localVocab,
     const Allocator& allocator, std::vector<HashMapAggregateInformation>& info,
     const std::vector<HashMapGroupedVariableInformation>& substitutions) {
-  // Store which SPARQL expressions of grouped variables have been substituted.
-  std::vector<std::pair<
-      const std::vector<ParentAndChildIndex>&,
-      std::vector<std::unique_ptr<sparqlExpression::SparqlExpression>>>>
-      originalChildrenForGroupVariable;
-  originalChildrenForGroupVariable.reserve(substitutions.size());
-  for (const auto& substitution : substitutions) {
-    const auto& occurrences =
-        std::get<std::vector<ParentAndChildIndex>>(substitution.occurrences_);
-    // Substitute in the values of the grouped variable and store the original
-    // expressions.
-    originalChildrenForGroupVariable.emplace_back(
-        occurrences, substituteGroupVariable(
-                         occurrences, result, evaluationContext._beginIndex,
-                         evaluationContext.size(),
-                         substitution.resultColumnIndex_, allocator));
-  }
+  // The `evaluationContext` is also used for other aliases and groups, so the
+  // precomputed results have to be removed in any case.
+  absl::Cleanup clearPrecomputedResults = [&evaluationContext]() {
+    evaluationContext.precomputedResults_.clear();
+  };
 
-  // Substitute in the results of all aggregates contained in the
-  // expression of the current alias, if `info` is non-empty and keep the
-  // original expressions.
-  std::vector<std::unique_ptr<sparqlExpression::SparqlExpression>>
-      originalChildren = substituteAllAggregates(
-          info, evaluationContext._beginIndex, evaluationContext._endIndex,
-          aggregationData, result, context, localVocab, allocator);
+  // Precompute the values of all grouped variables and the results of all
+  // aggregates that are contained in the expression of the current alias.
+  for (const auto& substitution : substitutions) {
+    precomputeGroupVariable(
+        std::get<std::vector<ParentAndChildIndex>>(substitution.occurrences_),
+        result, evaluationContext._beginIndex, evaluationContext.size(),
+        substitution.resultColumnIndex_, allocator, evaluationContext);
+  }
+  precomputeAllAggregates(info, evaluationContext._beginIndex,
+                          evaluationContext._endIndex, aggregationData, result,
+                          context, localVocab, allocator, evaluationContext);
 
   // Evaluate top-level alias expression.
   sparqlExpression::ExpressionResult expressionResult =
       alias.expr_.getPimpl()->evaluate(&evaluationContext);
-
-  // Restore original children. Only necessary when the expression will be
-  // used in the future (not the case for the hash map optimization).
-  auto restoreOriginalExpressions = [](auto&& range, auto& originalChildren) {
-    for (auto&& [parentAndIndex, originalExpression] :
-         ::ranges::views::zip(AD_FWD(range), originalChildren)) {
-      parentAndIndex.parent_->replaceChild(parentAndIndex.nThChild_,
-                                           std::move(originalExpression));
-    }
-  };
-
-  // Restore grouped variable expressions.
-  for (auto& [occurrences, children] : originalChildrenForGroupVariable) {
-    restoreOriginalExpressions(occurrences, children);
-  }
-
-  // Restore aggregated variable expressions.
-  restoreOriginalExpressions(
-      info | ql::views::transform(
-                 [](auto& aggregate) -> const ParentAndChildIndex& {
-                   return aggregate.parentAndIndex_.value();
-                 }),
-      originalChildren);
 
   // Copy the result so that future aliases may reuse it.
   evaluationContext._previousResultsFromSameGroup.at(alias.outCol_) =
@@ -1887,8 +1841,8 @@ GroupByImpl::evaluateChildExpressionOfAggregateFunction(
   // defined value. This value will be verified as non-undefined by the
   // `CountExpression` class and ignored afterward as long as `DISTINCT` is
   // not set (which is not supported yet).
-  bool isCountStar =
-      dynamic_cast<sparqlExpression::CountStarExpression*>(aggregate.expr_);
+  bool isCountStar = dynamic_cast<const sparqlExpression::CountStarExpression*>(
+      aggregate.expr_);
   AD_CORRECTNESS_CHECK(isCountStar || exprChildren.size() == 1);
   return isCountStar ? Id::makeFromBool(true)
                      : exprChildren[0]->evaluate(&evaluationContext);

@@ -7,6 +7,7 @@
 #include <absl/cleanup/cleanup.h>
 #include <gmock/gmock.h>
 
+#include <future>
 #include <memory>
 
 #include "../util/FileTestHelpers.h"
@@ -801,6 +802,128 @@ TEST(LibQlever, planQueryOfParsedQueryAndCloneQetInPlace) {
   EXPECT_THAT(runWith(secondCopy, {"<s3>"}), ElementsAre(3));
 }
 
+// Test that copies of a `PlannedQuery` with a `GROUP BY` that have their own
+// tree (see `PlannedQuery::cloneQetInPlace`) can be executed concurrently with
+// different values. This is a regression test: the copies used to share the
+// expressions of the aliases, which the `GROUP BY` modified temporarily.
+TEST(LibQlever, concurrentExecutionOfClonedGroupBy) {
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::groupByHashMapEnabled_>(
+          true);
+  // Each object `i` has the two subjects `<xi>` and `<yi>`.
+  static constexpr size_t numGroups = 300;
+  std::string turtle;
+  for (size_t i = 0; i < numGroups; ++i) {
+    absl::StrAppend(&turtle, "<x", i, "> <p> ", i, " . <y", i, "> <p> ", i,
+                    " .\n");
+  }
+  EngineConfig ec = buildTestEngineConfig(turtle);
+  // Caching must be disabled for externally specified values.
+  ec.disableCaching_ = QueryExecutionContext::DisableCaching::True;
+  Qlever engine{ec};
+
+  // Several aliases make it more likely that the executions overlap while the
+  // aliases are evaluated.
+  std::string query = "SELECT ?o (COUNT(?x) * 10 AS ?c)";
+  for (size_t i = 0; i < 12; ++i) {
+    absl::StrAppend(&query, " (COUNT(?x) * ", i, " + ?o AS ?c", i, ")");
+  }
+  absl::StrAppend(&query, R"( WHERE {
+      ?x <p> ?o .
+      SERVICE <https://qlever.cs.uni-freiburg.de/external-values/> {
+        [] <name> "myValues" .
+        [] <variable> ?x .
+      }
+    } GROUP BY ?o)");
+  PlannedQuery plan = engine.parseAndPlanQuery(query);
+
+  // Inject the subjects with the given `prefixes` into `plan`, and return the
+  // number of executions for which `?c` is not `10 * prefixes.size()` for each
+  // of the groups. An exception counts as a failed execution.
+  auto countFailures = [](PlannedQuery& plan,
+                          const std::vector<std::string>& prefixes) {
+    std::vector<ExternalValues*> values;
+    plan.queryExecutionTree().getRootOperation()->getExternalValues(values);
+    AD_CONTRACT_CHECK(values.size() == 1);
+    parsedQuery::SparqlValues newValues;
+    newValues._variables = {Variable{"?x"}};
+    for (const auto& prefix : prefixes) {
+      for (size_t i = 0; i < numGroups; ++i) {
+        newValues._values.push_back({TripleComponent::Iri::fromIriref(
+            absl::StrCat("<", prefix, i, ">"))});
+      }
+    }
+    values.at(0)->updateValues(std::move(newValues));
+
+    const auto& qet = plan.queryExecutionTree();
+    auto countColumn = qet.getVariableColumn(Variable{"?c"});
+    Id expected = Id::makeFromInt(10 * prefixes.size());
+    size_t numFailures = 0;
+    for (size_t run = 0; run < 50; ++run) {
+      try {
+        auto result = qet.getResult();
+        auto counts = result->idTableView().getColumn(countColumn);
+        bool isCorrect = counts.size() == numGroups &&
+                         ql::ranges::all_of(counts, [expected](Id id) {
+                           return id == expected;
+                         });
+        numFailures += !isCorrect;
+      } catch (const std::exception&) {
+        ++numFailures;
+      }
+    }
+    return numFailures;
+  };
+
+  PlannedQuery copy = plan;
+  copy.cloneQetInPlace();
+  auto failuresOfCopy = std::async(
+      std::launch::async, [&]() { return countFailures(copy, {"x", "y"}); });
+  EXPECT_EQ(countFailures(plan, {"x"}), 0);
+  EXPECT_EQ(failuresOfCopy.get(), 0);
+}
+
+// Test that all aggregates that are precomputed by the hash map optimization
+// and by the `LazyGroupBy` (as well as `EXISTS` and the grouped variable) are
+// used correctly inside of a larger expression.
+TEST(LibQlever, precomputedAggregatesInsideExpressions) {
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::groupByHashMapEnabled_>(
+          false);
+  EngineConfig ec = buildTestEngineConfig(
+      "<a> <p> 1 . <a> <p> 3 . <b> <p> 5 . <b> <p> 8 . <b> <q> 0 .");
+  ec.disableCaching_ = QueryExecutionContext::DisableCaching::True;
+  Qlever engine{ec};
+  auto run = [&engine](std::string_view graphPattern,
+                       std::string_view additionalAlias) {
+    return engine.query(absl::StrCat(R"(SELECT (CONCAT(STR(?g), "x") AS ?group)
+        (COUNT(?o) + 1 AS ?count) (COUNT(*) + 1 AS ?countStar)
+        (SUM(?o) + 1 AS ?sum) (AVG(?o) + 1 AS ?avg) (MIN(?o) + 1 AS ?min)
+        (MAX(?o) + 1 AS ?max) (SAMPLE(IF(?o < 4, 1, 2)) + 1 AS ?sample)
+        (CONCAT(GROUP_CONCAT(STR(?o); separator="-"), "x") AS ?concat)
+        (IF(EXISTS {?g <q> ?z}, "yes", "no") AS ?exists) )",
+                                     additionalAlias, " WHERE {", graphPattern,
+                                     "} GROUP BY ?g ORDER BY ?group"),
+                        ad_utility::MediaType::tsv);
+  };
+  using ::testing::HasSubstr;
+  auto isCorrect = ::testing::AllOf(
+      HasSubstr("\n\"ax\"\t3\t3\t5\t3.0\t2\t4\t2\t\"1-3x\"\t\"no\""),
+      HasSubstr("\n\"bx\"\t3\t3\t14\t7.5\t6\t9\t3\t\"5-8x\"\t\"yes\""));
+  // The `BIND` is required to make the `GROUP BY` sort its input, which is a
+  // prerequisite for the hash map optimization.
+  for (std::string_view pattern : {"?g <p> ?o", "?s <p> ?o BIND(?s AS ?g)"}) {
+    for (bool useHashMap : {false, true}) {
+      SCOPED_TRACE(absl::StrCat(pattern, " ", useHashMap));
+      setRuntimeParameter<&RuntimeParameters::groupByHashMapEnabled_>(
+          useHashMap);
+      EXPECT_THAT(run(pattern, ""), isCorrect);
+      // `STDEV` can't be precomputed, so here nothing is precomputed.
+      EXPECT_THAT(run(pattern, "(STDEV(?o) AS ?stdev)"), isCorrect);
+    }
+  }
+}
+
 // _____________________________________________________________________________
 // Test that `parseAndPlanQuery` is exactly `parseQuery` followed by
 // `planQuery`, and that all the arguments of the former reach the two halves.
@@ -1438,4 +1561,29 @@ TEST(LibQlever, loadFromCompressedBlobFile) {
   AD_EXPECT_THROW_WITH_MESSAGE(
       Qlever{config},
       HasSubstr("\".\" does not exist or is not a regular file"));
+}
+
+// A query that is parsed once and then evaluated on two instances whose
+// vocabularies differ yields the correct result on both. This used to fail,
+// because the expressions of all copies of a `ParsedQuery` are shared, and the
+// constant `<y>` cached its `Id` in the vocabulary of the first instance.
+TEST(LibQlever, parsedQueryOnInstancesWithDifferentVocabularies) {
+  Qlever first{buildTestEngineConfig("<a> <p> <x> . <b> <p> <y> .",
+                                     std::nullopt, ".first")};
+  Qlever second{buildTestEngineConfig(
+      "<c> <p> <aa> . <d> <p> <y> . <e> <p> <zz> .", std::nullopt, ".second")};
+  std::string query =
+      "SELECT ?s ?c WHERE { ?s <p> ?o BIND(<y> AS ?c) FILTER(?o = ?c) }";
+  ParsedQuery parsed = first.parseQuery(query).parsedQuery();
+  auto run = [&parsed](Qlever& engine) {
+    return engine.query(engine.planQuery(engine.bindParsedQuery(parsed)),
+                        ad_utility::MediaType::tsv);
+  };
+  // Evaluate on `first` (which used to fill a cache in the shared `<y>`), then
+  // on `second`, and then on `first` again. The result cache of `first` is
+  // cleared before, s.t. the expressions are actually evaluated again.
+  EXPECT_EQ(run(first), "?s\t?c\n<b>\t<y>\n");
+  EXPECT_EQ(run(second), "?s\t?c\n<d>\t<y>\n");
+  first.cache().clearAll();
+  EXPECT_EQ(run(first), "?s\t?c\n<b>\t<y>\n");
 }
