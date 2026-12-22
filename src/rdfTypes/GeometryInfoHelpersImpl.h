@@ -594,53 +594,61 @@ struct ParseGeoPointOrWktVisitor {
 
 static constexpr ParseGeoPointOrWktVisitor parseGeoPointOrWkt;
 
-// Helper to extract the longitude or latitude coordinate from an instance of
-// the `GeoPointOrWkt` variant.
+// The two coordinates of a point in the default CRS.
 enum class Coordinate { Longitude, Latitude };
+
+// Helper to extract the longitude or latitude (in the default CRS) from an
+// instance of the `GeoPointOrWkt` variant. The result is NaN if there is no
+// value, or if the value is a WKT literal that is not a valid `POINT` in a
+// supported CRS.
 template <Coordinate C>
 struct CoordinateFromGeoPointOrWktVisitor {
-  double operator()(const GeoPoint& point) const {
+  // Select the coordinate `C` from the given longitude and latitude.
+  static double select(double lng, double lat) {
     if constexpr (C == Coordinate::Longitude) {
-      return point.getLng();
-    } else if constexpr (C == Coordinate::Latitude) {
-      return point.getLat();
+      return lng;
     } else {
-      static_assert(ad_utility::alwaysFalse<decltype(C)>);
+      static_assert(C == Coordinate::Latitude);
+      return lat;
     }
   }
 
+  double operator()(const GeoPoint& point) const {
+    return select(point.getLng(), point.getLat());
+  }
+
+  // The WKT literal is given with quotation marks and datatype (`getCRSType`
+  // skips the opening quotation mark).
+  //
+  // NOTE: This does not use `parseWkt`, so that a geometry that is not a
+  // `POINT` (for example, a large polygon) is recognized by its type and not
+  // parsed in full.
   double operator()(const std::string& wkt) const {
+    constexpr bool strict = true;
+    constexpr double nanValue = std::numeric_limits<double>::quiet_NaN();
+
+    // Determine the CRS and the geometry type. There is no result for an
+    // unsupported CRS or for a geometry that is not a `POINT`.
     auto c = wkt.c_str();
     auto crsType = getCRSType(c, &c);
-    // Cannot compute longitude/latitude from WKT literal in unsupported CRS.
-    if (crsType == ::util::geo::CRSType::UNSUPPORTED) {
-      return std::numeric_limits<double>::quiet_NaN();
+    if (crsType == CRSType::UNSUPPORTED) {
+      return nanValue;
     }
-    auto wktType = getWKTType(c, &c);
-    // Only compute longitude/latitude if the WKT literal describes a `POINT`.
-    if (wktType != ::util::geo::WKTType::POINT) {
-      return std::numeric_limits<double>::quiet_NaN();
+    if (getWKTType(c, &c) != WKTType::POINT) {
+      return nanValue;
     }
+
+    // Parse the point and project it to the default CRS. Invalid WKT throws
+    // (strict mode) and `POINT EMPTY` yields a point with sentinel
+    // coordinates.
     auto projFunc = [](const Point<double>& p, CRSType sourceCrs) {
       return projectToCRS(p, sourceCrs, defaultCrs);
     };
-
     try {
-      auto point = pointFromWKTProj<double>(c, &c, projFunc, crsType, true);
-      // `POINT EMPTY` yields a point with sentinel coordinates.
-      if (point.empty()) {
-        return std::numeric_limits<double>::quiet_NaN();
-      }
-
-      if constexpr (C == Coordinate::Longitude) {
-        return point.getX();
-      } else if constexpr (C == Coordinate::Latitude) {
-        return point.getY();
-      } else {
-        static_assert(ad_utility::alwaysFalse<decltype(C)>);
-      }
+      auto point = pointFromWKTProj<double>(c, &c, projFunc, crsType, strict);
+      return point.empty() ? nanValue : select(point.getX(), point.getY());
     } catch (...) {
-      return std::numeric_limits<double>::quiet_NaN();
+      return nanValue;
     }
   }
 
