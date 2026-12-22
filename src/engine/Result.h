@@ -120,6 +120,14 @@ class Result : public ad_utility::NoCopy {
     const LocalVocab& localVocab() const { return *localVocab_; }
     LocalVocabPtr localVocabPtr() const { return localVocab_; }
 
+    // Return a pair with the same contents that shares the data with this
+    // pair instead of copying it. `owner` must (directly or indirectly) own
+    // this pair, it is kept alive as long as the returned pair uses its data.
+    // Only a non-owning view is copied, because the lifetime of the data it
+    // refers to is not tied to `owner`.
+    IdTableSharedLocalVocabPair shareWith(
+        const std::shared_ptr<const void>& owner) const;
+
     // Resize/replace the internal `IdTable` according to `limitOffset` and
     // refresh `view_`.
     void applyLimitOffset(const LimitOffsetClause& limitOffset);
@@ -193,6 +201,18 @@ class Result : public ad_utility::NoCopy {
 #endif
   Result(LazyResult idTables, qlm::vector<ColumnIndex> sortedBy);
 
+  // Return a `Result` with the same contents and the same `sortedBy()` as
+  // `input` without copying the contents. A fully materialized `input` is
+  // kept alive by the returned `Result`; for a lazy `input`, the returned
+  // `Result` consumes its `idTables()`.
+  static Result shareContents(const std::shared_ptr<const Result>& input);
+
+ private:
+  // Construct directly from an `IdTableSharedLocalVocabPair`, see
+  // `shareContents`.
+  Result(IdTableSharedLocalVocabPair pair, qlm::vector<ColumnIndex> sortedBy);
+
+ public:
   // Wrap the generator stored in `data_` within a new generator that calls
   // `onNewChunk` every time a new `IdTableVocabPair` is yielded by the original
   // generator and passed this new `IdTableVocabPair` along with microsecond
