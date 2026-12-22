@@ -42,6 +42,7 @@
 #include "parser/RdfAsyncMultifileParser.h"
 #endif
 #include "parser/WordsAndDocsFileParser.h"
+#include "rdfTypes/LanguageTag.h"
 #include "util/CancellationHandle.h"
 #include "util/FilesystemHelpers.h"
 #include "util/GlobalExecutor.h"
@@ -475,6 +476,17 @@ void IndexImpl::prepareIndexBuild() {
   configurationJson_[std::string{
       ad_utility::HAS_WORD_RESTRICT_PREDICATES_KEY}] =
       hasWordRestrictPredicates_;
+  // Lowercase the language tags of all literals that the index build creates
+  // (if enabled), and record this, so that the server later lowercases the
+  // language tags of queries and updates in the same way. This is a critical
+  // setting, so that a version of QLever that does not lowercase refuses an
+  // index with lowercased language tags (see `qlever::CRITICAL_SETTINGS_KEY`).
+  ad_utility::triple_component::setLowercaseLanguageTags(
+      lowercaseLanguageTagsForIndexBuilding_);
+  qlever::setCriticalSetting(configurationJson_, qlever::languageTagCaseSetting,
+                             lowercaseLanguageTagsForIndexBuilding_
+                                 ? qlever::languageTagCaseLowercase
+                                 : qlever::languageTagCaseKeep);
 
   // Use the encoding of the index for all points that the index build creates
   // (`writeConfiguration` records it), and warn if it is the deprecated
@@ -1944,6 +1956,15 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
 
   applyGeoPointEncoding();
 
+  // Lowercase language tags of queries and updates only if the language tags
+  // of the index were lowercased (indexes built before this setting existed
+  // have the legacy value `keep`). The value was already checked by
+  // `checkIndexFormatVersion` above.
+  ad_utility::triple_component::setLowercaseLanguageTags(
+      qlever::getCriticalSetting(configurationJson_,
+                                 qlever::languageTagCaseSetting) ==
+      qlever::languageTagCaseLowercase);
+
   // The index and the current binary must agree on whether ICU (Unicode)
   // support is available: the two use different string collations, so mixing
   // them would silently produce a wrong sort order. Indexes built before this
@@ -2344,8 +2365,18 @@ void IndexImpl::readIndexBuilderSettings() {
   }
 
   if (j.find("languages-internal") != j.end()) {
-    vocab_.initializeInternalizedLangs(j["languages-internal"]);
-    configurationJson_["languages-internal"] = j["languages-internal"];
+    // Lowercase the tags (if enabled) like those of the literals, which they
+    // are compared to. Store them as JSON again, because
+    // `initializeInternalizedLangs` is only instantiated for JSON.
+    auto languagesInternal = nlohmann::json::array();
+    for (const auto& lang : j["languages-internal"]) {
+      auto tag = lang.get<std::string>();
+      ad_utility::triple_component::lowercaseLanguageTagInPlace(tag, 0,
+                                                                tag.size());
+      languagesInternal.push_back(std::move(tag));
+    }
+    vocab_.initializeInternalizedLangs(languagesInternal);
+    configurationJson_["languages-internal"] = languagesInternal;
   }
   if (j.count("ascii-prefixes-only")) {
     onlyAsciiTurtlePrefixes_ = static_cast<bool>(j["ascii-prefixes-only"]);
