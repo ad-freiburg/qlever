@@ -8,7 +8,9 @@
 #include <memory>
 #include <mutex>
 #include <utility>
+#include <vector>
 
+#include "backports/algorithm.h"
 #include "backports/keywords.h"
 #include "util/EnumSize.h"
 #include "util/Forward.h"
@@ -73,6 +75,32 @@ CacheStatus getCacheStatus(const Cache& cache, const Key& key) {
     return CacheStatus::computed;
   }
 }
+
+// The default `VariantTraits` of a `ConcurrentCache` (see below): every entry
+// of the cache can only be found via exactly its own key.
+struct NoCacheVariants {
+  static constexpr bool hasVariants = false;
+};
+
+// The `VariantTraits` of a `ConcurrentCache` with variants must provide the
+// following members. With variants, a key consists of a base key and a variant
+// (for example, the cache key of a query result and the columns by which the
+// result is sorted). A lookup of a key finds every entry with the same base key
+// whose variant *satisfies* the variant of the key (for example, a result that
+// is sorted by more columns than requested).
+//
+// - `static constexpr bool hasVariants = true;`
+// - `BaseKey`: the type of the base key, must be hashable.
+// - `static BaseKey baseKey(const Key& key)`: return the base key of a `key`.
+// - `static bool satisfies(const Key& entryKey, const Key& requestedKey)`:
+//   return `true` iff an entry that is stored under `entryKey` can be returned
+//   for a lookup of `requestedKey`. It is only called for keys with the same
+//   base key, and it has to be reflexive and transitive.
+// - `static Key storageKey(const Key& requestedKey, const Value& value)`:
+//   return the key under which the `value` that was computed for the
+//   `requestedKey` is stored (for example, the `requestedKey` with the variant
+//   replaced by the actual sort order of the `value`). The result must have the
+//   same base key as the `requestedKey` and should satisfy it.
 
 // Implementation details, do not call them from outside this module.
 namespace ConcurrentCacheDetail {
@@ -151,8 +179,15 @@ class ResultInProgress {
  * thread. Also allows transparent access to the underlying cache.
  * @tparam Cache The underlying cache type. The cache implementations from the
  *         ad_utility namespace all fulfill the requirements.
+ * @tparam VariantTraits Either `NoCacheVariants` (the default), s.t. an entry
+ *         can only be found via exactly its own key, or traits with the
+ *         interface that is documented above `ConcurrentCache`, s.t. a lookup
+ *         can also return an entry with a different key that satisfies the
+ *         requested key (for example, a query result in a different sort
+ *         order). All the functions below that take a `key` then return an
+ *         entry that satisfies the `key`.
  */
-template <typename Cache>
+template <typename Cache, typename VariantTraits = NoCacheVariants>
 class ConcurrentCache {
  public:
   using Value = typename Cache::value_type;
@@ -175,7 +210,9 @@ class ConcurrentCache {
    * @brief Obtain the result of an expensive computation. Do not recompute the
    * result if it is cached or currently being computed by another thread.
    * @param key  A key that can uniquely identify a computation. For equal keys,
-   * the associated computeFunctions must yield the same results.
+   * the associated computeFunctions must yield the same results. With
+   * variants, a cached entry that satisfies the `key` is returned, and only a
+   * computation for exactly the same `key` is waited for.
    * @param computeFunction The actual computation. If the result has to be
    * computed, computeFunction() is called.
    * @param onlyReadFromCache If true, then the result will only be returned if
@@ -222,9 +259,9 @@ class ConcurrentCache {
       bool onlyReadFromCache,
       [[maybe_unused]] const SuitabilityFuncT& suitedForCache) {
     {
-      auto resultPtr = _cacheAndInProgressMap.wlock()->_cache[key];
-      if (resultPtr != nullptr) {
-        return {std::move(resultPtr), CacheStatus::cachedNotPinned};
+      auto lockPtr = _cacheAndInProgressMap.wlock();
+      if (const Key* entryKey = findEntry(*lockPtr, key)) {
+        return {lockPtr->_cache[*entryKey], CacheStatus::cachedNotPinned};
       }
     }
     if (onlyReadFromCache) {
@@ -234,28 +271,40 @@ class ConcurrentCache {
     return {std::move(value), CacheStatus::computed};
   }
 
-  // Insert `value` into the cache, if the `key` is not already present. In case
-  // `pinned` is true and the key is already present, the existing value is
-  // pinned in case it is not pinned yet.
+  // Insert `value` (which was computed for the `key`) into the cache, unless
+  // an entry is already present that satisfies the key under which the `value`
+  // would be stored (without variants, this is the `key` itself, see
+  // `insertIfNotPresent` for details). In case `pinned` is true and such an
+  // entry is already present, the existing entry is pinned in case it is not
+  // pinned yet.
   void tryInsertIfNotPresent(bool pinned, const Key& key,
                              std::shared_ptr<Value> value) {
     auto lockPtr = _cacheAndInProgressMap.wlock();
-    insertIfNotPresent(lockPtr->_cache, pinned, key, std::move(value));
+    insertIfNotPresent(*lockPtr, pinned, key, std::move(value));
   }
 
   /// Clear the cache (but not the pinned entries)
   void clearUnpinnedOnly() {
-    _cacheAndInProgressMap.wlock()->_cache.clearUnpinnedOnly();
+    auto lockPtr = _cacheAndInProgressMap.wlock();
+    lockPtr->_cache.clearUnpinnedOnly();
+    pruneVariantIndex(*lockPtr);
   }
 
   /// Clear the cache, including the pinned entries.
-  void clearAll() { _cacheAndInProgressMap.wlock()->_cache.clearAll(); }
+  void clearAll() {
+    auto lockPtr = _cacheAndInProgressMap.wlock();
+    lockPtr->_cache.clearAll();
+    lockPtr->_variantIndex.clear();
+    lockPtr->_numKeysInVariantIndex = 0;
+  }
 
   /// Delete elements from the unpinned part of the cache of total size
   /// at least `size`;
   bool makeRoomAsMuchAsPossible(MemorySize size) {
-    return _cacheAndInProgressMap.wlock()->_cache.makeRoomAsMuchAsPossible(
-        size);
+    auto lockPtr = _cacheAndInProgressMap.wlock();
+    bool result = lockPtr->_cache.makeRoomAsMuchAsPossible(size);
+    pruneVariantIndex(*lockPtr);
+    return result;
   }
 
   /// The number of non-pinned entries in the cache
@@ -283,23 +332,26 @@ class ConcurrentCache {
   /// only for testing: get access to the implementation
   auto& getStorage() { return _cacheAndInProgressMap; }
 
-  // is key in cache (not in progress), used for testing
-  bool cacheContains(const Key& k) const {
-    return _cacheAndInProgressMap.wlock()->_cache.contains(k);
+  // Return `true` iff the cache (not the computations in progress) contains an
+  // entry that satisfies the `key`. Used for testing.
+  bool cacheContains(const Key& k) {
+    auto lockPtr = _cacheAndInProgressMap.wlock();
+    return findEntry(*lockPtr, k) != nullptr;
   }
 
-  // If the `key` is contained in the cache, return the corresponding value and
-  // cache status (which will always be `pinned` or `not-pinned` in this case_).
-  // If the `key` is not in the cache, return `std::nullopt`.
+  // If the cache contains an entry that satisfies the `key`, return the
+  // corresponding value and cache status (which will always be `pinned` or
+  // `not-pinned` in this case). Otherwise, return `std::nullopt`.
   std::optional<ResultAndCacheStatus> getIfContained(const Key& key) {
     auto lockPtr = _cacheAndInProgressMap.wlock();
-    auto& cache = lockPtr->_cache;
-    const auto cacheStatus = getCacheStatus(cache, key);
-    if (cacheStatus == CacheStatus::computed) {
+    const Key* entryKey = findEntry(*lockPtr, key);
+    if (entryKey == nullptr) {
       return std::nullopt;
     }
+    auto& cache = lockPtr->_cache;
     // The result is in the cache, simply return it.
-    return ResultAndCacheStatus{cache[key], cacheStatus};
+    return ResultAndCacheStatus{cache[*entryKey],
+                                getCacheStatus(cache, *entryKey)};
   }
 
   // These functions set the different capacity/size settings of the cache
@@ -323,15 +375,39 @@ class ConcurrentCache {
  private:
   using ResultInProgress = ConcurrentCacheDetail::ResultInProgress<Value>;
 
+  static constexpr bool hasVariants = VariantTraits::hasVariants;
+
+  // The key of the `_variantIndex` below. Without variants, the index is never
+  // used.
+  template <typename Traits, bool = Traits::hasVariants>
+  struct BaseKeyOf {
+    using type = Key;
+  };
+  template <typename Traits>
+  struct BaseKeyOf<Traits, true> {
+    using type = typename Traits::BaseKey;
+  };
+  using BaseKey = typename BaseKeyOf<VariantTraits>::type;
+
   // We hold a cache, and a hashtable in which we store all the computations
   // that are currently in progress (only finished results are added to the
   // cache)
   struct CacheAndInProgressMap {
     Cache _cache;
     // Values that are currently being computed. The bool tells us whether this
-    // result will be pinned in the cache.
+    // result will be pinned in the cache. With variants, a computation is
+    // registered under the requested key, not under its storage key (which is
+    // only known after the computation).
     HashMap<Key, std::pair<bool, std::shared_ptr<ResultInProgress>>>
         _inProgress;
+    // Only used with variants: for each base key, the keys of the entries of
+    // the `_cache` with this base key. The `_cache` evicts entries without
+    // notice, so this may also contain keys that are no longer in the
+    // `_cache`. These are removed when they are encountered by a lookup and
+    // by `pruneVariantIndex`.
+    HashMap<BaseKey, std::vector<Key>> _variantIndex;
+    // The total number of keys in the `_variantIndex`.
+    size_t _numKeysInVariantIndex = 0;
 
     CacheAndInProgressMap() = default;
     CPP_template_2(typename Arg, typename... Args)(requires(
@@ -344,10 +420,63 @@ class ConcurrentCache {
   // make the whole class thread-safe by making all the data members thread-safe
   using SyncCache = ad_utility::Synchronized<CacheAndInProgressMap, std::mutex>;
 
+  // Return a pointer to the key of an entry of the cache that satisfies the
+  // `key`, or `nullptr` if there is no such entry. Without variants, this is
+  // the `key` itself. The pointer stays valid until the `_variantIndex` of the
+  // `storage` (or the `key`) is modified. Assume that the caller holds the lock
+  // on the `storage`.
+  static const Key* findEntry(CacheAndInProgressMap& storage, const Key& key) {
+    if constexpr (!hasVariants) {
+      return storage._cache.contains(key) ? &key : nullptr;
+    } else {
+      auto it = storage._variantIndex.find(VariantTraits::baseKey(key));
+      if (it == storage._variantIndex.end()) {
+        return nullptr;
+      }
+      auto& keys = it->second;
+      storage._numKeysInVariantIndex -= eraseEvictedKeys(storage, keys);
+      if (keys.empty()) {
+        storage._variantIndex.erase(it);
+        return nullptr;
+      }
+      auto match = ql::ranges::find_if(keys, [&key](const Key& entryKey) {
+        return VariantTraits::satisfies(entryKey, key);
+      });
+      return match == keys.end() ? nullptr : &*match;
+    }
+  }
+
+  // Remove the `keys` (which are part of the `_variantIndex` of the `storage`)
+  // whose entries the cache has evicted, and return the number of removed keys.
+  // Assume that the caller holds the lock on the `storage`.
+  static size_t eraseEvictedKeys(CacheAndInProgressMap& storage,
+                                 std::vector<Key>& keys) {
+    return ql::erase_if(keys, [&storage](const Key& entryKey) {
+      return !storage._cache.contains(entryKey);
+    });
+  }
+
+  // Remove all the keys from the `_variantIndex` of the `storage` whose entries
+  // are no longer contained in the `_cache`. Assume that the caller holds the
+  // lock on the `storage`.
+  static void pruneVariantIndex(CacheAndInProgressMap& storage) {
+    if constexpr (hasVariants) {
+      size_t numKeys = 0;
+      for (auto& [baseKey, keys] : storage._variantIndex) {
+        eraseEvictedKeys(storage, keys);
+        numKeys += keys.size();
+      }
+      ql::erase_if(storage._variantIndex,
+                   [](const auto& entry) { return entry.second.empty(); });
+      storage._numKeysInVariantIndex = numKeys;
+    }
+  }
+
   // Delete the operation with the key from the hash map of the operations
   // that are in progress, and add it to the cache using the computationResult
-  // (unless the key is already present, see the NOTE below). Will crash if
-  // the key cannot be found in the hash map.
+  // (unless an equivalent entry is already present, see the NOTE below and
+  // `insertIfNotPresent`). Will crash if the key cannot be found in the hash
+  // map.
   void moveFromInProgressToCache(Key key,
                                  std::shared_ptr<Value> computationResult) {
     // Obtain a lock for the whole operation, making it atomic.
@@ -363,23 +492,74 @@ class ConcurrentCache {
     // cached once they have been fully consumed). A thread that started a
     // fresh computation of the same key in that window ends up here with the
     // key already inserted. Hence the `insertIfNotPresent` instead of an
-    // unconditional insert.
-    insertIfNotPresent(lockPtr->_cache, pinned, key,
-                       std::move(computationResult));
+    // unconditional insert. With variants, a computation of a different key
+    // can also have inserted an entry that satisfies the `key`.
+    insertIfNotPresent(*lockPtr, pinned, key, std::move(computationResult));
     lockPtr->_inProgress.erase(key);
   }
 
-  // Insert `value` under `key` into `cache` if the key is not already present.
-  // Assume that the caller holds the lock on the cache. If `pinned` is true and
-  // the key already exists, pin the existing entry.
-  static void insertIfNotPresent(Cache& cache, bool pinned, const Key& key,
-                                 std::shared_ptr<Value> value) {
-    if (pinned) {
-      if (!cache.containsAndMakePinnedIfExists(key)) {
-        cache.insertPinned(key, std::move(value));
+  // Insert `value`, which was computed for the `key`, into the cache of the
+  // `storage`. Without variants, it is stored under the `key` unless the `key`
+  // is already present. With variants, it is stored under its storage key (see
+  // the `VariantTraits`) unless an entry that satisfies the storage key is
+  // already present. The entries that the storage key satisfies are now
+  // redundant and are replaced by the new entry, which is pinned if one of them
+  // was pinned. As a consequence, no entry of the cache satisfies another
+  // entry with the same base key. Assume that the caller holds the lock on the
+  // `storage`. If `pinned` is true and an entry already exists, pin the
+  // existing entry.
+  static void insertIfNotPresent(CacheAndInProgressMap& storage, bool pinned,
+                                 const Key& key, std::shared_ptr<Value> value) {
+    auto& cache = storage._cache;
+    if constexpr (!hasVariants) {
+      if (pinned) {
+        if (!cache.containsAndMakePinnedIfExists(key)) {
+          cache.insertPinned(key, std::move(value));
+        }
+      } else if (!cache.contains(key)) {
+        cache.insert(key, std::move(value));
       }
-    } else if (!cache.contains(key)) {
-      cache.insert(key, std::move(value));
+    } else {
+      // NOTE: If the `storageKey` doesn't satisfy the `key` (which violates
+      // the contract of the `VariantTraits`), then the `value` is still
+      // stored correctly, but it is not found by later lookups of the `key`.
+      Key storageKey = VariantTraits::storageKey(key, *value);
+      if (const Key* entryKey = findEntry(storage, storageKey)) {
+        if (pinned) {
+          cache.containsAndMakePinnedIfExists(*entryKey);
+        }
+        return;
+      }
+      // Replace the entries that the new entry makes redundant. The new entry
+      // takes over their pins.
+      auto& keys = storage._variantIndex[VariantTraits::baseKey(storageKey)];
+      auto numErased = ql::erase_if(
+          keys, [&cache, &storageKey, &pinned](const Key& entryKey) {
+            if (!VariantTraits::satisfies(storageKey, entryKey)) {
+              return false;
+            }
+            pinned = pinned || cache.containsPinned(entryKey);
+            cache.erase(entryKey);
+            return true;
+          });
+      storage._numKeysInVariantIndex -= numErased;
+      if (pinned) {
+        cache.insertPinned(storageKey, std::move(value));
+      } else {
+        cache.insert(storageKey, std::move(value));
+      }
+      // NOTE: If the value is too big for the cache, `insert` silently does
+      // nothing. Then the `storageKey` is only removed from the index by a
+      // later lookup or pruning.
+      keys.push_back(std::move(storageKey));
+      ++storage._numKeysInVariantIndex;
+      // The cache evicts entries without notice, so prune the index from
+      // time to time, s.t. its size stays proportional to the size of the
+      // cache. The amortized cost of this is constant per insertion.
+      if (storage._numKeysInVariantIndex >
+          2 * (cache.numNonPinnedEntries() + cache.numPinnedEntries()) + 64) {
+        pruneVariantIndex(storage);
+      }
     }
   }
 
@@ -402,14 +582,13 @@ class ConcurrentCache {
     {
       auto lockPtr = _cacheAndInProgressMap.wlock();
       auto& cache = lockPtr->_cache;
-      const auto cacheStatus = getCacheStatus(cache, key);
-      if (pinned) {
-        cache.containsAndMakePinnedIfExists(key);
-      }
-      bool contained = cacheStatus != CacheStatus::computed;
-      if (contained) {
+      if (const Key* entryKey = findEntry(*lockPtr, key)) {
         // the result is in the cache, simply return it.
-        return {cache[key], cacheStatus};
+        const auto cacheStatus = getCacheStatus(cache, *entryKey);
+        if (pinned) {
+          cache.containsAndMakePinnedIfExists(*entryKey);
+        }
+        return {cache[*entryKey], cacheStatus};
       } else if (onlyReadFromCache) {
         return {nullptr, CacheStatus::notInCacheAndNotComputed};
       } else if (lockPtr->_inProgress.contains(key)) {

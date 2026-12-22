@@ -1033,7 +1033,7 @@ TEST(Operation, verifyLimitIsProperlyAppliedAndUpdatesRuntimeInfoCorrectly) {
 
 namespace {
 QueryCacheKey makeQueryCacheKey(std::string s) {
-  return {std::move(s), 102394857};
+  return {std::move(s), 102394857, {}};
 }
 }  // namespace
 
@@ -1204,8 +1204,8 @@ TEST(OperationTest, disableCachingForOperation) {
   ValuesForTesting valuesForTesting{
       qec, std::move(idTablesVector), {Variable{"?x"}, Variable{"?y"}}, true};
 
-  QueryCacheKey cacheKey{std::string{valuesForTesting.getCacheKey()},
-                         qec->locatedTriplesState().index_};
+  auto cacheKey =
+      valuesForTesting.makeQueryCacheKey(valuesForTesting.getResultSortedOn());
 
   // By default, the result of `valuesForTesting` is cached because it is
   // sufficiently small, no matter if it was computed lazily or fully
@@ -1247,8 +1247,8 @@ TEST(OperationTest, disableCachingGlobally) {
 
   EXPECT_THAT(valuesForTesting.getCacheKey(), ::testing::IsEmpty());
 
-  QueryCacheKey cacheKey{std::string{valuesForTesting.getCacheKey()},
-                         qec->locatedTriplesState().index_};
+  auto cacheKey =
+      valuesForTesting.makeQueryCacheKey(valuesForTesting.getResultSortedOn());
 
   // Initially not contained in the cache (because we cleared the cache).
   EXPECT_FALSE(qec->getQueryTreeCache().cacheContains(cacheKey));

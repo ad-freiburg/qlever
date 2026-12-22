@@ -16,6 +16,7 @@
 #include <stdexcept>
 
 #include "backports/filesystem.h"
+#include "backports/span.h"
 #include "engine/MaterializedViewsQueryAnalysis.h"
 #include "engine/VariableToColumnMap.h"
 #include "engine/idTable/CompressedExternalIdTable.h"
@@ -307,9 +308,18 @@ class MaterializedView : public std::enable_shared_from_this<MaterializedView> {
   // materialized view must know its original query. If `qec` is `nullptr` or
   // the view does not know its original query, both members of the returned
   // struct are `nullopt` (currently used by tests).
+  //
+  // The cache key doesn't contain the sort order of the result (see
+  // `QueryCacheKey`), so the `sortedOn_` columns of the result of the view's
+  // query tree are stored as well. A query tree is only replaced by a scan of
+  // the view if both its cache key and its sort order are equal to those of
+  // the view's query tree. Otherwise, for example, a `Sort` that the query
+  // planner has added to obtain a certain sort order would be replaced by a
+  // scan of the view, which is sorted differently.
   struct CacheKeyAndColumnMapping {
     std::string cacheKey_;
     ColumnMapping columnMapping_;
+    std::vector<ColumnIndex> sortedOn_;
   };
   struct CacheKeyWithAndWithoutInvariantPatterns {
     std::optional<CacheKeyAndColumnMapping> full_;
@@ -492,10 +502,12 @@ class MaterializedViewsManager {
       const parsedQuery::BasicGraphPattern& triples) const;
 
   //  Check if there is a materialized view that can be used to replace a query
-  //  with the given cache key. The `VariableToColumnMap` needs to be provided
-  //  to apply the view's column permutation.
+  //  with the given cache key and sort order (see
+  //  `MaterializedView::CacheKeyAndColumnMapping`). The `VariableToColumnMap`
+  //  needs to be provided to apply the view's column permutation.
   std::shared_ptr<IndexScan> makeIndexScan(
       QueryExecutionContext* qec, std::string_view cacheKey,
+      ql::span<const ColumnIndex> sortedOn,
       const VariableToColumnMap& varToCol) const;
 
   // Write a `MaterializedView` given a valid `name` (consisting only of

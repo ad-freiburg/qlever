@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <variant>
+#include <vector>
 
 #include "backports/span.h"
 #include "engine/VariableToColumnMap.h"
@@ -68,6 +69,9 @@ struct PatternMatcherLimits {
 struct ByCacheKeyInfo {
   ViewPtr view_;
   ad_utility::HashMap<size_t, size_t> colMapping_;
+  // The sort order of the result of the view's query tree (see
+  // `MaterializedView::CacheKeyAndColumnMapping`).
+  std::vector<ColumnIndex> sortedOn_;
 };
 using ByCacheKeyInfoPtr = std::shared_ptr<const ByCacheKeyInfo>;
 
@@ -113,7 +117,12 @@ class QueryPatternCache {
       QueryExecutionContext* qec,
       const parsedQuery::BasicGraphPattern& triples) const;
 
-  ByCacheKeyInfoPtr lookupByCacheKey(std::string_view cacheKey) const;
+  // Return the info of the view whose query tree has the given `cacheKey` and
+  // whose result is sorted by exactly the `sortedOn` columns, or `nullptr` if
+  // there is no such view (see `MaterializedView::CacheKeyAndColumnMapping`
+  // for why the sort order has to match).
+  ByCacheKeyInfoPtr lookupByCacheKey(
+      std::string_view cacheKey, ql::span<const ColumnIndex> sortedOn) const;
 
  private:
   // Helper for `analyzeView`: build the view as a graph for pattern-based

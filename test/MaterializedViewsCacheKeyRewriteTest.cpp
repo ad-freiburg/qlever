@@ -13,6 +13,8 @@
 #include "./MaterializedViewsTestHelpers.h"
 #include "./QueryPlannerTestHelpers.h"
 #include "./util/RuntimeParametersTestHelpers.h"
+#include "engine/QueryPlanner.h"
+#include "engine/operation/Sort.h"
 
 namespace {
 
@@ -172,4 +174,59 @@ TEST_F(MaterializedViewsCacheKeyRewriteTest, CacheKeyRewrite) {
                   h::Bind(viewScan("testView4", "?s", "?m", "?o1", 5,
                                    {{3, V{"?o2"}}, {4, V{"?b1"}}}),
                           "?o2 + 2", V{"?b2"}));
+}
+
+// Test that a query tree is only replaced by a scan of a materialized view if
+// both its cache key and its sort order are equal to those of the view's query
+// tree. In particular, a `Sort`, which has the same cache key as its child, is
+// not replaced, because the scan of the view is sorted differently.
+TEST_F(MaterializedViewsCacheKeyRewriteTest, SortOrderMustMatch) {
+  const std::string query = R"(
+    SELECT ?s ?m ?o1 ?o2 {
+      ?s <p1> ?o1 .
+      ?s <p3> ?m .
+      ?m <p2> ?o2 .
+    }
+  )";
+  qlv().writeMaterializedView("sortView", query);
+  qlv().clearQueryResultCache();
+
+  // Plan the query of the view without rewriting it.
+  auto qec = getQec();
+  qec->setDisableMaterializedViewRewriting(true);
+  auto encodedIriManager = qec->getIndex().encodedIriManager();
+  QueryPlanner qp{qec.get(),
+                  std::make_shared<ad_utility::CancellationHandle<>>()};
+  auto parsed =
+      SparqlParser::parseQuery(&encodedIriManager, qec->getAllocator(), query);
+  auto tree = qp.createExecutionTree(parsed);
+  ASSERT_THAT(*tree,
+              ::testing::Not(viewScanSimple("sortView", "?s", "?m", "?o1")));
+  qec->setDisableMaterializedViewRewriting(false);
+
+  // The same tree is replaced by a scan of the view.
+  auto rewritten = std::make_shared<QueryExecutionTree>(
+      qec.get(), tree->getRootOperation()->clone());
+  EXPECT_THAT(*rewritten,
+              viewScan("sortView", "?s", "?m", "?o1", 4, {{3, V{"?o2"}}}));
+
+  // The manager finds the view only for the sort order of the view's tree.
+  const auto& manager = qec->materializedViewsManager();
+  const auto& sortedOn = tree->resultSortedOn();
+  EXPECT_NE(manager.makeIndexScan(qec.get(), tree->getCacheKey(), sortedOn,
+                                  tree->getVariableColumns()),
+            nullptr);
+  ColumnIndex otherColumn = sortedOn.empty() ? 0 : (sortedOn.at(0) + 1) % 4;
+  std::vector<ColumnIndex> otherSortedOn{otherColumn};
+  EXPECT_EQ(manager.makeIndexScan(qec.get(), tree->getCacheKey(), otherSortedOn,
+                                  tree->getVariableColumns()),
+            nullptr);
+
+  // A `Sort` of the tree has the same cache key as the view's tree, but it is
+  // not replaced.
+  auto sorted = QueryExecutionTree::createSortedTree(tree, otherSortedOn);
+  EXPECT_EQ(sorted->getCacheKey(), tree->getCacheKey());
+  EXPECT_NE(dynamic_cast<const Sort*>(sorted->getRootOperation().get()),
+            nullptr);
+  EXPECT_TRUE(sorted->getRootOperation()->isSortedBy(otherSortedOn));
 }

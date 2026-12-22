@@ -230,9 +230,8 @@ bool QueryExecutionTree::readFromCache() {
     return false;
   }
   auto& cache = qec_->getQueryTreeCache();
-  // TODO<RobinTF> Avoid the copy of the cache key, see `QueryCacheKey`.
-  auto res = cache.getIfContained(
-      {std::string{getCacheKey()}, qec_->locatedTriplesState().index_});
+  auto res =
+      cache.getIfContained(rootOperation_->makeQueryCacheKey(resultSortedOn()));
   if (res.has_value()) {
     cachedResult_ = res->_resultPointer->resultTablePtr();
     return true;
@@ -249,7 +248,7 @@ void QueryExecutionTree::readFromMaterializedView() {
     return;
   }
   auto scan = qec_->materializedViewsManager().makeIndexScan(
-      qec_, getCacheKey(), getVariableColumns());
+      qec_, getCacheKey(), resultSortedOn(), getVariableColumns());
   if (scan != nullptr) {
     rootOperation_ = std::static_pointer_cast<Operation>(scan);
     resultWidth_ = rootOperation_->getResultWidth();
