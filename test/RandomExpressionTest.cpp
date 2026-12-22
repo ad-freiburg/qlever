@@ -213,3 +213,38 @@ TEST(UuidExpression, isResultAlwaysDefined) {
   EXPECT_TRUE(UuidExpression{}.isResultAlwaysDefined(emptyMap));
   EXPECT_TRUE(StrUuidExpression{}.isResultAlwaysDefined(emptyMap));
 }
+
+// When each row is a separate group (the hash map GROUP BY evaluates the
+// aliases for a block of groups), there is one distinct value per row.
+template <typename Expression>
+void testRowsAreGroupsReturnsVector() {
+  TestContext testContext{};
+  auto& evaluationContext = testContext.context;
+  evaluationContext._isPartOfGroupBy = true;
+  evaluationContext._rowsAreGroups = true;
+  auto result = Expression{}.evaluate(&evaluationContext);
+  std::visit(
+      [&evaluationContext](const auto& values) {
+        using T = std::decay_t<decltype(values)>;
+        if constexpr (isVectorResult<T>) {
+          ASSERT_EQ(values.size(), evaluationContext.size());
+          ASSERT_GT(values.size(), 1);
+          for (size_t i = 0; i < values.size(); ++i) {
+            for (size_t j = i + 1; j < values.size(); ++j) {
+              EXPECT_NE(values[i], values[j]);
+            }
+          }
+        } else {
+          FAIL() << "Expected a vector, got " << typeid(T).name();
+        }
+      },
+      result);
+}
+
+// Test that `RAND`, `UUID` and `STRUUID` return one distinct value per row
+// when each row is a separate group.
+TEST(RandomExpression, rowsAreGroupsReturnsVector) {
+  testRowsAreGroupsReturnsVector<RandomExpression>();
+  testRowsAreGroupsReturnsVector<UuidExpression>();
+  testRowsAreGroupsReturnsVector<StrUuidExpression>();
+}

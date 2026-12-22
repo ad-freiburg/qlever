@@ -327,6 +327,11 @@ void ParsedQuery::addSolutionModifiers(
   if (postQueryValuesClause_.has_value()) {
     moveAliasesAfterPostQueryValues(internalVariableGenerator);
   }
+
+  // The aliases (and the expressions of `ORDER BY` and `GROUP BY`) might have
+  // been appended as `BIND`s to the `WHERE` clause, so they have to share their
+  // blank nodes with the `BIND`s at its end.
+  _rootGraphPattern.shareLabeledBlankNodes(internalVariableGenerator);
 }
 
 // _____________________________________________________________________________

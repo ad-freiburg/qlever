@@ -26,8 +26,8 @@ class RandomExpression : public SparqlExpression {
     ad_utility::RandomDoubleGenerator randDouble(0.0, 1.0);
 
     // As part of a GROUP BY (and outside of an aggregate) we only return one
-    // value per group.
-    if (worksOnAggregatedData(context)) {
+    // value per group, unless each row is a separate group.
+    if (evaluatesSingleGroup(context)) {
       return Id::makeFromDouble(randDouble());
     }
 
