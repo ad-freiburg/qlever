@@ -986,6 +986,24 @@ bool IndexScan::columnContainsOnlyKnowledgeGraphNodes(
 }
 
 // _____________________________________________________________________________
+bool IndexScan::columnContainsOnlyActiveGraphs(const Variable& variable) const {
+  AD_CONTRACT_CHECK(getExternallyVisibleVariableColumns().contains(variable));
+  // Only the graph column contains graphs. Its values are always defined and
+  // restricted to `graphsToFilter_`, which inside a `GRAPH ?var {...}` clause
+  // are exactly the graphs that `?var` ranges over. The subject and object
+  // columns on the other hand might contain values that are not graphs.
+  if (permutation().permutationType() != Permutation::Type::NORMAL) {
+    return false;
+  }
+  return ql::ranges::any_of(
+      ::ranges::views::zip(additionalColumns_, additionalVariables_),
+      [&variable](const auto& columnAndVariable) {
+        const auto& [col, var] = columnAndVariable;
+        return col == ADDITIONAL_COLUMN_GRAPH_ID && var == variable;
+      });
+}
+
+// _____________________________________________________________________________
 std::optional<std::shared_ptr<QueryExecutionTree>>
 IndexScan::makeTreeWithStrippedColumns(
     const std::set<Variable>& variables) const {

@@ -15,7 +15,7 @@
 #include <optional>
 
 #include "engine/Result.h"
-#include "engine/operation/Values.h"
+#include "engine/operation/ActiveGraphsValues.h"
 #include "global/Constants.h"
 #include "index/CompressedRelationReader.h"
 #include "index/IndexImpl.h"
@@ -107,7 +107,8 @@ std::shared_ptr<QueryExecutionTree> DistinctGraphs::makeAllGraphs(
                      [](const std::vector<TripleComponent>& row) {
                        return row.at(0).toString();
                      });
-    return ad_utility::makeExecutionTree<Values>(qec, std::move(values));
+    return ad_utility::makeExecutionTree<ActiveGraphsValues>(qec,
+                                                             std::move(values));
   }
   // The only graph that is ever blacklisted is the default graph (see
   // `QueryPlanner::getActiveGraphs`).

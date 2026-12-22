@@ -14,6 +14,7 @@
 #include "engine/operation/ColumnStrippingHelpers.h"
 #include "engine/operation/ExistsJoin.h"
 #include "engine/sparqlExpressions/ExistsExpression.h"
+#include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/SparqlExpression.h"
 #include "engine/sparqlExpressions/SparqlExpressionGenerators.h"
 #include "engine/sparqlExpressions/SparqlExpressionValueGetters.h"
@@ -313,4 +314,27 @@ Filter::makeTreeWithStrippedColumns(
   return columnStrippingHelpers::makeTreeWithOptionalStripOperation<Filter>(
       getExecutionContext(), requestedVariables, std::move(subtree),
       _expression);
+}
+
+// _____________________________________________________________________________
+bool Filter::columnContainsOnlyActiveGraphs(const Variable& variable) const {
+  if (Operation::columnContainsOnlyActiveGraphs(variable)) {
+    return true;
+  }
+  // `sameTerm(?x, ?y)` is only true if both are bound to the same term, so if
+  // `?y` is a graph, then so is `?x`. This does not hold for `?x = ?y`, which
+  // compares values (for example, `1 = 1.0` is true).
+  auto sameTermVariables = sparqlExpression::getVariablesFromSameTermExpression(
+      _expression.getPimpl());
+  if (!sameTermVariables.has_value()) {
+    return false;
+  }
+  const auto& [left, right] = sameTermVariables.value();
+  auto isGuaranteedByOther = [this, &variable](const Variable& a,
+                                               const Variable& b) {
+    return a == variable &&
+           _subtree->getVariableColumnOrNullopt(b).has_value() &&
+           _subtree->getRootOperation()->columnContainsOnlyActiveGraphs(b);
+  };
+  return isGuaranteedByOther(left, right) || isGuaranteedByOther(right, left);
 }
