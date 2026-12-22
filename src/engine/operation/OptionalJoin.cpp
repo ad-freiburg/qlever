@@ -196,15 +196,14 @@ Result OptionalJoin::computeResult(bool requestLaziness) {
   // 3. There either is a single join columns, or there are 2 join columns, and
   // only the second join column in the left input can have
   //    UNDEF values.
-  // 4. There is no condition, see `optionalJoin`.
-  //
-  // TODO<ninofrey> Support a condition in `optionalJoinWithIndexScan`.
+  // 4. There is no condition, or the join writes the pairs sorted by the join
+  //    value, see `canEvaluateConditionSortedByJoinValue`.
   const bool isTwoColumnSpecialOptionalJoin =
       implementation_ == Implementation::OnlyUndefInLastJoinColumnOfLeft &&
       _joinColumns.size() == 2;
   if (getRuntimeParameter<&RuntimeParameters::prefilteredOptionalJoin_>() &&
       (_joinColumns.size() == 1 || isTwoColumnSpecialOptionalJoin) &&
-      !condition_.has_value()) {
+      (!condition_.has_value() || canEvaluateConditionSortedByJoinValue())) {
     if (auto indexScan = IndexScan::getIfSupportsPrefilteredJoin(*_right)) {
       return optionalJoinWithIndexScan(_left->getResult(true),
                                        std::move(indexScan), requestLaziness);
@@ -216,12 +215,16 @@ Result OptionalJoin::computeResult(bool requestLaziness) {
   AD_CONTRACT_CHECK(idTable.numColumns() >= _joinColumns.size() ||
                     !keepJoinColumns_);
   // The optional join implementation does only work if there's just a single
-  // join column. This might be extended in the future.
+  // join column. This might be extended in the future. A condition is only
+  // supported if the pairs are written sorted by the join value, see
+  // `canEvaluateConditionSortedByJoinValue`. Otherwise, the inputs are
+  // materialized and joined by `optionalJoin`.
   //
-  // TODO<ninofrey> Support a condition in the lazy join, too, so that the
-  // inputs of an `OPTIONAL` with a condition don't have to be materialized.
+  // TODO<ninofrey> Also evaluate the condition lazily if a join column
+  // contains UNDEF.
   bool lazyJoinIsSupported =
-      _joinColumns.size() == 1 && !condition_.has_value();
+      _joinColumns.size() == 1 &&
+      (!condition_.has_value() || canEvaluateConditionSortedByJoinValue());
 
   auto leftResult = _left->getResult(lazyJoinIsSupported);
   auto rightResult = _right->getResult(lazyJoinIsSupported);
@@ -585,6 +588,8 @@ Result OptionalJoin::lazyOptionalJoin(std::shared_ptr<const Result> left,
                     !right->isFullyMaterialized());
   // Currently only supports a single join column.
   AD_CORRECTNESS_CHECK(_joinColumns.size() == 1);
+  AD_CORRECTNESS_CHECK(!condition_.has_value() ||
+                       canEvaluateConditionSortedByJoinValue());
   ad_utility::JoinColumnMapping joinColMap = getJoinColumnMapping();
 
   auto resultPermutation = joinColMap.permutationResult();
@@ -592,8 +597,10 @@ Result OptionalJoin::lazyOptionalJoin(std::shared_ptr<const Result> left,
   auto action = [this, left = std::move(left), right = std::move(right),
                  joinColMap = std::move(joinColMap)](
                     std::function<void(IdTable&, LocalVocab&)> yieldTable) {
-    auto rowAdder = getRowAdderForJoin(*this, _joinColumns.size(),
-                                       keepJoinColumns_, std::move(yieldTable));
+    auto rowAdder =
+        getRowAdderForJoin(*this, _joinColumns.size(), keepJoinColumns_,
+                           std::move(yieldTable), rowAdderBufferSize_);
+    setConditionFilterSortedByJoinValue(rowAdder);
     auto leftRange = resultToView(*left, joinColMap.permutationLeft());
     auto rightRange = resultToView(*right, joinColMap.permutationRight());
     std::visit(
@@ -603,9 +610,7 @@ Result OptionalJoin::lazyOptionalJoin(std::shared_ptr<const Result> left,
               ad_utility::OptionalJoinTag{});
         },
         leftRange, rightRange);
-    auto localVocab = std::move(rowAdder.localVocab());
-    return Result::IdTableVocabPair{std::move(rowAdder).resultTable(),
-                                    std::move(localVocab)};
+    return std::move(rowAdder).toIdTableVocabPair();
   };
   return createResultFromAction(requestLaziness, std::move(action),
                                 resultSortedOn(), std::move(resultPermutation));
@@ -618,6 +623,8 @@ Result OptionalJoin::optionalJoinWithIndexScan(
   AD_CORRECTNESS_CHECK(_joinColumns.size() == 1 ||
                        implementation_ ==
                            Implementation::OnlyUndefInLastJoinColumnOfLeft);
+  AD_CORRECTNESS_CHECK(!condition_.has_value() ||
+                       canEvaluateConditionSortedByJoinValue());
   ad_utility::JoinColumnMapping joinColMap = getJoinColumnMapping();
 
   auto resultPermutation = joinColMap.permutationResult();
@@ -628,8 +635,10 @@ Result OptionalJoin::optionalJoinWithIndexScan(
     return [this, left = std::move(left), rightScan = std::move(rightScan),
             joinColMap = std::move(joinColMap)](
                std::function<void(IdTable&, LocalVocab&)> yieldTable) {
-      auto rowAdder = getRowAdderForJoin(
-          *this, _joinColumns.size(), keepJoinColumns_, std::move(yieldTable));
+      auto rowAdder =
+          getRowAdderForJoin(*this, _joinColumns.size(), keepJoinColumns_,
+                             std::move(yieldTable), rowAdderBufferSize_);
+      setConditionFilterSortedByJoinValue(rowAdder);
       auto getLeftAndRightRange = [&]<size_t numJoinCols>() {
         auto firstJoinColLeft = _joinColumns.at(0).at(0);
         if constexpr (leftIsMaterialized) {
@@ -818,9 +827,28 @@ std::unique_ptr<Operation> OptionalJoin::cloneWithNewChildren(
 }
 
 // _____________________________________________________________________________
-template <typename Filter>
-std::unique_ptr<Filter> OptionalJoin::makeConditionFilter() const {
-  return std::make_unique<Filter>(makeConditionEvaluator(), allocator());
+bool OptionalJoin::canEvaluateConditionSortedByJoinValue() const {
+  return _joinColumns.size() == 1 && implementation_ == Implementation::NoUndef;
+}
+
+// _____________________________________________________________________________
+void OptionalJoin::setConditionFilterSortedByJoinValue(
+    ad_utility::AddCombinedRowToIdTable& rowAdder) const {
+  if (!condition_.has_value()) {
+    return;
+  }
+  AD_CORRECTNESS_CHECK(canEvaluateConditionSortedByJoinValue());
+  rowAdder.setRowFilter(
+      makeConditionFilter<OptionalJoinConditionFilterSortedByJoinValue>(
+          _joinColumns.size()));
+}
+
+// _____________________________________________________________________________
+template <typename Filter, typename... ExtraArgs>
+std::unique_ptr<Filter> OptionalJoin::makeConditionFilter(
+    ExtraArgs... extraArgs) const {
+  return std::make_unique<Filter>(makeConditionEvaluator(), extraArgs...,
+                                  allocator());
 }
 
 // _____________________________________________________________________________

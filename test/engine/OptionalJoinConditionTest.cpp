@@ -38,6 +38,7 @@
 #include "engine/QueryPlanner.h"
 #include "engine/operation/OptionalJoin.h"
 #include "engine/operation/StripColumns.h"
+#include "util/joinAlgorithms/JoinAlgorithms.h"
 
 using namespace ad_utility::testing;
 using ::testing::ElementsAre;
@@ -470,6 +471,72 @@ TEST(OptionalJoinWithCondition, undefInJoinColumnOfLeft) {
                      rows({{U, 100, U}, {1, 3, 5}, {4, 3, 41}, {2, 20, U}}));
 }
 
+// Test that the join with a condition is lazy (it yields its result in blocks
+// and reads its inputs lazily) if the join column contains no UNDEF on either
+// side.
+TEST(OptionalJoinWithCondition, resultIsLazyWithoutUndefInJoinColumn) {
+  Relation left{{"?x", "?y"}, rows({{1, 10}, {2, 20}})};
+  Relation right{{"?x", "?z"}, rows({{1, 15}, {2, 5}})};
+  auto join = makeJoinForMode(left, right, "?y < ?z", InputMode::LazyBoth);
+  EXPECT_FALSE(join.computeResultOnlyForTesting(true).isFullyMaterialized());
+}
+
+// Test that the join with a condition materializes its inputs and its result
+// if the join column of the left input contains UNDEF.
+//
+// NOTE: UNDEF is compatible with every value, so the joins do not write the
+// pairs sorted by the join value, see `canEvaluateConditionSortedByJoinValue`.
+TEST(OptionalJoinWithCondition, resultIsMaterializedWithUndefInJoinColumn) {
+  Relation left{{"?x", "?y"}, rows({{U, 3}, {2, 20}})};
+  Relation right{{"?x", "?z"}, rows({{1, 5}, {2, 1}})};
+  auto join = makeJoinForMode(left, right, "?y < ?z", InputMode::LazyBoth);
+  EXPECT_TRUE(join.computeResultOnlyForTesting(true).isFullyMaterialized());
+}
+
+// Test that each left row keeps its pairs that fulfill the condition and gets a
+// row with UNDEF iff it has none, when the left rows of its join value are in
+// more than `FETCH_BLOCKS` + 1 blocks.
+TEST(OptionalJoinWithCondition, leftRowsOfJoinValueInMoreBlocksThanReadAtOnce) {
+  // With `InputMode::LazyLeft` and `InputMode::LazyBoth`, each left row is a
+  // block of its own. The join reads the first block and at most three further
+  // blocks at once, so it discards the first four left blocks with `?x = 1`
+  // before it reads the fifth one.
+  static_assert(ad_utility::detail::FETCH_BLOCKS == 3);
+  Relation left{{"?x", "?y"},
+                rows({{1, 10}, {1, 20}, {1, 30}, {1, 40}, {1, 50}, {2, 5}})};
+  Relation right{{"?x", "?z"}, rows({{1, 25}, {1, 45}})};
+
+  // The left rows with `?y = 30` and `?y = 40` have only one match each, the
+  // one with `?y = 50` in the fifth block has partners, but no match.
+  expectOptionalJoin(left, right, "?y < ?z",
+                     rows({{1, 10, 25},
+                           {1, 10, 45},
+                           {1, 20, 25},
+                           {1, 20, 45},
+                           {1, 30, 45},
+                           {1, 40, 45},
+                           {1, 50, U},
+                           {2, 5, U}}));
+}
+
+// Test that a left row whose only matches come after more than `FETCH_BLOCKS`
+// right blocks of its join value without a match gets no row with UNDEF.
+TEST(OptionalJoinWithCondition,
+     rightRowsOfJoinValueInMoreBlocksThanReadAtOnce) {
+  // With `InputMode::LazyRight` and `InputMode::LazyBoth`, each right row is a
+  // block of its own, so the join writes the pairs of a left row in several
+  // parts. The pairs of the left row with `?y = 7` with the first three right
+  // blocks fail the condition, those with the fourth and the fifth fulfill it.
+  static_assert(ad_utility::detail::FETCH_BLOCKS == 3);
+  Relation left{{"?x", "?y"}, rows({{1, 7}, {1, 100}})};
+  Relation right{{"?x", "?z"}, rows({{1, 5}, {1, 6}, {1, 7}, {1, 8}, {1, 9}})};
+
+  // The left row with `?y = 7` has only its two matches, the left row with
+  // `?y = 100` has partners, but no match.
+  expectOptionalJoin(left, right, "?y < ?z",
+                     rows({{1, 7, 8}, {1, 7, 9}, {1, 100, U}}));
+}
+
 // Test that the condition is also evaluated by the galloping join, which the
 // `OptionalJoin` uses if the right input is more than 1000 times larger than
 // the left one.
@@ -734,41 +801,64 @@ TEST(OptionalJoinWithCondition, nonDeterministicCondition) {
   EXPECT_FALSE(withRand.canResultBeCached());
 }
 
-// Test that the rows with UNDEF on the right for left rows without a match keep
-// the words of their left rows in the local vocab of the result.
-TEST(OptionalJoinWithCondition, resultWithLocalVocab) {
-  auto* qec = getQec();
-  auto word = [qec](int64_t i) {
-    return localVocabEntryFromStringRepresentation(absl::StrCat("\"s", i, "\""),
-                                                   qec->getLocalVocabContext());
-  };
-  // Left: `?x = i / 3`, `?y = i % 3`, `?s = "s<i>"`, in blocks of 700 rows.
-  constexpr int64_t numLeft = 3'000;
-  std::vector<Result::IdTableVocabPair> leftBlocks;
-  for (int64_t begin = 0; begin < numLeft; begin += 700) {
+namespace {
+
+// The word `"s<i>"` of the left row `i` in the tests below.
+LocalVocabEntry wordOfRow(int64_t i) {
+  return localVocabEntryFromStringRepresentation(
+      absl::StrCat("\"s", i, "\""), getQec()->getLocalVocabContext());
+}
+
+// A `ValuesForTesting` with the columns `?x ?y ?s` and `numRows` rows: row `i`
+// is `?x = i / 3`, `?y = i % 3`, `?s = wordOfRow(i)`. The rows are in blocks of
+// `blockSize` rows, each with its own local vocab that contains the words of
+// its rows. If `fullyMaterialized`, the blocks are merged into one table.
+std::shared_ptr<QueryExecutionTree> makeLeftWithWords(int64_t numRows,
+                                                      int64_t blockSize,
+                                                      bool fullyMaterialized) {
+  std::vector<Result::IdTableVocabPair> blocks;
+  for (int64_t begin = 0; begin < numRows; begin += blockSize) {
     IdTable table{3, makeAllocator()};
     LocalVocab localVocab = makeLocalVocab();
-    for (int64_t i = begin; i < std::min(begin + 700, numLeft); ++i) {
+    for (int64_t i = begin; i < std::min(begin + blockSize, numRows); ++i) {
       Id s = Id::makeFromLocalVocabIndex(
-          localVocab.getIndexAndAddIfNotContained(word(i)));
+          localVocab.getIndexAndAddIfNotContained(wordOfRow(i)));
       table.push_back({I(i / 3), I(i % 3), s});
     }
-    leftBlocks.emplace_back(std::move(table), std::move(localVocab));
+    blocks.emplace_back(std::move(table), std::move(localVocab));
   }
-  // Right: `?z` 0 and 1 for each `?x < 500`.
+  auto tree = ad_utility::makeExecutionTree<ValuesForTesting>(
+      getQec(), std::move(blocks),
+      std::vector<std::optional<Variable>>{Variable{"?x"}, Variable{"?y"},
+                                           Variable{"?s"}},
+      false, std::vector<ColumnIndex>{0});
+  std::dynamic_pointer_cast<ValuesForTesting>(tree->getRootOperation())
+      ->forceFullyMaterialized() = fullyMaterialized;
+  return tree;
+}
+
+// The columns `?x ?z` with the rows `?x = i / 2`, `?z = i % 2` for
+// `i < numRows`, so `?z` is 0 and 1 for each `?x < numRows / 2`.
+Relation makeRightWithTwoPartners(int64_t numRows) {
   Relation right{{"?x", "?z"}, {}};
-  for (int64_t i = 0; i < 1'000; ++i) {
+  for (int64_t i = 0; i < numRows; ++i) {
     right.rows_.push_back({I(i / 2), I(i % 2)});
   }
-  auto join = makeJoin(ad_utility::makeExecutionTree<ValuesForTesting>(
-                           qec, std::move(leftBlocks),
-                           std::vector<std::optional<Variable>>{
-                               Variable{"?x"}, Variable{"?y"}, Variable{"?s"}},
-                           false, std::vector<ColumnIndex>{0}),
-                       makeTreeInBlocks(right, 100), {"?y < ?z"});
-  join.setRowAdderBufferSizeForTesting(7);
-  auto result = join.computeResultOnlyForTesting(true);
+  return right;
+}
 
+// The number of rows of a result, and how many of them have UNDEF in `?z`.
+struct RowCounts {
+  size_t numRows_ = 0;
+  size_t numUndef_ = 0;
+};
+
+// Check that `localVocab` contains the word `?s` of each row of `table`, which
+// is a block of the result of `join` of `makeLeftWithWords` and
+// `makeRightWithTwoPartners`, and add the rows to `counts`.
+void checkWordsAndCountRows(const OptionalJoin& join,
+                            const IdTableView<0>& table,
+                            const LocalVocab& localVocab, RowCounts& counts) {
   const auto& columns = join.getExternallyVisibleVariableColumns();
   auto col = [&columns](const std::string& var) {
     return columns.at(Variable{var}).columnIndex_;
@@ -776,20 +866,65 @@ TEST(OptionalJoinWithCondition, resultWithLocalVocab) {
   // Look up the expected words instead of dereferencing the `Id`s, which would
   // be undefined behavior if the words were not kept alive.
   ad_utility::HashSet<std::string> words;
-  for (const auto& entry : result.localVocab().getAllWordsForTesting()) {
+  for (const auto& entry : localVocab.getAllWordsForTesting()) {
     words.insert(std::string{entry.toStringRepresentation()});
   }
-  size_t numUndef = 0;
-  for (const auto& row : result.idTableView()) {
+  for (const auto& row : table) {
     int64_t i = row[col("?x")].getInt() * 3 + row[col("?y")].getInt();
     ASSERT_EQ(row[col("?s")].getDatatype(), Datatype::LocalVocabIndex);
-    EXPECT_TRUE(words.contains(word(i).toStringRepresentation()));
-    numUndef += row[col("?z")].isUndefined();
+    EXPECT_TRUE(words.contains(wordOfRow(i).toStringRepresentation()));
+    counts.numUndef_ += row[col("?z")].isUndefined();
   }
+  counts.numRows_ += table.size();
+}
+
+}  // namespace
+
+// Test that the rows with UNDEF on the right for left rows without a match keep
+// the words of their left rows in the local vocab of the result when the inputs
+// are fully materialized.
+TEST(OptionalJoinWithCondition, resultWithLocalVocab) {
+  auto right = makeTree(makeRightWithTwoPartners(1'000));
+  auto join = makeJoin(makeLeftWithWords(3'000, 700, true), std::move(right),
+                       {"?y < ?z"});
+  join.setRowAdderBufferSizeForTesting(7);
+  auto result = join.computeResultOnlyForTesting(true);
+  ASSERT_TRUE(result.isFullyMaterialized());
+
+  RowCounts counts;
+  checkWordsAndCountRows(join, result.idTableView(), result.localVocab(),
+                         counts);
   // For each `?x`, `(?y, ?z) = (0, 1)` is the only match, the left rows with
   // `?y = 1` and `?y = 2` have partners, but get a row with UNDEF.
-  EXPECT_EQ(result.idTableView().size(), 3'000u);
-  EXPECT_EQ(numUndef, 2'500u);
+  EXPECT_EQ(counts.numRows_, 3'000u);
+  EXPECT_EQ(counts.numUndef_, 2'500u);
+}
+
+// Test that each block of a lazy result with more than `CHUNK_SIZE` rows
+// contains the words of its rows in its own local vocab, also of the rows with
+// UNDEF on the right for left rows without a match.
+TEST(OptionalJoinWithCondition, lazyResultWithLocalVocab) {
+  // The result has 150'000 rows, more than the 100'000 rows of a block, so it
+  // is yielded in several blocks.
+  static_assert(qlever::joinHelpers::CHUNK_SIZE == 100'000);
+  auto join = makeJoin(
+      makeLeftWithWords(150'000, 7'000, false),
+      makeTreeInBlocks(makeRightWithTwoPartners(100'000), 10'000), {"?y < ?z"});
+  join.setRowAdderBufferSizeForTesting(7);
+  auto result = join.computeResultOnlyForTesting(true);
+  ASSERT_FALSE(result.isFullyMaterialized());
+
+  RowCounts counts;
+  size_t numBlocks = 0;
+  for (auto& [table, localVocab] : result.idTables()) {
+    ++numBlocks;
+    checkWordsAndCountRows(join, table.asStaticView<0>(), localVocab, counts);
+  }
+  EXPECT_GT(numBlocks, 1u);
+  // As in `resultWithLocalVocab`, only the left rows with `?y = 0` and
+  // `?x < 50'000` have a match.
+  EXPECT_EQ(counts.numRows_, 150'000u);
+  EXPECT_EQ(counts.numUndef_, 100'000u);
 }
 
 // Random inputs, compared to a direct implementation of `LeftJoin`.
@@ -935,15 +1070,16 @@ std::string relationToString(const Relation& relation) {
 }
 
 // Compute the result of `join` (an `OptionalJoin` of `left` and `right` with
-// `condition`) and compare it to `referenceLeftJoin`. A failure shows the
-// inputs and the `settings` of the `join` (e.g. its buffer size), which are
-// not part of the inputs.
+// `condition`), requested lazily if `requestLaziness` is true, and compare it
+// to `referenceLeftJoin`. A failure shows the inputs and the `settings` of the
+// `join` (e.g. its buffer size), which are not part of the inputs.
 void expectResultMatchesReference(
     OptionalJoin& join, const Relation& left, const Relation& right,
     const TestCondition& condition, std::string_view settings,
+    bool requestLaziness = false,
     ad_utility::source_location loc = AD_CURRENT_SOURCE_LOC()) {
   auto trace = generateLocationTrace(loc);
-  auto actual = computeRows(join);
+  auto actual = computeRows(join, requestLaziness);
   // The variables of the result in the order of the columns.
   std::vector<std::string> resultVars(join.getResultWidth());
   for (const auto& [var, info] : join.getExternallyVisibleVariableColumns()) {
@@ -1076,6 +1212,60 @@ TEST(OptionalJoinWithCondition, indexNestedLoopJoinRandomInputs) {
               absl::StrCat(
                   "right input in blocks ", rightInBlocks ? "true" : "false",
                   ", keepJoinColumns ", keepJoinColumns ? "true" : "false"));
+        }
+      }
+    }
+  }
+}
+
+// Test that the lazy `OptionalJoin` gives the same result as
+// `referenceLeftJoin` on random inputs with one join column without UNDEF.
+//
+// NOTE: The inputs are in small blocks and the buffer of the row adder is
+// small, so the left and right rows of one join value are in several blocks
+// (also more than the join reads at once), and their pairs are written by
+// several calls to `flush`.
+TEST(OptionalJoinWithCondition, lazyJoinRandomInputs) {
+  std::mt19937 gen{7};
+  struct Config {
+    size_t sizeLeft_;
+    size_t sizeRight_;
+    int64_t maxValue_;
+  };
+  std::vector<Config> configs{
+      {20, 20, 2}, {50, 10, 3}, {10, 50, 3}, {1, 1, 2}, {30, 30, 1}};
+  auto sortedRandomRelation = [&gen](std::vector<std::string> variables,
+                                     size_t numRows, int64_t maxValue) {
+    // UNDEF only in the column that is not the join column.
+    auto relation =
+        randomRelation(gen, std::move(variables), numRows, maxValue, {0, 0.1});
+    ql::ranges::sort(relation.rows_, std::less{},
+                     [](const Row& row) { return row.at(0); });
+    return relation;
+  };
+  for (const auto& condition : testConditions()) {
+    for (const auto& config : configs) {
+      auto left = sortedRandomRelation({"?x", "?y"}, config.sizeLeft_,
+                                       config.maxValue_);
+      auto right = sortedRandomRelation({"?x", "?z"}, config.sizeRight_,
+                                        config.maxValue_);
+      for (size_t blockSizeLeft : {1, 3}) {
+        for (size_t blockSizeRight : {1, 4}) {
+          for (size_t bufferSize : {size_t{1}, size_t{5}, defaultBufferSize}) {
+            for (bool requestLaziness : {false, true}) {
+              auto join = makeJoin(makeTreeInBlocks(left, blockSizeLeft),
+                                   makeTreeInBlocks(right, blockSizeRight),
+                                   {condition.sparql_});
+              join.setRowAdderBufferSizeForTesting(bufferSize);
+              expectResultMatchesReference(
+                  join, left, right, condition,
+                  absl::StrCat("block sizes ", blockSizeLeft, " and ",
+                               blockSizeRight, ", buffer size ", bufferSize,
+                               ", requestLaziness ",
+                               requestLaziness ? "true" : "false"),
+                  requestLaziness);
+            }
+          }
         }
       }
     }

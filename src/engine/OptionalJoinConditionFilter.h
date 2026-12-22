@@ -258,9 +258,10 @@ class OptionalJoinConditionFilterOutOfOrder
 // left row. This is not the case if the left input has UNDEF: The join pairs
 // a left row that has UNDEF while it handles the matching right rows.
 //
-// TODO<ninofrey> The `OptionalJoin` does not use this class yet. It is meant
-// for a lazy join on one join column. For several join columns, the join with
-// UNDEF in the right input is not yet efficient.
+// TODO<ninofrey> So far, the `OptionalJoin` uses this class only for one join
+// column without UNDEF in either input (see
+// `OptionalJoin::canEvaluateConditionSortedByJoinValue`). For several join
+// columns, the join with UNDEF in the right input is not yet efficient.
 //
 // The left rows of a join value are finished as soon as a row after their last
 // pair is written (a row of a later join value), or with
