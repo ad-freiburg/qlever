@@ -279,8 +279,9 @@ SubtreePlanVec QueryPlanner::createExecutionTrees(ParsedQuery& pq,
 namespace {
 // Throw an `InvalidSparqlQueryException` if `tree` contains a `SpatialJoin`
 // that is missing a child. This happens if one of the variables of a spatial
-// search is not bound by the query, because the `SpatialJoin` gets its
-// children only via the joins of the query planner (see `createSpatialJoin`).
+// search is not bound in the scope of the spatial search, because the
+// `SpatialJoin` gets its children only via the joins of the query planner (see
+// `createSpatialJoin`).
 void throwIfIncompleteSpatialJoin(const QueryExecutionTree& tree) {
   const auto* spatialJoin =
       dynamic_cast<const SpatialJoin*>(tree.getRootOperation().get());
@@ -297,9 +298,11 @@ void throwIfIncompleteSpatialJoin(const QueryExecutionTree& tree) {
                         absl::StrAppend(out, var.name());
                       }),
         isSingle ? " is" : " are",
-        " not bound by the query. Both variables of a spatial search must be "
-        "bound in the query, for example by a triple pattern that binds them "
-        "to geometries."));
+        " not bound in the scope of the spatial search. Both variables of a "
+        "spatial search must be bound in the same scope as the spatial search, "
+        "for example by a triple pattern that binds them to geometries. "
+        "Bindings from a different scope, for example from outside of a "
+        "subquery that contains the spatial search, are not visible to it."));
   }
   for (const auto* child : tree.getRootOperation()->getChildren()) {
     throwIfIncompleteSpatialJoin(*child);

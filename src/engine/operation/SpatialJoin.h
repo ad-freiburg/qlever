@@ -37,6 +37,22 @@ struct PreparedSpatialJoinParams {
   qlm::vector<ColumnIndex> leftSelectedCols_;
   qlm::vector<ColumnIndex> rightSelectedCols_;
   size_t numColumns_;
+
+  // A variable that is contained in both children (in addition to the spatial
+  // join condition), and that is selected from the right child. As in an
+  // ordinary join, the values from both sides have to be compatible.
+  struct SharedColumn {
+    // The column in the result of `SpatialJoin::childLeft_`.
+    ColumnIndex leftCol_;
+    // The column in the result of `SpatialJoin::childRight_`.
+    ColumnIndex rightCol_;
+    // The column in the result of the `SpatialJoin` to which the variable is
+    // mapped. It is filled from `rightCol_`.
+    ColumnIndex resultCol_;
+  };
+  // Note: Like `leftSelectedCols_` and `rightSelectedCols_`, these refer to the
+  // children before the swap for a `WITHIN` join.
+  qlm::vector<SharedColumn> sharedCols_;
 };
 
 // This class is implementing a SpatialJoin operation. This operations joins
@@ -213,6 +229,10 @@ class SpatialJoin : public Operation {
   // that only contains the columns selected by `config_.payloadVariables_`
   // and (automatically added) the `config_.right_` variable.
   VariableToColumnMap getVarColMapPayloadVars() const;
+
+  // Return the columns of the variables that are contained in both children and
+  // selected from the right child, ordered by their column in the result.
+  qlm::vector<PreparedSpatialJoinParams::SharedColumn> getSharedColumns() const;
 
   // The left/right children and join variables, swapped for a `WITHIN` join
   // (which is computed using `CONTAINS` on swapped tables, see `prepareJoin()`

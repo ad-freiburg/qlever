@@ -22,6 +22,7 @@
 #include <tuple>
 #include <variant>
 
+#include "backports/algorithm.h"
 #include "backports/type_traits.h"
 #include "engine/NamedResultCache.h"
 #include "engine/QueryExecutionTree.h"
@@ -229,6 +230,14 @@ qlm::string SpatialJoin::getCacheKeyImpl() const {
     }
     os << "\n";
 
+    // Variables that are contained in both children have to be equal. The cache
+    // keys of the children don't contain the names of the variables.
+    os << "shared columns:";
+    for (const auto& shared : getSharedColumns()) {
+      os << " " << shared.leftCol_ << "=" << shared.rightCol_;
+    }
+    os << "\n";
+
     // If we use the s2-point-polyline algorithm, we also need to add the cache
     // entry name to our own cache key.
     if (config_.rightCacheName_.has_value()) {
@@ -282,21 +291,17 @@ size_t SpatialJoin::getResultWidth() const {
     // of the spatial join, the join column is different for both sides (e.g.
     // objects with a distance of at most 500m to each other, then each object
     // might contain different positions, which should be kept).
-    // For the right join table we only use the selected columns. Note that
-    // the payload variables may contain variables that are not bound by the
-    // right child, so the width has to be computed from the columns that are
-    // actually selected (see `getVarColMapPayloadVars`), like in
-    // `computeVariableToColumnMap`.
-    size_t sizeRight = config_.payloadVariables_.isAll()
-                           ? childRight_->getVariableColumns().size()
-                           : getVarColMapPayloadVars().size();
-    auto widthChildren = childLeft_->getVariableColumns().size() + sizeRight;
-
-    if (config_.distanceVariable_.has_value()) {
-      return widthChildren + 1;
-    } else {
-      return widthChildren;
-    }
+    //
+    // Use the (cached) variable to column map, which already takes care of the
+    // selected payload variables and the distance variable. Note that the
+    // number of variables can be smaller than the width, because a variable
+    // that is contained in both children has two columns, but is only mapped to
+    // the one from the right child. The last column always belongs to a
+    // variable, because it is either the distance or from the right child.
+    auto columnIndices =
+        getInternallyVisibleVariableColumns() | ql::views::values |
+        ql::views::transform(&ColumnIndexAndTypeInfo::columnIndex_);
+    return ql::ranges::max(columnIndices) + 1;
   } else if (childLeft_ || childRight_) {
     // if only one of the children is added yet, the "dummy result table" only
     // consists of one result column, the not yet added variable
@@ -395,7 +400,8 @@ float SpatialJoin::getMultiplicity(size_t col) {
     return std::max(1.0, size / child->getMultiplicity(ind));
   };
 
-  if (col >= getResultWidth()) {
+  const size_t resultWidth = getResultWidth();
+  if (col >= resultWidth) {
     AD_FAIL();
   }
 
@@ -407,7 +413,7 @@ float SpatialJoin::getMultiplicity(size_t col) {
     // invisible columns.
     size_t widthLeft = childLeft_->getVariableColumns().size();
     size_t column = col;
-    if (config_.distanceVariable_.has_value() && col == getResultWidth() - 1) {
+    if (config_.distanceVariable_.has_value() && col == resultWidth - 1) {
       // as each distance is very likely to be unique (even if only after
       // a few decimal places), no multiplicities are assumed
       return 1;
@@ -418,9 +424,14 @@ float SpatialJoin::getMultiplicity(size_t col) {
       // Since we only select the payload variables into the result and
       // potentially omit some columns from the right child, we need to
       // translate the column index on the spatial join to a column index in the
-      // right child.
-      auto filteredColumns = copySortedByColumnIndex(getVarColMapPayloadVars());
-      column = filteredColumns.at(column - widthLeft).second.columnIndex_;
+      // right child. Each column from the right child belongs to a variable, so
+      // use the (cached) variable to column map for this.
+      const auto& varColMap = getInternallyVisibleVariableColumns();
+      auto it = ql::ranges::find(varColMap, col, [](const auto& varAndInfo) {
+        return varAndInfo.second.columnIndex_;
+      });
+      AD_CORRECTNESS_CHECK(it != varColMap.end());
+      column = childRight_->getVariableColumn(it->first);
     }
     // The column has as many distinct values as in `child` (see the comment in
     // the header), so its multiplicity is the size estimate of this
@@ -483,6 +494,25 @@ VariableToColumnMap SpatialJoin::getVarColMapPayloadVars() const {
 }
 
 // ____________________________________________________________________________
+qlm::vector<PreparedSpatialJoinParams::SharedColumn>
+SpatialJoin::getSharedColumns() const {
+  qlm::vector<PreparedSpatialJoinParams::SharedColumn> result{allocator()};
+  const auto& varColMapLeft = childLeft_->getVariableColumns();
+  // The selected columns of the right child directly follow the columns of the
+  // left child (see `computeVariableToColumnMap`).
+  ColumnIndex resultCol = varColMapLeft.size();
+  for (const auto& [var, info] :
+       copySortedByColumnIndex(getVarColMapPayloadVars())) {
+    auto it = varColMapLeft.find(var);
+    if (it != varColMapLeft.end()) {
+      result.push_back({it->second.columnIndex_, info.columnIndex_, resultCol});
+    }
+    ++resultCol;
+  }
+  return result;
+}
+
+// ____________________________________________________________________________
 SpatialJoin::SwappedJoinSides SpatialJoin::getSwappedJoinSides() const {
   // Swap sides for within spatial join type computed using contains
   auto swapSides = config_.getJoinType() == SpatialJoinType::WITHIN;
@@ -539,7 +569,8 @@ PreparedSpatialJoinParams SpatialJoin::prepareJoin() const {
                                    rightJoinCol,
                                    std::move(leftSelectedCols),
                                    std::move(rightSelectedCols),
-                                   numColumns};
+                                   numColumns,
+                                   getSharedColumns()};
 }
 
 // ____________________________________________________________________________
@@ -610,6 +641,15 @@ VariableToColumnMap SpatialJoin::computeVariableToColumnMap() const {
       for (size_t i = 0; i < varColsVec.size(); i++) {
         auto [var, colAndType] = varColsVec[i];
         colAndType.columnIndex_ = offset + i;
+        // A variable that is contained in both children is mapped to the column
+        // from the right child. It is undefined only if it is undefined in both
+        // children (see `SpatialJoinAlgorithmBase::addResultTableEntry`).
+        auto it = variableToColumnMap.find(var);
+        if (it != variableToColumnMap.end() &&
+            it->second.mightContainUndef_ ==
+                ColumnIndexAndTypeInfo::AlwaysDefined) {
+          colAndType.mightContainUndef_ = ColumnIndexAndTypeInfo::AlwaysDefined;
+        }
         variableToColumnMap[var] = colAndType;
       }
     };

@@ -2689,7 +2689,7 @@ TEST(QueryPlanner, InvalidInlineWktIsUndef) {
   }
 }
 
-// Test that a spatial search with a variable that is not bound by the query
+// Test that a spatial search with a variable that is not bound in its scope
 // gives a clear error message during query planning (instead of a failed
 // assertion when the incomplete `SpatialJoin` is computed).
 TEST(QueryPlanner, SpatialJoinWithUnboundVariable) {
@@ -2706,12 +2706,16 @@ TEST(QueryPlanner, SpatialJoinWithUnboundVariable) {
       "<https://qlever.cs.uni-freiburg.de/spatialSearch/> ";
   std::string rightUnbound =
       "The spatial search on the variables ?ga and ?gb cannot be computed, "
-      "because the variable ?gb is not bound by the query. Both variables of a "
-      "spatial search must be bound in the query, for example by a triple "
-      "pattern that binds them to geometries.";
+      "because the variable ?gb is not bound in the scope of the spatial "
+      "search. Both variables of a spatial search must be bound in the same "
+      "scope as the spatial search, for example by a triple pattern that binds "
+      "them to geometries. Bindings from a different scope, for example from "
+      "outside of a subquery that contains the spatial search, are not visible "
+      "to it.";
   std::string leftUnbound =
       "The spatial search on the variables ?ga and ?gb cannot be computed, "
-      "because the variable ?ga is not bound by the query.";
+      "because the variable ?ga is not bound in the scope of the spatial "
+      "search.";
 
   // The legacy special predicates, with and without a subquery.
   expectUnbound(
@@ -2721,13 +2725,19 @@ TEST(QueryPlanner, SpatialJoinWithUnboundVariable) {
       "SELECT ?a WHERE { { SELECT ?a WHERE { ?a <type> <A> . ?a <p> ?ga . "
       "?ga <nearest-neighbors:2> ?gb } } }",
       rightUnbound);
+  // `?gb` is bound in the query, but only outside of the subquery.
+  expectUnbound(
+      "SELECT ?a ?b WHERE { { SELECT ?a WHERE { ?a <p> ?ga . "
+      "?ga <nearest-neighbors:2> ?gb } } ?b <p> ?gb }",
+      rightUnbound);
   expectUnbound(
       "SELECT ?b WHERE { ?b <p> ?gb . ?ga <max-distance-in-meters:5> ?gb }",
       leftUnbound);
   expectUnbound(
       "SELECT * WHERE { ?ga <max-distance-in-meters:5> ?gb }",
       "The spatial search on the variables ?ga and ?gb cannot be computed, "
-      "because the variables ?ga and ?gb are not bound by the query.");
+      "because the variables ?ga and ?gb are not bound in the scope "
+      "of the spatial search.");
 
   // The `SERVICE` syntax with the left variable not bound, and with the right
   // variable declared outside of the `SERVICE`, but not bound.
