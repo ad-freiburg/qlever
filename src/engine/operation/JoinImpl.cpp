@@ -883,14 +883,21 @@ Result JoinImpl::computeResultForIndexScanAndIdTable(
                 .isUndefined();
         std::optional<std::shared_ptr<const Result>> indexScanResult =
             std::nullopt;
+        using ScanBlocks =
+            std::variant<LazyInputView<1>, MaterializedInputView>;
         auto rightBlocks = [&scan, idTableHasUndef, &permutationIdTable,
-                            &indexScanResult]() {
+                            &indexScanResult]() -> ScanBlocks {
           if (idTableHasUndef) {
             indexScanResult =
                 scan->getResult(false, ComputationMode::LAZY_IF_SUPPORTED);
-            AD_CORRECTNESS_CHECK(
-                !indexScanResult.value()->isFullyMaterialized());
-            return convertGenerator(indexScanResult.value()->idTables());
+            const Result& scanResult = *indexScanResult.value();
+            // The result is fully materialized despite the lazy request if it
+            // is read from the cache or if subtrees are pinned.
+            if (scanResult.isFullyMaterialized()) {
+              return MaterializedInputView{makeIdTableAndFirstCols<1>(
+                  scanResult.idTableView(), scanResult.getCopyOfLocalVocab())};
+            }
+            return convertGenerator(scanResult.idTables());
           } else {
             auto rightBlocksInternal =
                 scan->lazyScanForJoinOfColumnWithScan(permutationIdTable.col());
@@ -908,12 +915,21 @@ Result JoinImpl::computeResultForIndexScanAndIdTable(
               left, right, std::less{}, rowAdder);
         };
         auto blockForIdTable = std::array{std::move(permutationIdTable)};
-        if constexpr (idTableIsRightInput) {
-          doJoin(rightBlocks, blockForIdTable);
-        } else {
-          doJoin(blockForIdTable, rightBlocks);
+        std::visit(
+            [&doJoin, &blockForIdTable](auto& scanBlocks) {
+              if constexpr (idTableIsRightInput) {
+                doJoin(scanBlocks, blockForIdTable);
+              } else {
+                doJoin(blockForIdTable, scanBlocks);
+              }
+            },
+            rightBlocks);
+        // A fully materialized result of the `IndexScan` already has the
+        // correct runtime information.
+        if (!indexScanResult.has_value() ||
+            !indexScanResult.value()->isFullyMaterialized()) {
+          setScanStatusToLazilyCompleted(*scan);
         }
-        setScanStatusToLazilyCompleted(*scan);
 
         auto localVocab = std::move(rowAdder.localVocab());
         return Result::IdTableVocabPair{std::move(rowAdder).resultTable(),
