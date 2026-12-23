@@ -6,11 +6,16 @@
 
 #include "engine/sparqlExpressions/RelationalExpressions.h"
 
+#include <cstring>
+
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/RelationalExpressionHelpers.h"
 #include "engine/sparqlExpressions/SparqlExpressionGenerators.h"
+#include "util/ChunkedForLoop.h"
+#include "util/CompilerExtensions.h"
 #include "util/TypeTraits.h"
+#include "util/views/ChunkedIotaView.h"
 
 using namespace sparqlExpression;
 
@@ -87,6 +92,163 @@ auto getGenerators(S1&& value1, S2&& value2, size_t targetSize,
                      sparqlExpression::detail::makeGenerator(
                          AD_FWD(value2), targetSize, context)};
   }
+}
+
+// Compute the result of comparing the `Id`s of the two columns `columnA` and
+// `columnB` row by row in a compact representation if possible: as the
+// constant UNDEF if the result is UNDEF for all rows (which is the case if the
+// datatypes of the two columns are not compatible), or as a `SetOfIntervals`
+// (the rows for which the comparison is true). Return `std::nullopt` if the
+// result is UNDEF for only some of the rows (which a `SetOfIntervals` can't
+// represent), or if the result consists of too many intervals. The caller then
+// evaluates the comparison row by row into a vector.
+//
+// NOTE: The comparison of two columns very often is true (or false) for almost
+// all of the rows, for example for `FILTER (?x != ?y)`. A vector with one
+// `Id` per row then is much more expensive, to write as well as to read (in
+// particular, a `FILTER` copies whole intervals of rows at once). If there
+// are many intervals, the row by row evaluation is repeated after reading only
+// a small part of the columns, so not much time is lost.
+//
+// NOTE: This function must not be inlined into `evaluateRelationalExpression`.
+// Otherwise GCC no longer inlines the comparison into the loop of that
+// function, which makes the row by row evaluation several times slower.
+template <Comparison Comp>
+AD_NO_INLINE std::optional<ExpressionResult> compareColumnsCompactly(
+    ConstIdColumnRef columnA, ConstIdColumnRef columnB,
+    const EvaluationContext* context) {
+  AD_CORRECTNESS_CHECK(columnA.size() == columnB.size());
+  const size_t numRows = columnA.size();
+  using valueIdComparators::ComparisonResult;
+  // Whether the result was UNDEF, or not UNDEF, for at least one of the
+  // previous rows. As soon as both are true, there is no compact result.
+  bool hasUndef = false;
+  bool hasDefined = false;
+  // With more intervals than this, the vector is the better representation.
+  const size_t maxNumIntervals = numRows / 32 + 1;
+  ad_utility::SetOfIntervals::Vec intervals;
+  // The start of the current interval, or `std::nullopt` if the comparison was
+  // false for the previous row.
+  std::optional<size_t> intervalBegin;
+  // Add the result `isTrue` for row `i` to the `intervals`. Return false iff
+  // there are too many intervals.
+  auto addToIntervals = [&intervals, &intervalBegin, maxNumIntervals](
+                            size_t i, bool isTrue) {
+    if (isTrue == intervalBegin.has_value()) {
+      return true;
+    }
+    if (isTrue) {
+      intervalBegin = i;
+      return true;
+    }
+    intervals.emplace_back(intervalBegin.value(), i);
+    intervalBegin.reset();
+    return intervals.size() <= maxNumIntervals;
+  };
+
+  for (auto [chunkBegin, chunkEnd] : ad_utility::chunkedIotaView(
+           size_t{0}, numRows, ad_utility::CANCELLATION_CHECK_CHUNK_SIZE)) {
+    context->cancellationHandle_->throwIfCancelled();
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+    // In the split layout, first check whether each of the two columns has
+    // only a single datatype in this chunk (which is almost always the case).
+    // The two most common cases can then be handled without looking at each of
+    // the `Id`s.
+    auto datatypesA =
+        columnA.rawDatatypes().subspan(chunkBegin, chunkEnd - chunkBegin);
+    auto datatypesB =
+        columnB.rawDatatypes().subspan(chunkBegin, chunkEnd - chunkBegin);
+    auto isUniform = [](ql::span<const Id::DatatypeType> datatypes) {
+      static_assert(sizeof(Id::DatatypeType) == 1);
+      return std::memcmp(datatypes.data(), datatypes.data() + 1,
+                         datatypes.size() - 1) == 0;
+    };
+    if (isUniform(datatypesA) && isUniform(datatypesB)) {
+      auto datatypeA = static_cast<Datatype>(datatypesA[0]);
+      auto datatypeB = static_cast<Datatype>(datatypesB[0]);
+      // CASE 1: The datatypes are not compatible, so all results are UNDEF and
+      // the payloads don't have to be read at all.
+      if (!valueIdComparators::detail::areTypesCompatible(datatypeA,
+                                                          datatypeB)) {
+        if (hasDefined) {
+          return std::nullopt;
+        }
+        hasUndef = true;
+        continue;
+      }
+      // CASE 2: Only entries of the vocabulary, which are compared by their
+      // indices, see `compareIds`.
+      if (datatypeA == Datatype::VocabIndex &&
+          datatypeB == Datatype::VocabIndex) {
+        if (hasUndef) {
+          return std::nullopt;
+        }
+        hasDefined = true;
+        const auto* payloadsA = columnA.rawPayloads().data();
+        const auto* payloadsB = columnB.rawPayloads().data();
+        for (size_t i = chunkBegin; i < chunkEnd; ++i) {
+          if (!addToIntervals(
+                  i, applyComparison<Comp>(payloadsA[i], payloadsB[i]))) {
+            return std::nullopt;
+          }
+        }
+        continue;
+      }
+    }
+#endif
+    for (size_t i = chunkBegin; i < chunkEnd; ++i) {
+      auto result =
+          valueIdComparators::compareIds(Id{columnA[i]}, Id{columnB[i]}, Comp);
+      if (result == ComparisonResult::Undef) {
+        if (hasDefined) {
+          return std::nullopt;
+        }
+        hasUndef = true;
+        continue;
+      }
+      if (hasUndef) {
+        return std::nullopt;
+      }
+      hasDefined = true;
+      if (!addToIntervals(i, result == ComparisonResult::True)) {
+        return std::nullopt;
+      }
+    }
+  }
+  if (hasUndef) {
+    return Id::makeUndefined();
+  }
+  if (intervalBegin.has_value()) {
+    intervals.emplace_back(intervalBegin.value(), numRows);
+  }
+  return ad_utility::SetOfIntervals{std::move(intervals), numRows};
+}
+
+// Compute the result of comparing the `Id`s of the two columns `columnA` and
+// `columnB` row by row as a vector with one `Id` (true, false, or UNDEF) per
+// row.
+//
+// NOTE: This computes the same as the general loop over two generators in
+// `evaluateRelationalExpression`, but GCC reliably compiles it to a tight loop,
+// which is not the case for the general loop (depending on the comparison and
+// on the layout of the `Id`s, it is several times slower).
+template <Comparison Comp>
+AD_NO_INLINE VectorWithMemoryLimit<Id> compareColumnsAsVector(
+    ConstIdColumnRef columnA, ConstIdColumnRef columnB,
+    const EvaluationContext* context) {
+  AD_CORRECTNESS_CHECK(columnA.size() == columnB.size());
+  const size_t numRows = columnA.size();
+  VectorWithMemoryLimit<Id> result{context->_allocator};
+  result.resize(numRows);
+  for (auto [chunkBegin, chunkEnd] : ad_utility::chunkedIotaView(
+           size_t{0}, numRows, ad_utility::CANCELLATION_CHECK_CHUNK_SIZE)) {
+    context->cancellationHandle_->throwIfCancelled();
+    for (size_t i = chunkBegin; i < chunkEnd; ++i) {
+      result[i] = toValueId(
+          valueIdComparators::compareIds(Id{columnA[i]}, Id{columnB[i]}, Comp));
+    }
+  }
+  return result;
 }
 
 // Efficiently (using binary search) computes the result of `aVal Comparator
@@ -232,6 +394,23 @@ ExpressionResult
       }
       return compareSetsOfIntervals<Comp>(constant, value2);
     }
+  }
+
+  // The comparison of two variables is computed in a compact representation
+  // if possible, see `compareColumnsCompactly`, and otherwise row by row
+  // directly on the two columns.
+  if constexpr (ad_utility::isSimilar<S1, Variable> &&
+                ad_utility::isSimilar<S2, Variable>) {
+    auto columnA =
+        sparqlExpression::detail::getIdsFromVariable(value1, context);
+    auto columnB =
+        sparqlExpression::detail::getIdsFromVariable(value2, context);
+    auto compactResult =
+        compareColumnsCompactly<Comp>(columnA, columnB, context);
+    if (compactResult.has_value()) {
+      return std::move(compactResult).value();
+    }
+    return compareColumnsAsVector<Comp>(columnA, columnB, context);
   }
 
   // NOTE: The result is first resized and then written via `resultIt`

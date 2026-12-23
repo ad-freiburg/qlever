@@ -216,12 +216,29 @@ void Filter::computeFilterImpl(IdTable& dynamicResultTable, Table&& inputTable,
       // amount of space for `resultTable`, like we do it for the set of
       // intervals above. This depends on how expensive the evaluation with
       // the `EffectiveBooleanValueGetter` is.
+      using ValueGetter = sparqlExpression::detail::EffectiveBooleanValueGetter;
+      ValueGetter valueGetter{};
+      // A constant result (for example UNDEF for the comparison of two
+      // columns with incompatible datatypes) either keeps all rows of the
+      // `input` or none of them.
+      if constexpr (sparqlExpression::isConstantResult<std::decay_t<T>>) {
+        if (valueGetter(singleResult, &evaluationContext) !=
+            ValueGetter::Result::True) {
+          return;
+        }
+        if (resultTable.empty()) {
+          dynamicResultTable =
+              AD_FWD(inputTable).moveOrClone(cancellationChecker());
+          return;
+        }
+        checkCancellation();
+        resultTable.insertAtEnd(inputTable, 0, inputTable.size());
+        return;
+      }
       auto resultGenerator = sparqlExpression::detail::makeGenerator(
           AD_FWD(singleResult), input.size(), &evaluationContext);
       size_t i = 0;
 
-      using ValueGetter = sparqlExpression::detail::EffectiveBooleanValueGetter;
-      ValueGetter valueGetter{};
       // Collect the indices of the matching rows and copy them to the result
       // in chunks. This is much faster than copying the matching rows one at
       // a time, because the copy can be performed column by column. The
