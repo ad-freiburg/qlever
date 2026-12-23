@@ -45,6 +45,7 @@
 #include "util/Math.h"
 #include "util/Views.h"
 #include "util/joinAlgorithms/JoinAlgorithms.h"
+#include "util/joinAlgorithms/MultiColumnZipperJoin.h"
 
 using namespace qlever::joinHelpers;
 using namespace qlever::joinWithIndexScanHelpers;
@@ -641,9 +642,36 @@ void JoinImpl::join(const IdTableView<0>& a, const IdTableView<0>& b,
       return ql::ranges::any_of(a.getColumn(colA), Id::isUndefinedL) ||
              ql::ranges::any_of(b.getColumn(colB), Id::isUndefinedL);
     });
-    numOutOfOrder = joinColumnRanges(
-        joinColumnsA, joinColumnsB, ad_utility::lexicographicLess, hasUndef,
-        ad_utility::findSmallerUndefRanges, ad_utility::findSmallerUndefRanges);
+    // Without UNDEF values and without a large size difference of the inputs
+    // (in which case `joinColumnRanges` uses the galloping join), join the
+    // inputs column by column, which is much faster than comparing rows.
+    bool useGallopingJoin = a.size() / b.size() > GALLOP_THRESHOLD ||
+                            b.size() / a.size() > GALLOP_THRESHOLD;
+    if (!hasUndef && !useGallopingJoin) {
+      std::vector<ConstIdColumnRef> columnsA;
+      std::vector<ConstIdColumnRef> columnsB;
+      for (auto [colA, colB] : joinColumns) {
+        columnsA.push_back(a.getColumn(colA));
+        columnsB.push_back(b.getColumn(colB));
+      }
+      ad_utility::multiColumnZipperJoinWithoutUndef(
+          ql::span<const ConstIdColumnRef>{columnsA},
+          ql::span<const ConstIdColumnRef>{columnsB},
+          [&rowAdder](size_t beginA, size_t endA, size_t beginB, size_t endB) {
+            if (endA - beginA == 1 && endB - beginB == 1) {
+              rowAdder.addRow(beginA, beginB);
+            } else {
+              rowAdder.addRows(ql::views::iota(beginA, endA),
+                               ql::views::iota(beginB, endB));
+            }
+          },
+          cancellationCallback);
+    } else {
+      numOutOfOrder = joinColumnRanges(joinColumnsA, joinColumnsB,
+                                       ad_utility::lexicographicLess, hasUndef,
+                                       ad_utility::findSmallerUndefRanges,
+                                       ad_utility::findSmallerUndefRanges);
+    }
   }
   *result = std::move(rowAdder).resultTable();
   // If there were UNDEF values in the input, the result might be out of
