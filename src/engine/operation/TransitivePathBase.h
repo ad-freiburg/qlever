@@ -14,6 +14,7 @@
 
 #include "backports/functional.h"
 #include "engine/QueryExecutionTree.h"
+#include "engine/TransitivePathGraphSearch.h"
 #include "engine/operation/Operation.h"
 #include "index/TripleComponentConversions.h"
 #include "util/ContainersWithAllocator.h"
@@ -116,8 +117,8 @@ struct NodeWithTargets {
   Id node_;
   // Graph id, undefined if no graph is set.
   Id graph_;
-  // Set of target ids.
-  Set targets_;
+  // The distinct target ids.
+  qlever::graphSearch::ReachableNodes targets_;
   LocalVocab localVocab_;
   PayloadTable idTable_;
   // Corresponding row in `idTable_`.
@@ -125,8 +126,9 @@ struct NodeWithTargets {
 
   // Explicit to prevent issues with co_yield and lifetime.
   // See https://gcc.gnu.org/bugzilla/show_bug.cgi?id=103909 for more info.
-  NodeWithTargets(Id node, Id graph, Set targets, LocalVocab localVocab,
-                  PayloadTable idTable, size_t row)
+  NodeWithTargets(Id node, Id graph,
+                  qlever::graphSearch::ReachableNodes targets,
+                  LocalVocab localVocab, PayloadTable idTable, size_t row)
       : node_{node},
         graph_{graph},
         targets_{std::move(targets)},

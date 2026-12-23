@@ -98,6 +98,16 @@ class GraphSearchTest : public Test {
     return returned;
   }
 
+  // Match the result of a graph search that contains exactly the Ids with the
+  // given size_t values, each of them once and in any order.
+  static auto containsNodes(const std::vector<size_t>& values) {
+    std::vector<Id> ids;
+    for (size_t idx : values) {
+      ids.push_back(Id::makeFromInt(idx));
+    }
+    return ::testing::UnorderedElementsAreArray(ids);
+  }
+
   GraphSearchTest() { initializeGraphsWrappers(); }
 
  private:
@@ -163,8 +173,60 @@ TYPED_TEST(GraphSearchTest, graphSearchWithoutTarget) {
                                       std::optional<Id>(), 0,
                                       std::numeric_limits<size_t>::max());
     EXPECT_THAT(runOptimalGraphSearch(gsp, this->ep_),
-                this->initializeSet(expected.at(i)));
+                this->containsNodes(expected.at(i)));
   }
+}
+
+// Test that several graph searches (with and without a target, in different
+// graphs) can share their `GraphSearchBuffers`.
+TYPED_TEST(GraphSearchTest, graphSearchWithSharedBuffers) {
+  std::vector<std::vector<size_t>> expected = {
+      {0}, {0}, {0}, {0, 1}, {0}, {0, 1, 2, 3, 4, 5, 6, 7}, {0, 1, 2}};
+  GraphSearchBuffers buffers{this->allocator_};
+  // Run all the searches twice, such that each of the graphs is also searched
+  // after the largest one.
+  for (size_t i = 0; i < 2 * expected.size(); i++) {
+    size_t graphIndex = i % expected.size();
+    GraphSearchProblem<TypeParam> gsp(this->graphs_.at(graphIndex),
+                                      Id::makeFromInt(0), std::optional<Id>(),
+                                      0, std::numeric_limits<size_t>::max());
+    EXPECT_THAT(runOptimalGraphSearch(gsp, this->ep_, buffers),
+                this->containsNodes(expected.at(graphIndex)));
+    EXPECT_TRUE(buffers.stack_.empty());
+    EXPECT_TRUE(buffers.marks_.empty());
+
+    // The search for a target stops as soon as it has found the target, and
+    // also has to leave the buffers empty.
+    gsp.targetNode_ = Id::makeFromInt(0);
+    EXPECT_THAT(runOptimalGraphSearch(gsp, this->ep_, buffers),
+                this->containsNodes({0}));
+    EXPECT_TRUE(buffers.stack_.empty());
+    EXPECT_TRUE(buffers.marks_.empty());
+  }
+}
+
+// Test that `GraphSearchBuffers::clear` keeps the memory of the hash set only
+// if the hash set is not much larger than its contents.
+TEST(GraphSearchBuffers, clear) {
+  GraphSearchBuffers buffers{ad_utility::testing::makeAllocator()};
+  auto fill = [&buffers](size_t numElements) {
+    for (size_t i = 0; i < numElements; ++i) {
+      buffers.marks_.insert(Id::makeFromInt(i));
+      buffers.stack_.push_back(Id::makeFromInt(i));
+    }
+  };
+  fill(4 * GraphSearchBuffers::MAX_CAPACITY_TO_KEEP);
+  size_t largeBucketCount = buffers.marks_.bucket_count();
+  buffers.clear();
+  EXPECT_TRUE(buffers.marks_.empty());
+  EXPECT_TRUE(buffers.stack_.empty());
+  EXPECT_EQ(buffers.marks_.bucket_count(), largeBucketCount);
+
+  fill(10);
+  buffers.clear();
+  EXPECT_TRUE(buffers.marks_.empty());
+  EXPECT_TRUE(buffers.stack_.empty());
+  EXPECT_LT(buffers.marks_.bucket_count(), largeBucketCount);
 }
 
 // _____________________________________________________________________________
@@ -193,7 +255,7 @@ TYPED_TEST(GraphSearchTest, graphSearchWithoutTargetWithLimit) {
                                       test.minDist_, test.maxDist_);
 
     EXPECT_THAT(runOptimalGraphSearch(gsp, this->ep_),
-                this->initializeSet(test.expected_));
+                this->containsNodes(test.expected_));
   }
 }
 // _____________________________________________________________________________
@@ -215,7 +277,7 @@ TYPED_TEST(GraphSearchTest, graphSearchWithTarget) {
         Id::makeFromInt(test.target_), 0, std::numeric_limits<size_t>::max());
 
     EXPECT_THAT(runOptimalGraphSearch(gsp, this->ep_),
-                this->initializeSet(test.expected_))
+                this->containsNodes(test.expected_))
         << "Failure at graph " << test.graphNumber_ << ", trying to find node "
         << test.target_ << ".";
   }
@@ -251,7 +313,7 @@ TYPED_TEST(GraphSearchTest, graphSearchWithTargetWithLimit) {
         Id::makeFromInt(test.target_), test.minDist_, test.maxDist_);
 
     EXPECT_THAT(runOptimalGraphSearch(gsp, this->ep_),
-                this->initializeSet(test.expected_))
+                this->containsNodes(test.expected_))
         << "Failure at graph " << test.graphNumber_ << ", trying to find node "
         << test.target_ << " in distance limits " << test.minDist_ << " to "
         << test.maxDist_ << ".";

@@ -10,18 +10,21 @@
 #ifndef QLEVER_SRC_ENGINE_TRANSITIVEPATHGRAPHSEARCH_H
 #define QLEVER_SRC_ENGINE_TRANSITIVEPATHGRAPHSEARCH_H
 
+#include <absl/cleanup/cleanup.h>
+
 #include <limits>
 #include <optional>
-#include <unordered_set>
 
 #include "engine/sparqlExpressions/SparqlExpressionTypes.h"
 #include "global/Id.h"
 #include "util/AllocatorWithLimit.h"
 #include "util/CancellationHandle.h"
+#include "util/HashSet.h"
 
 namespace qlever::graphSearch {
-using Set = std::unordered_set<Id, absl::Hash<Id>, std::equal_to<Id>,
-                               ad_utility::AllocatorWithLimit<Id>>;
+// The result of a graph search: The distinct nodes that were found, in the
+// order in which the search has found them.
+using ReachableNodes = sparqlExpression::VectorWithMemoryLimit<Id>;
 
 // Helper struct that combines all possible values necessary for the
 // graph search algorithms contained in this namespace. Improves
@@ -69,14 +72,50 @@ struct GraphSearchExecutionParams {
   }
 };
 
+// The internal data structures of a graph search. A transitive path operation
+// typically runs many searches in the same graph (one per start node), which
+// can all use the same `GraphSearchBuffers`. This avoids to allocate and grow
+// the data structures again for each of the searches, which otherwise takes a
+// considerable part of the time of many small searches.
+class GraphSearchBuffers {
+ public:
+  // See `clear`.
+  static constexpr size_t MAX_CAPACITY_TO_KEEP = size_t{1} << 16;
+
+  // The nodes that still have to be visited.
+  sparqlExpression::VectorWithMemoryLimit<Id> stack_;
+  // The nodes that have already been visited.
+  ad_utility::HashSetWithMemoryLimit<Id> marks_;
+
+  explicit GraphSearchBuffers(
+      const ad_utility::AllocatorWithLimit<Id>& allocator)
+      : stack_{allocator}, marks_{allocator} {}
+
+  // Make the buffers empty for the next search.
+  void clear() {
+    stack_.clear();
+    // Clearing a hash set is linear in its capacity, so only reuse the hash
+    // set if it is small (clearing it then takes at most a few microseconds),
+    // or not much larger than what the previous search needed. Otherwise a
+    // single large search would make all following small searches expensive.
+    if (marks_.bucket_count() > 8 * marks_.size() + MAX_CAPACITY_TO_KEEP) {
+      marks_ = ad_utility::HashSetWithMemoryLimit<Id>{marks_.get_allocator()};
+    } else {
+      marks_.clear();
+    }
+  }
+};
+
 // Depth-first search inside the given graph. If `searchForTarget` is true,
-// returns a set containing only the target node (if reachable). Otherwise,
-// returns all nodes reachable from the start node.
+// returns only the target node (if reachable). Otherwise, returns all nodes
+// reachable from the start node. The `buffers` have to be empty and are empty
+// again afterwards.
 template <typename T, bool searchForTarget>
-Set depthFirstSearch(const GraphSearchProblem<T>& gsp,
-                     const GraphSearchExecutionParams& ep,
-                     bool skipStartNodeInitially = false) {
-  Set connectedNodes{ep.allocator_};
+ReachableNodes depthFirstSearch(const GraphSearchProblem<T>& gsp,
+                                const GraphSearchExecutionParams& ep,
+                                GraphSearchBuffers& buffers,
+                                bool skipStartNodeInitially = false) {
+  ReachableNodes connectedNodes{ep.allocator_};
 
   // Saving the value of `gsp.targetNode_` removes the `.has_value()` check each
   // iteration and therefore improves runtime.
@@ -86,16 +125,30 @@ Set depthFirstSearch(const GraphSearchProblem<T>& gsp,
     targetNode = gsp.targetNode_.value();
   }
 
-  sparqlExpression::VectorWithMemoryLimit<Id> stack{ep.allocator_};
-  ad_utility::HashSetWithMemoryLimit<Id> marks{ep.allocator_};
+  auto& stack = buffers.stack_;
+  auto& marks = buffers.marks_;
+  // Also clear the buffers if the search is left via an exception (for example
+  // on cancellation).
+  absl::Cleanup clearBuffers{[&buffers]() { buffers.clear(); }};
+
+  // Each node is added to `marks`, and thus to the `stack` and to
+  // `connectedNodes`, only once. Marking the nodes before they are added to
+  // the `stack` (and not when they are taken from it) keeps the `stack` small,
+  // because most of the edges of a typical graph lead to nodes that have
+  // already been found.
+  auto addToStackIfNew = [&stack, &marks](Id node) {
+    if (marks.insert(node).second) {
+      stack.push_back(node);
+    }
+  };
 
   // Skip start node, improves performance for "+" operator.
   if (skipStartNodeInitially) {
-    for (const Id& successor : gsp.edges_.successors(gsp.startNode_)) {
-      stack.emplace_back(successor);
+    for (Id successor : gsp.edges_.successors(gsp.startNode_)) {
+      addToStackIfNew(successor);
     }
   } else {
-    stack.emplace_back(gsp.startNode_);
+    addToStackIfNew(gsp.startNode_);
   }
 
   while (!stack.empty()) {
@@ -103,38 +156,32 @@ Set depthFirstSearch(const GraphSearchProblem<T>& gsp,
     Id node = stack.back();
     stack.pop_back();
 
-    if (marks.contains(node)) {
-      continue;
-    }
-
-    marks.insert(node);
     if constexpr (searchForTarget) {
       if (node == targetNode) {
-        connectedNodes.reserve(1);
-        connectedNodes.insert(node);
+        connectedNodes.push_back(node);
         // Stop the search once target found, no further processing necessary.
         break;
       }
     } else {
-      connectedNodes.insert(node);
+      connectedNodes.push_back(node);
     }
 
     const auto& successors = gsp.edges_.successors(node);
     for (Id successor : successors) {
-      stack.emplace_back(successor);
+      addToStackIfNew(successor);
     }
   }
   return connectedNodes;
 }
 
 // Depth-first search inside the given graph, respecting minimum and maximum
-// distance constraints. If `searchForTarget` is true, returns a set containing
-// only the target node (if reachable within the distance constraints).
-// Otherwise, returns all reachable nodes within the distance constraints.
+// distance constraints. If `searchForTarget` is true, returns only the target
+// node (if reachable within the distance constraints). Otherwise, returns all
+// reachable nodes within the distance constraints.
 template <typename T, bool searchForTarget>
-Set depthFirstSearchWithLimit(const GraphSearchProblem<T>& gsp,
-                              const GraphSearchExecutionParams& ep) {
-  Set connectedNodes{ep.allocator_};
+ReachableNodes depthFirstSearchWithLimit(const GraphSearchProblem<T>& gsp,
+                                         const GraphSearchExecutionParams& ep) {
+  ReachableNodes connectedNodes{ep.allocator_};
 
   // Saving the value of `gsp.targetNode_` removes the `.has_value()` check each
   // iteration and therefore improves runtime.
@@ -169,12 +216,13 @@ Set depthFirstSearchWithLimit(const GraphSearchProblem<T>& gsp,
       if constexpr (searchForTarget) {
         if (targetNode == node) {
           // Target found, we can terminate DFS.
-          connectedNodes.reserve(1);
-          connectedNodes.insert(node);
+          connectedNodes.push_back(node);
           break;
         }
-      } else {
-        connectedNodes.insert(node);
+      } else if (wasInserted) {
+        // A node can be visited several times (at a shorter distance than
+        // before), but is part of the result only once.
+        connectedNodes.push_back(node);
       }
     }
 
@@ -193,12 +241,14 @@ Set depthFirstSearchWithLimit(const GraphSearchProblem<T>& gsp,
 
 // Check the given graph search problem and run the appropriate
 // algorithm.
-// Return a set containing the target node, if it was given and is
-// reachable. Otherwise, return all reachable nodes. If limits were given, only
-// nodes inside that limit are contained.
+// Return only the target node, if it was given and is reachable. Otherwise,
+// return all reachable nodes. If limits were given, only nodes inside that
+// limit are contained. The `buffers` have to be empty and are empty again
+// afterwards.
 template <typename T>
-Set runOptimalGraphSearch(const GraphSearchProblem<T>& gsp,
-                          const GraphSearchExecutionParams& ep) {
+ReachableNodes runOptimalGraphSearch(const GraphSearchProblem<T>& gsp,
+                                     const GraphSearchExecutionParams& ep,
+                                     GraphSearchBuffers& buffers) {
   // Use the distance-limited DFS variant if the limits differ from the
   // defaults (minDist=0, maxDist=size_t::max).
   bool usesLimits =
@@ -214,9 +264,17 @@ Set runOptimalGraphSearch(const GraphSearchProblem<T>& gsp,
     return depthFirstSearchWithLimit<T, false>(gsp, ep);
   }
   if (targetHasValue) {
-    return depthFirstSearch<T, true>(gsp, ep, skipStartNodeInitially);
+    return depthFirstSearch<T, true>(gsp, ep, buffers, skipStartNodeInitially);
   }
-  return depthFirstSearch<T, false>(gsp, ep, skipStartNodeInitially);
+  return depthFirstSearch<T, false>(gsp, ep, buffers, skipStartNodeInitially);
+}
+
+// Same as above, but for a single search that doesn't share its buffers.
+template <typename T>
+ReachableNodes runOptimalGraphSearch(const GraphSearchProblem<T>& gsp,
+                                     const GraphSearchExecutionParams& ep) {
+  GraphSearchBuffers buffers{ep.allocator_};
+  return runOptimalGraphSearch(gsp, ep, buffers);
 }
 }  // namespace qlever::graphSearch
 

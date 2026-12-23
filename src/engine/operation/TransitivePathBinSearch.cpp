@@ -12,6 +12,9 @@
 #include <utility>
 
 #include "engine/operation/TransitivePathBase.h"
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+#include "engine/idTable/splitLayout/IdColumnAlgorithms.h"
+#endif
 
 // _____________________________________________________________________________
 BinSearchMap::BinSearchMap(ConstIdColumnRef startIds,
@@ -32,10 +35,53 @@ BinSearchMap::BinSearchMap(ConstIdColumnRef startIds,
   } else {
     AD_EXPENSIVE_CHECK(ql::ranges::is_sorted(startIds));
   }
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+  startIdsAreBitwiseComparable_ =
+      !columnBasedIdTable::splitLayout::containsLocalVocabDatatype(
+          startIds_.rawDatatypes());
+#endif
 }
 
 // _____________________________________________________________________________
 ConstIdColumnRef BinSearchMap::successors(Id node) const {
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+  // This function is called once per visited node of each graph search, so it
+  // is worth it to search directly in the arrays of the payloads and datatypes
+  // if no `LocalVocabIndex` is involved (which is almost always the case).
+  if (startIdsAreBitwiseComparable_ &&
+      node.getDatatype() != Datatype::LocalVocabIndex) {
+    const auto* datatypes =
+        startIds_.rawDatatypes().data() + offsetOfActiveGraph_;
+    const auto* payloads =
+        startIds_.rawPayloads().data() + offsetOfActiveGraph_;
+    const auto bits = node.getBits();
+    const auto datatype = bits.datatype();
+    const auto payload = bits.payload_;
+    // Find the first edge whose start node is not smaller than `node`.
+    size_t begin = 0;
+    size_t count = sizeOfActiveGraph_;
+    while (count > 0) {
+      size_t half = count / 2;
+      size_t mid = begin + half;
+      bool isLess = datatypes[mid] < datatype ||
+                    (datatypes[mid] == datatype && payloads[mid] < payload);
+      begin = isLess ? mid + 1 : begin;
+      count = isLess ? count - half - 1 : half;
+    }
+    // The caller iterates over all successors anyway, so a linear search for
+    // their end adds no complexity, and is fast for the typical small number
+    // of successors.
+    size_t end = begin;
+    while (end < sizeOfActiveGraph_ && payloads[end] == payload &&
+           datatypes[end] == datatype) {
+      ++end;
+    }
+    begin += offsetOfActiveGraph_;
+    end += offsetOfActiveGraph_;
+    return {targetIds_.rawPayloads().data() + begin,
+            targetIds_.rawDatatypes().data() + begin, end - begin};
+  }
+#endif
   auto range = ql::ranges::equal_range(
       startIds_.subspan(offsetOfActiveGraph_, sizeOfActiveGraph_), node);
 
