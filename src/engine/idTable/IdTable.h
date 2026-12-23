@@ -939,17 +939,31 @@ class IdTable {
           // emit a scalar loop, which is significantly slower.
           auto sourceColumn =
               table.getColumn(mappedIndex).subspan(begin, numInserted);
-          std::copy(sourceColumn.begin(), sourceColumn.end(),
-                    getColumn(i).begin() + oldSize);
+          auto targetColumn = getColumn(i);
+          // For the split layout, copy the payloads and the datatypes
+          // separately (this also compiles to `std::memmove`), whereas the
+          // generic path would copy element-wise via proxies.
+          if constexpr (splitLayout::isIdColumnView<decltype(sourceColumn)> &&
+                        splitLayout::isIdColumnView<decltype(targetColumn)>) {
+            auto payloads = sourceColumn.rawPayloads();
+            auto datatypes = sourceColumn.rawDatatypes();
+            std::copy(payloads.begin(), payloads.end(),
+                      targetColumn.rawPayloads().begin() + oldSize);
+            std::copy(datatypes.begin(), datatypes.end(),
+                      targetColumn.rawDatatypes().begin() + oldSize);
+          } else {
+            std::copy(sourceColumn.begin(), sourceColumn.end(),
+                      targetColumn.begin() + oldSize);
+          }
         });
   }
 
   // Add the rows with the specified `indices` from the `table` at the end of
   // this IdTable. The order of the inserted rows is the same as in `indices`.
-  // The `table` must be some kind of `IdTable`.
-  template <typename Table>
-  void insertSubsetAtEnd(const Table& table,
-                         const std::vector<size_t>& indices) {
+  // The `table` must be some kind of `IdTable`, the `indices` a random access
+  // range of `size_t` (e.g. a `std::vector<size_t>`).
+  template <typename Table, typename Indices = std::vector<size_t>>
+  void insertSubsetAtEnd(const Table& table, const Indices& indices) {
     AD_CORRECTNESS_CHECK(table.numColumns() == numColumns());
     const size_t numInserted = indices.size();
     if (numInserted == 0) return;
@@ -961,8 +975,22 @@ class IdTable {
     // For each column, copy the requested rows into the reserved tail.
     for (auto&& [destination, source] :
          ::ranges::views::zip(getColumns(), table.getColumns())) {
-      ql::ranges::transform(indices, destination.begin() + oldSize,
-                            [&source](size_t idx) { return source[idx]; });
+      if constexpr (splitLayout::isIdColumnView<decltype(destination)> &&
+                    splitLayout::isIdColumnView<decltype(source)>) {
+        // For the split layout, gather directly on the payload and datatype
+        // arrays.
+        auto destinationPayloads = destination.rawPayloads();
+        auto destinationDatatypes = destination.rawDatatypes();
+        auto sourcePayloads = source.rawPayloads();
+        auto sourceDatatypes = source.rawDatatypes();
+        for (size_t k = 0; k < numInserted; ++k) {
+          destinationPayloads[oldSize + k] = sourcePayloads[indices[k]];
+          destinationDatatypes[oldSize + k] = sourceDatatypes[indices[k]];
+        }
+      } else {
+        ql::ranges::transform(indices, destination.begin() + oldSize,
+                              [&source](size_t idx) { return source[idx]; });
+      }
     }
   }
 

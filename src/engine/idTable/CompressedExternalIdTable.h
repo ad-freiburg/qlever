@@ -259,7 +259,10 @@ class CompressedExternalIdTableWriter {
     auto uncompressedSize = (upper - lower) * BYTES_PER_ID_COLUMN_ENTRY;
     auto compressed = idColumnByteIO::encode(
         column.subspan(lower, upper - lower), [this](const auto& chunks) {
-          return zstdContext_.compressChunks(chunks, compressionLevel_);
+          return zstdContext_.compressChunks(
+              chunks, compressionLevel_,
+              compressedExternalIdTable::runCompressionStrategy(
+                  compressionLevel_));
         });
     auto offset = nextOffset_.fetch_add(static_cast<off_t>(compressed.size()));
     // NOTE: This throws if not all the bytes could be written.

@@ -237,6 +237,8 @@ class TransitivePathImpl : public TransitivePathBase {
     bool startsWithGraphVariable =
         start.isVariable() && graphVariable_ == start.getVariable();
     bool targetNodesAreBound = lhs_.isBoundVariable() && rhs_.isBoundVariable();
+    // All the graph searches below share their buffers.
+    GraphSearchBuffers graphSearchBuffers{allocator()};
 
     for (auto&& tableColumn : startNodes) {
       timer.cont();
@@ -271,7 +273,8 @@ class TransitivePathImpl : public TransitivePathBase {
           GraphSearchProblem<T> gsp(edges, startNode, targetId, minDist_,
                                     maxDist_);
           GraphSearchExecutionParams ep(cancellationHandle(), allocator());
-          Set connectedNodes = runOptimalGraphSearch(gsp, ep);
+          ReachableNodes connectedNodes =
+              runOptimalGraphSearch(gsp, ep, graphSearchBuffers);
 
           if (!connectedNodes.empty()) {
             runtimeInfo().addDetail("Hull time", timer.msecs());

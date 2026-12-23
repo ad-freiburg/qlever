@@ -60,6 +60,24 @@ MergePhaseConfig baseConfig() {
 }
 }  // namespace
 
+// Test the match finder of ZSTD for the runs: only the split layout deviates
+// from the default, and only for the levels of which the default is `fast`.
+TEST(ExternalIdTableSorterMergeConfig, runCompressionStrategy) {
+  using ad_utility::compressedExternalIdTable::DEFAULT_RUN_COMPRESSION;
+  using ad_utility::compressedExternalIdTable::runCompressionStrategy;
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+  std::optional<ZSTD_strategy> expected = ZSTD_dfast;
+#else
+  std::optional<ZSTD_strategy> expected = std::nullopt;
+#endif
+  EXPECT_EQ(runCompressionStrategy(1), expected);
+  EXPECT_EQ(runCompressionStrategy(2), expected);
+  EXPECT_EQ(runCompressionStrategy(DEFAULT_RUN_COMPRESSION), expected);
+  for (int level : {-5, -1, 0, 3, 19}) {
+    EXPECT_EQ(runCompressionStrategy(level), std::nullopt);
+  }
+}
+
 // _____________________________________________________________________________
 // With plenty of memory, all the chunks that the parallelism offers are in
 // flight, and the output blocks get whatever is left: two chunks occupy 48

@@ -29,6 +29,9 @@
 #include "util/Exception.h"
 #include "util/TransparentFunctors.h"
 #include "util/UninitializedAllocator.h"
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+#include "engine/idTable/splitLayout/IdColumnAlgorithms.h"
+#endif
 
 namespace ad_utility {
 
@@ -493,6 +496,106 @@ class AddCombinedRowToIdTable {
     const size_t oldSize = result.size();
     result.resize(oldSize + nextIndex_);
 
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+    // With the split layout, the following lambdas operate directly on the
+    // payload and datatype arrays, which is considerably faster than
+    // materializing single `Id`s. Note: The check for UNDEF can be performed
+    // bitwise here, because the undefined `Id` has a unique bit representation.
+    using columnBasedIdTable::splitLayout::isUndefinedBits;
+
+    // A lambda that writes the join column with the given `colIdx` to the
+    // `nextResultColIdx`-th column of the result.
+    // Precondition (from the join): the left and the right value compare
+    // equal, or at least one of them is UNDEF. If the left one is UNDEF, take
+    // the right one, else the left one. (When both are defined they compare
+    // equal, but e.g. for local vocab entries the bit representations may still
+    // differ, so we have to consistently pick one side.)
+    auto writeJoinColumn = [&result, oldSize, this](size_t colIdx,
+                                                    size_t resultColIdx) {
+      auto colLeft = inputLeft().getColumn(colIdx);
+      auto colRight = inputRight().getColumn(colIdx);
+      auto leftPayloads = colLeft.rawPayloads();
+      auto leftDatatypes = colLeft.rawDatatypes();
+      auto rightPayloads = colRight.rawPayloads();
+      auto rightDatatypes = colRight.rawDatatypes();
+      // TODO<joka921> Implement prefetching.
+      auto resultCol = result.getColumn(resultColIdx);
+      auto resultPayloads = resultCol.rawPayloads();
+      auto resultDatatypes = resultCol.rawDatatypes();
+      size_t numUndef = 0;
+
+      // Write the matching rows.
+      for (const auto& [targetIndex, sourceIndices] : indexBuffer_) {
+        auto payload = leftPayloads[sourceIndices[0]];
+        auto datatype = leftDatatypes[sourceIndices[0]];
+        if (isUndefinedBits(payload, datatype)) {
+          payload = rightPayloads[sourceIndices[1]];
+          datatype = rightDatatypes[sourceIndices[1]];
+          numUndef += isUndefinedBits(payload, datatype);
+        }
+        resultPayloads[oldSize + targetIndex] = payload;
+        resultDatatypes[oldSize + targetIndex] = datatype;
+      }
+
+      // Write the optional rows. For the right input those are always
+      // undefined.
+      for (const auto& [targetIndex, sourceIndex] : optionalIndexBuffer_) {
+        auto payload = leftPayloads[sourceIndex];
+        auto datatype = leftDatatypes[sourceIndex];
+        numUndef += isUndefinedBits(payload, datatype);
+        resultPayloads[oldSize + targetIndex] = payload;
+        resultDatatypes[oldSize + targetIndex] = datatype;
+      }
+      numUndefinedPerColumn_.at(resultColIdx) += numUndef;
+    };
+
+    // A lambda that writes the non-join-column `colIdx` to the
+    // `nextResultColIdx`-th column of the result. the bool `isColFromLeft`
+    // determines whether the input is taken from the left or the right input.
+    auto writeNonJoinColumn = ad_utility::ApplyAsValueIdentity{
+        [&result, oldSize, this](auto isColFromLeft, size_t colIdx,
+                                 size_t resultColIdx) {
+          auto col = isColFromLeft ? inputLeft().getColumn(colIdx)
+                                   : inputRight().getColumn(colIdx);
+          auto payloads = col.rawPayloads();
+          auto datatypes = col.rawDatatypes();
+          // TODO<joka921> Implement prefetching.
+          auto resultCol = result.getColumn(resultColIdx);
+          auto resultPayloads = resultCol.rawPayloads();
+          auto resultDatatypes = resultCol.rawDatatypes();
+          size_t numUndef = 0;
+
+          // Write the matching rows.
+          static constexpr size_t idx = isColFromLeft ? 0 : 1;
+          for (const auto& [targetIndex, sourceIndices] : indexBuffer_) {
+            auto payload = payloads[sourceIndices[idx]];
+            auto datatype = datatypes[sourceIndices[idx]];
+            numUndef += isUndefinedBits(payload, datatype);
+            resultPayloads[oldSize + targetIndex] = payload;
+            resultDatatypes[oldSize + targetIndex] = datatype;
+          }
+
+          // Write the optional rows. For the right input those are always
+          // undefined.
+          const auto undefined = Id::makeUndefined();
+          for (const auto& [targetIndex, sourceIndex] : optionalIndexBuffer_) {
+            auto payload = undefined.getPayloadBits();
+            auto datatype = undefined.getDatatypeBits();
+            // Note: `if constexpr` doesn't work here for QCC 8.3 for some
+            // reason which has yet to be analyzed.
+            if QL_CONSTEXPR (isColFromLeft) {
+              payload = payloads[sourceIndex];
+              datatype = datatypes[sourceIndex];
+            } else {
+              (void)sourceIndex;
+            }
+            numUndef += isUndefinedBits(payload, datatype);
+            resultPayloads[oldSize + targetIndex] = payload;
+            resultDatatypes[oldSize + targetIndex] = datatype;
+          }
+          numUndefinedPerColumn_.at(resultColIdx) += numUndef;
+        }};
+#else
     // Precondition: `a` and `b` compare equal or at least one of them is UNDEF
     // If exactly one of them is UNDEF, return the other one, else return any of
     // them (they are equal anyway).
@@ -578,6 +681,8 @@ class AddCombinedRowToIdTable {
             numUndef += static_cast<size_t>(id.isUndefined());
           }
         }};
+
+#endif
 
     size_t nextResultColIdx = 0;
     // First write all the join columns.

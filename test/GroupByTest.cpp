@@ -3239,6 +3239,75 @@ TEST_P(GroupByLazyFixture, implicitGroupByWithNonEmptyInput) {
   expectReturningIdTables<1>(groupBy, {makeIntTable({{7}})});
 }
 
+// Test that `COUNT(?x)` and `COUNT(*)` on lazy inputs count all the rows in
+// which the counted value is defined.
+TEST_P(GroupByLazyFixture, countOfVariableAndCountStar) {
+  using namespace sparqlExpression;
+  auto U = Id::makeUndefined();
+  auto makeSubtree = [this, U]() {
+    std::vector<IdTable> idTables;
+    idTables.push_back(makeIntTable({{1, 0}, {U, 0}, {3, 1}}));
+    idTables.push_back(makeIntTable({{U, 1}, {U, 1}}));
+    idTables.push_back(makeIntTable({{7, 1}, {U, 2}}));
+    return makeExecutionTree<ValuesForTesting>(qec_, std::move(idTables),
+                                               vars("?x", "?y"), true,
+                                               std::vector<ColumnIndex>{1});
+  };
+  auto makeCountX = []() {
+    return SparqlExpressionPimpl{
+        std::make_unique<CountExpression>(
+            false, std::make_unique<VariableExpression>(V{"?x"})),
+        "COUNT(?x)"};
+  };
+  auto makeCountStar = []() {
+    return SparqlExpressionPimpl{makeCountStarExpression(false), "COUNT(*)"};
+  };
+  {
+    GroupBy groupBy{qec_, {}, {Alias{makeCountX(), V{"?c"}}}, makeSubtree()};
+    expectReturningIdTables<1>(groupBy, {makeIntTable({{3}})});
+  }
+  {
+    GroupBy groupBy{
+        qec_,
+        {V{"?y"}},
+        {Alias{makeCountX(), V{"?c"}}, Alias{makeCountStar(), V{"?d"}}},
+        makeSubtree()};
+    expectReturningIdTables<3>(
+        groupBy, {makeIntTable({{0, 1, 2}}), makeIntTable({{1, 2, 4}}),
+                  makeIntTable({{2, 0, 1}})});
+  }
+}
+
+// Test that `MIN(?x)` and `MAX(?x)` on lazy inputs follow the order of
+// `ORDER BY`, also for values of different datatypes.
+TEST_P(GroupByLazyFixture, minAndMaxOfVariable) {
+  using namespace sparqlExpression;
+  auto U = Id::makeUndefined();
+  auto D = [](double d) { return Id::makeFromDouble(d); };
+  auto B = Id::makeFromBlankNodeIndex(BlankNodeIndex::make(3));
+  std::vector<IdTable> idTables;
+  idTables.push_back(makeIntTable({{5, 0}, {D(2.5), 0}, {3, 0}, {-4, 1}}));
+  idTables.push_back(makeIntTable({{7, 1}, {D(7.0), 1}, {D(8.5), 1}}));
+  idTables.push_back(makeIntTable({{U, 2}, {B, 2}, {1, 2}, {U, 3}, {U, 3}}));
+  auto subtree = makeExecutionTree<ValuesForTesting>(
+      qec_, std::move(idTables), vars("?x", "?y"), true,
+      std::vector<ColumnIndex>{1});
+  auto x = []() { return std::make_unique<VariableExpression>(V{"?x"}); };
+  Alias min{SparqlExpressionPimpl{std::make_unique<MinExpression>(false, x()),
+                                  "MIN(?x)"},
+            V{"?min"}};
+  Alias max{SparqlExpressionPimpl{std::make_unique<MaxExpression>(false, x()),
+                                  "MAX(?x)"},
+            V{"?max"}};
+  GroupBy groupBy{
+      qec_, {V{"?y"}}, {std::move(min), std::move(max)}, std::move(subtree)};
+  // Groups that are completed by the same input table are returned together.
+  expectReturningIdTables<3>(
+      groupBy,
+      {makeIntTable({{0, D(2.5), 5}}),
+       makeIntTable({{1, -4, D(8.5)}, {2, U, 1}}), makeIntTable({{3, U, U}})});
+}
+
 // _____________________________________________________________________________
 TEST_P(GroupByLazyFixture, groupsSpanningOverMultipleIdTables) {
   std::vector<IdTable> idTables;

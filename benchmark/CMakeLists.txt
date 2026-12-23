@@ -46,8 +46,16 @@ if (NOT _NO_BENCHMARK)
 
     addAndLinkBenchmark(IdCompareThreeWayBenchmark engine testUtil)
 
+    addAndLinkBenchmark(IdRefCompareBenchmark engine testUtil)
+
     addAndLinkBenchmark(AllocatorWithLimitBenchmark memorySize)
 
     addAndLinkBenchmark(RowMajorSortBenchmark engine testUtil)
+
+    # Standalone microbenchmark binary (with its own `main`, deliberately not
+    # using the benchmark infrastructure, s.t. single kernels can be isolated
+    # for `perf`).
+    add_executable(IdKernelBenchmarks IdKernelBenchmarks.cpp)
+    qlever_target_link_libraries(IdKernelBenchmarks engine testUtil gtest gmock)
 
 endif()

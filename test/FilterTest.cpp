@@ -131,6 +131,53 @@ TEST(Filter, verifyPredicateIsAppliedCorrectlyOnLazyEvaluation) {
       ElementsAre(m(referenceTable1), m(referenceTable2), m(referenceTable2)));
 }
 
+// Test that a constant expression result keeps either all or none of the
+// rows, for a lazy as well as for a fully materialized input.
+TEST(Filter, constantExpressionResult) {
+  QueryExecutionContext* qec = ad_utility::testing::getQec();
+  auto makeFilter = [qec](Id constant, bool lazy) {
+    qec->getQueryTreeCache().clearAll();
+    std::vector<IdTable> idTables;
+    idTables.push_back(makeIdTableFromVector({{true}, {false}}, asBool));
+    idTables.push_back(makeIdTableFromVector({{false}}, asBool));
+    auto subtree =
+        lazy ? ad_utility::makeExecutionTree<ValuesForTesting>(
+                   qec, std::move(idTables),
+                   std::vector<std::optional<Variable>>{Variable{"?x"}})
+             : ad_utility::makeExecutionTree<ValuesForTesting>(
+                   qec,
+                   makeIdTableFromVector({{true}, {false}, {false}}, asBool),
+                   std::vector<std::optional<Variable>>{Variable{"?x"}});
+    return Filter{qec,
+                  std::move(subtree),
+                  {std::make_unique<sparqlExpression::IdExpression>(constant),
+                   "Constant expression"}};
+  };
+  auto all = makeIdTableFromVector({{true}, {false}, {false}}, asBool);
+  auto none = IdTable{1, ad_utility::makeUnlimitedAllocator<Id>()};
+  for (bool lazy : {false, true}) {
+    for (bool requestLaziness : {false, true}) {
+      auto mode = requestLaziness ? ComputationMode::LAZY_IF_SUPPORTED
+                                  : ComputationMode::FULLY_MATERIALIZED;
+      // Return all rows of the result of the `filter` as a single table.
+      auto getRows = [mode](Filter filter) -> IdTable {
+        auto result = filter.getResult(false, mode);
+        if (result->isFullyMaterialized()) {
+          return result->idTableView().clone();
+        }
+        IdTable rows{1, ad_utility::makeUnlimitedAllocator<Id>()};
+        for (auto& [idTable, localVocab] : result->idTables()) {
+          rows.insertAtEnd(idTable);
+        }
+        return rows;
+      };
+      EXPECT_EQ(getRows(makeFilter(Id::makeFromBool(true), lazy)), all);
+      EXPECT_EQ(getRows(makeFilter(Id::makeFromBool(false), lazy)), none);
+      EXPECT_EQ(getRows(makeFilter(Id::makeUndefined(), lazy)), none);
+    }
+  }
+}
+
 // _____________________________________________________________________________
 TEST(Filter, verifyPredicateIsAppliedCorrectlyOnNonLazyEvaluation) {
   QueryExecutionContext* qec = ad_utility::testing::getQec();

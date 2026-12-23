@@ -39,6 +39,13 @@ class BinSearchMap {
   size_t offsetOfActiveGraph_ = 0;
   size_t sizeOfActiveGraph_;
 
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+  // True iff `startIds_` contains no `Id` of type `LocalVocabIndex`. The
+  // `startIds_` then are also sorted by their datatypes and payloads, and can
+  // be searched without materializing `Id`s (see `successors`).
+  bool startIdsAreBitwiseComparable_ = false;
+#endif
+
  public:
   // Construct with the given edges. The `sizeOfActiveGraph_` is set to the
   // total number of edges if no graphs are given, or to zero otherwise. In the

@@ -4,6 +4,7 @@
 
 #include "engine/LazyGroupBy.h"
 
+#include "engine/sparqlExpressions/SparqlExpressionGenerators.h"
 #include "util/ChunkedForLoop.h"
 #include "util/views/ChunkedIotaView.h"
 
@@ -33,6 +34,22 @@ LazyGroupBy::LazyGroupBy(
         aggregateInfo);
   }
 }
+
+namespace {
+// Return the number of `Id`s in the `column` that are not undefined.
+size_t countDefinedIds(ConstIdColumnRef column) {
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+  // In the split layout, only the datatypes have to be read.
+  auto datatypes = column.rawDatatypes();
+  auto undefined = static_cast<Id::DatatypeType>(Datatype::Undefined);
+  return column.size() -
+         static_cast<size_t>(ql::ranges::count(datatypes, undefined));
+#else
+  return static_cast<size_t>(
+      ql::ranges::count_if(column, [](Id id) { return !id.isUndefined(); }));
+#endif
+}
+}  // namespace
 
 // _____________________________________________________________________________
 void LazyGroupBy::resetAggregationData() {
@@ -102,6 +119,40 @@ void LazyGroupBy::processChunk(
             typename A, typename T)(A & aggregateData, T && singleResult)(
             requires VectorOfAggregationData<A> &&
             sparqlExpression::SingleExpressionResult<T>) {
+          // A `COUNT` of a variable (which is very common) only has to count
+          // the `Id`s of a column that are not undefined.
+          if constexpr (ql::concepts::same_as<typename A::value_type,
+                                              CountAggregationData> &&
+                        ad_utility::isSimilar<T, Variable>) {
+            aggregateData.at(0).count_ += static_cast<int64_t>(
+                countDefinedIds(sparqlExpression::detail::getIdsFromVariable(
+                    singleResult, &evaluationContext)));
+            return;
+          }
+          // The same holds for a constant, in particular for `COUNT(*)`: all
+          // rows count, or none of them.
+          if constexpr (ql::concepts::same_as<typename A::value_type,
+                                              CountAggregationData> &&
+                        sparqlExpression::isConstantResult<T>) {
+            if (CountAggregationData::ValueGetter{}(singleResult,
+                                                    &evaluationContext)) {
+              aggregateData.at(0).count_ += static_cast<int64_t>(blockSize);
+            }
+            return;
+          }
+          // For the `MIN` or `MAX` of a variable, directly compare the `Id`s
+          // of the column.
+          if constexpr ((ql::concepts::same_as<typename A::value_type,
+                                               MinAggregationData> ||
+                         ql::concepts::same_as<typename A::value_type,
+                                               MaxAggregationData>) &&
+                        ad_utility::isSimilar<T, Variable>) {
+            aggregateData.at(0).addIds(
+                sparqlExpression::detail::getIdsFromVariable(
+                    singleResult, &evaluationContext),
+                &evaluationContext);
+            return;
+          }
           auto generator = sparqlExpression::detail::makeGenerator(
               AD_FWD(singleResult), blockSize, &evaluationContext);
 

@@ -90,6 +90,54 @@ TEST(CompressionTest, compressAndDecompressSeveralChunks) {
   decompressChunks(compressChunks(emptyChunks), emptyBuffers);
 }
 
+// Test that chunks which are compressed with an explicit match finder can be
+// decompressed like all others, and that the same context afterwards
+// compresses with the default match finder of a level again.
+TEST(CompressionTest, compressChunksWithStrategy) {
+  // Words with zeros in the upper bytes, like the payloads of a column with
+  // the split layout.
+  std::vector<uint64_t> payloads;
+  for (uint64_t i = 0; i < 20'000; ++i) {
+    payloads.push_back((i * 7919) % 1000 + i / 3);
+  }
+  std::vector<std::byte> datatypes(payloads.size(), std::byte{3});
+  std::array<ql::span<const std::byte>, 2> chunks{
+      ql::as_bytes(ql::span{payloads}), datatypes};
+
+  ad_utility::ZstdContext context;
+  ad_utility::ReusableBuffer buffer;
+  auto toVector = [](ql::span<const char> bytes) {
+    return std::vector<char>(bytes.begin(), bytes.end());
+  };
+  auto withDefault = toVector(context.compressChunks(chunks, buffer, 1));
+  auto withDfast =
+      toVector(context.compressChunks(chunks, buffer, 1, ZSTD_dfast));
+  // The match finder is part of the result, so the bytes differ.
+  EXPECT_NE(withDefault, withDfast);
+  // The parameters of the previous call are not kept.
+  EXPECT_EQ(toVector(context.compressChunks(chunks, buffer, 1)), withDefault);
+  // The strategy that is the default of the level changes nothing.
+  EXPECT_EQ(toVector(context.compressChunks(chunks, buffer, 1, ZSTD_fast)),
+            withDefault);
+
+  for (const auto& compressed : {withDefault, withDfast}) {
+    std::vector<uint64_t> payloadsResult(payloads.size());
+    std::vector<std::byte> datatypesResult(datatypes.size());
+    std::array<ql::span<std::byte>, 2> buffers{
+        ql::as_writable_bytes(ql::span{payloadsResult}), datatypesResult};
+    decompressChunks(compressed, buffers);
+    EXPECT_EQ(payloadsResult, payloads);
+    EXPECT_EQ(datatypesResult, datatypes);
+  }
+
+  // The same via the context of the calling thread.
+  ad_utility::ThreadLocalZstdContext threadLocalContext;
+  EXPECT_EQ(toVector(threadLocalContext.compressChunks(chunks, 1, ZSTD_dfast)),
+            withDfast);
+  EXPECT_EQ(toVector(threadLocalContext.compressChunks(chunks, 1)),
+            withDefault);
+}
+
 // Test that a single chunk is a plain ZSTD frame, so that the permutations of
 // existing indexes, which were written with the plain `compress`, can be read
 // with `decompressChunks`, and the other way round.

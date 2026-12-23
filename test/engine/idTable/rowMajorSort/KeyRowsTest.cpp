@@ -100,8 +100,8 @@ TEST(KeyRows, gatherAndScatter) {
     gatherKeyRows(input, keyColumns, ql::span<KeyRow<2, true>>{rows},
                   parallelism);
     for (size_t i = 0; i < input.numRows(); ++i) {
-      ASSERT_EQ(rows[i].keys_[0], input(i, 3));
-      ASSERT_EQ(rows[i].keys_[1], input(i, 1));
+      ASSERT_EQ(rows[i].key(0), input(i, 3));
+      ASSERT_EQ(rows[i].key(1), input(i, 1));
       ASSERT_EQ(rows[i].rowIndex_, i);
     }
 
@@ -126,8 +126,8 @@ TEST(KeyRows, gatherWithoutIndexFromStaticTable) {
   gatherKeyRows(input, keyColumns, ql::span<KeyRow<2, false>>{rows},
                 Parallelism{});
   for (size_t i = 0; i < input.numRows(); ++i) {
-    ASSERT_EQ(rows[i].keys_[0], input(i, 1));
-    ASSERT_EQ(rows[i].keys_[1], input(i, 0));
+    ASSERT_EQ(rows[i].key(0), input(i, 1));
+    ASSERT_EQ(rows[i].key(1), input(i, 0));
   }
 }
 

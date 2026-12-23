@@ -12,9 +12,13 @@
 #include "engine/operation/Sort.h"
 #include "engine/sparqlExpressions/ExistsExpression.h"
 #include "util/ChunkedForLoop.h"
+#include "util/LexicographicLess.h"
 #include "util/VectorWithMemoryLimit.h"
 #include "util/joinAlgorithms/IndexNestedLoopJoin.h"
 #include "util/joinAlgorithms/JoinAlgorithms.h"
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+#include "engine/idTable/splitLayout/IdColumnAlgorithms.h"
+#endif
 
 // _____________________________________________________________________________
 ExistsJoin::ExistsJoin(QueryExecutionContext* qec,
@@ -224,9 +228,9 @@ Result ExistsJoin::computeResult(bool requestLaziness) {
     auto checkCancellationLambda = cancellationChecker();
     auto runZipperJoin = [&](auto findUndef) {
       [[maybe_unused]] auto numOutOfOrder = ad_utility::zipperJoinWithUndef(
-          joinColumnsLeft, joinColumnsRight,
-          ql::ranges::lexicographical_compare, noopRowAdder, findUndef,
-          findUndef, actionForNotExisting, checkCancellationLambda);
+          joinColumnsLeft, joinColumnsRight, ad_utility::lexicographicLess,
+          noopRowAdder, findUndef, findUndef, actionForNotExisting,
+          checkCancellationLambda);
     };
     if (isCheap) {
       runZipperJoin(ad_utility::noop);
@@ -234,7 +238,25 @@ Result ExistsJoin::computeResult(bool requestLaziness) {
       runZipperJoin(ad_utility::findSmallerUndefRanges);
     }
   };
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+  if (numJoinColumns == 1 && isCheap) {
+    // Fast path for the split layout: For a single join column without UNDEF
+    // values, compute the non-existing rows directly on the datatype bytes and
+    // payload words (IDs of type `LocalVocabIndex` are handled gracefully
+    // inside).
+    columnBasedIdTable::splitLayout::zipperJoinIdColumns(
+        joinColumnsLeft.getColumn(0), joinColumnsRight.getColumn(0),
+        ad_utility::noop, ad_utility::noop,
+        [&notExistsIndices](size_t index) {
+          notExistsIndices.push_back(index);
+        },
+        cancellationChecker());
+  } else {
+    ad_utility::callFixedSizeVi(numJoinColumns, runForNumJoinCols);
+  }
+#else
   ad_utility::callFixedSizeVi(numJoinColumns, runForNumJoinCols);
+#endif
 
   // Add the result column from the computed `notExistsIndices` (which tell us
   // where the value should be `false`).
@@ -486,7 +508,49 @@ struct LazyExistsJoinImpl
     do {
       currentRight_ = rightRange_.get();
     } while (currentRight_.has_value() && currentRight_.value().empty());
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+    if (currentRight_.has_value()) {
+      auto column = currentRight_.value().getColumn(rightJoinColumn_);
+      rightPayloads_ = column.rawPayloads();
+      rightDatatypes_ = column.rawDatatypes();
+    }
+#endif
   }
+
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+  // The payload words and datatype bytes of the join column of
+  // `currentRight_`, so that the hot loop of `hasMatch` can work directly on
+  // the split columns.
+  ql::span<const Id::PayloadType> rightPayloads_;
+  ql::span<const Id::DatatypeType> rightDatatypes_;
+
+  // Same as `hasMatch(Id)` below, but for the `Id` given by its `datatype` and
+  // `payload`. The comparisons are performed directly on the datatype bytes
+  // and payload words; only where IDs of type `LocalVocabIndex` are involved,
+  // the semantic `Id` comparison is used.
+  bool hasMatch(Id::DatatypeType datatype, Id::PayloadType payload) {
+    namespace sl = columnBasedIdTable::splitLayout;
+    if (sl::isUndefinedBits(payload, datatype)) {
+      // See `hasMatch(Id)` below.
+      return currentRight_.has_value();
+    }
+    // Search for the next match.
+    while (currentRight_.has_value()) {
+      AD_CORRECTNESS_CHECK(currentRightIndex_ < currentRight_.value().size());
+      int comparison = sl::compareIdBits(rightDatatypes_[currentRightIndex_],
+                                         rightPayloads_[currentRightIndex_],
+                                         datatype, payload);
+      if (comparison == 0) {
+        return true;
+      }
+      if (comparison > 0) {
+        return false;
+      }
+      incrementToNextRow();
+    }
+    return false;
+  }
+#endif
 
   // Increment `currentRightIndex_` by one, or fetch the next non-empty element
   // from `rightRange_` and reset `currentRightIndex_` back to zero.
@@ -559,6 +623,24 @@ struct LazyExistsJoinImpl
             cancellationHandle_->cancellationChecker());
       } else {
         auto leftJoinColumn = idTable.getColumn(leftJoinColumn_);
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+        // With the split layout, read and write the datatype bytes and payload
+        // words directly.
+        auto leftPayloads = leftJoinColumn.rawPayloads();
+        auto leftDatatypes = leftJoinColumn.rawDatatypes();
+        auto outputPayloads = outputColumn.rawPayloads();
+        auto outputDatatypes = outputColumn.rawDatatypes();
+        ad_utility::chunkedForLoop<ad_utility::CANCELLATION_CHECK_CHUNK_SIZE>(
+            0, leftJoinColumn.size(),
+            [this, &leftPayloads, &leftDatatypes, &outputPayloads,
+             &outputDatatypes](size_t rowIndex) {
+              Id result = Id::makeFromBool(
+                  hasMatch(leftDatatypes[rowIndex], leftPayloads[rowIndex]));
+              outputPayloads[rowIndex] = result.getPayloadBits();
+              outputDatatypes[rowIndex] = result.getDatatypeBits();
+            },
+            cancellationHandle_->cancellationChecker());
+#else
         ad_utility::chunkedForLoop<ad_utility::CANCELLATION_CHECK_CHUNK_SIZE>(
             0, leftJoinColumn.size(),
             [this, &outputColumn, &leftJoinColumn](size_t rowIndex) {
@@ -566,6 +648,7 @@ struct LazyExistsJoinImpl
                   Id::makeFromBool(hasMatch(leftJoinColumn[rowIndex]));
             },
             cancellationHandle_->cancellationChecker());
+#endif
       }
     }
     return result;

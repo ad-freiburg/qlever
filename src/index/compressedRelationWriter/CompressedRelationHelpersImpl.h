@@ -19,6 +19,7 @@
 
 #include "backports/algorithm.h"
 #include "backports/numeric.h"
+#include "index/BitwiseRowComparison.h"
 #include "index/KeyOrder.h"
 #include "index/compressedRelationWriter/CompressedRelationWriter.h"
 #include "util/Algorithm.h"
@@ -47,28 +48,10 @@ inline std::vector<ColumnIndex> permutedColIndices(
   return result;
 }
 
-// Return the binary representation of the given `id` and make sure (using
-// `AD_EXPENSIVE_CHECK`) that it can be compared bitwise, which should always be
-// true for index building, because there are no `Id`s of a local vocabulary
-// then. Comparing the bits is much cheaper than the general comparison of
-// `Id`s, and (in contrast to the latter) it can be vectorized.
-constexpr Id::T bitsOfIdWithoutLocalVocab(Id id) {
-  AD_EXPENSIVE_CHECK(id.canBeComparedBitwise());
-  return id.getBits();
-}
-
-// Return the binary representation (see `bitsOfIdWithoutLocalVocab` above) of
-// the cells of the `row` with the given column indices `Cols`. The resulting
-// `std::array`s compare lexicographically, which makes the comparison of rows
-// by these columns really cheap. Note: In a micro benchmark (sorting 5M rows
-// with various distributions of duplicates) materializing the arrays was as
-// fast as a handwritten comparison of the bits with an early exit, and both
-// were 20-35% faster than comparing the `Id`s themselves.
-template <size_t... Cols>
-inline constexpr auto pickBitsOfColumns =
-    [](const auto& row) -> std::array<Id::T, sizeof...(Cols)> {
-  return {bitsOfIdWithoutLocalVocab(row[Cols])...};
-};
+// The helpers for comparing rows by the bits of their `Id`s, see
+// `index/BitwiseRowComparison.h`.
+using qlever::bitwiseRowComparison::bitsOfIdWithoutLocalVocab;
+using qlever::bitwiseRowComparison::pickBitsOfColumns;
 
 // Compares two rows based on the columns `c1Idx`, `c2Idx`, and
 // `ADDITIONAL_COLUMN_GRAPH_ID` only (it ignores the column `c0Idx` as well as
@@ -83,8 +66,8 @@ inline constexpr auto pickBitsOfColumns =
 struct ComparatorForConstCol0 {
   template <typename A, typename B>
   constexpr bool operator()(const A& a, const B& b) const {
-    auto pickBits = pickBitsOfColumns<c1Idx, c2Idx, ADDITIONAL_COLUMN_GRAPH_ID>;
-    return pickBits(a) < pickBits(b);
+    return qlever::bitwiseRowComparison::LessByBitsOfColumns<
+        c1Idx, c2Idx, ADDITIONAL_COLUMN_GRAPH_ID>{}(a, b);
   }
 };
 

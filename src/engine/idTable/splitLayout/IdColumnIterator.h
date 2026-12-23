@@ -56,6 +56,12 @@ class BasicIdColumnIterator {
   BasicIdColumnIterator(PayloadPointer payload, DatatypePointer datatype)
       : payload_{payload}, datatype_{datatype} {}
 
+  // Direct access to the two underlying pointers, e.g. for algorithms that
+  // work on the payload and datatype arrays separately (see
+  // `IdColumnAlgorithms.h`).
+  [[nodiscard]] PayloadPointer payloadPointer() const { return payload_; }
+  [[nodiscard]] DatatypePointer datatypePointer() const { return datatype_; }
+
   // The const and the mutable iterator are friends of each other, needed for
   // the conversion constructor below.
   template <bool>

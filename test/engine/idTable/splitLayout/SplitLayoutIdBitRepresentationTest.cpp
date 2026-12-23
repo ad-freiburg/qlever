@@ -29,7 +29,7 @@ TEST(SplitLayoutIdBitRepresentationTest, construction) {
   constexpr int idValue = 42;
   auto [datatype, payload] = getBitsCompat(Id::makeFromInt(idValue));
   const SplitLayoutIdBitRepresentation representation{datatype, payload};
-  EXPECT_EQ(static_cast<Datatype>(representation.datatype_), Datatype::Int);
+  EXPECT_EQ(static_cast<Datatype>(representation.datatype()), Datatype::Int);
   EXPECT_EQ(representation.payload_, static_cast<uint64_t>(idValue));
 }
 
@@ -44,8 +44,8 @@ TEST(SplitLayoutIdBitRepresentationTest, bytesAreDeterministic) {
   auto paddingIsZero = [&memory](auto makeRep) {
     memory.fill(0xAB);
     new (memory.data()) Rep{makeRep()};
-    auto padding = memory.begin() + offsetof(Rep, padding_);
-    return std::all_of(padding, padding + sizeof(Rep::padding_),
+    auto padding = memory.begin() + Rep::numSemanticallyUsedBytes;
+    return std::all_of(padding, padding + Rep::numPaddingBytes,
                        [](unsigned char byte) { return byte == 0; });
   };
   EXPECT_TRUE(paddingIsZero([] { return Rep{3, 42}; }));
@@ -56,7 +56,7 @@ TEST(SplitLayoutIdBitRepresentationTest, bytesAreDeterministic) {
 }
 
 // Test that the comparison is datatype-major, although the `payload_` is
-// declared before the `datatype_`.
+// declared before the datatype.
 TEST(SplitLayoutIdBitRepresentationTest, compare) {
   using Rep = SplitLayoutIdBitRepresentation;
   constexpr auto maxPayload = std::numeric_limits<uint64_t>::max();
@@ -106,7 +106,7 @@ TEST(SplitLayoutIdBitRepresentationTest, incremented) {
   auto [datatype, payload] = getBitsCompat(Id::makeFromInt(idValue));
   const SplitLayoutIdBitRepresentation representation{datatype, payload};
   const auto incremented = representation.incremented();
-  EXPECT_EQ(static_cast<Datatype>(incremented.datatype_), Datatype::Int);
+  EXPECT_EQ(static_cast<Datatype>(incremented.datatype()), Datatype::Int);
   EXPECT_EQ(incremented.payload_, static_cast<uint64_t>(idValue) + 1);
 
   // The maximal payload carries into the datatype.
@@ -119,7 +119,7 @@ TEST(SplitLayoutIdBitRepresentationTest, incremented) {
       static_cast<uint8_t>(Datatype::Int),
       std::numeric_limits<uint64_t>::max()};
   const auto carried = maxPayload.incremented();
-  EXPECT_EQ(carried.datatype_, static_cast<uint8_t>(Datatype::Int) + 1);
+  EXPECT_EQ(carried.datatype(), static_cast<uint8_t>(Datatype::Int) + 1);
   EXPECT_EQ(carried.payload_, 0u);
 }
 

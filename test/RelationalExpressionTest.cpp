@@ -664,16 +664,18 @@ TEST(RelationalExpression, StringVectorAndStringVector) {
   // is actually supported.
 }
 
-template <typename T1, typename T2, typename Ctx, typename E>
-void testInExpressionVector(T1 leftValue, T2 rightValue, Ctx& ctx,
-                            const E& expected) {
+// Check that the expression `leftValue IN (rightValue)` (also with several
+// copies of the `rightValue`) yields a result that matches the `matcher`.
+template <typename T1, typename T2, typename Ctx>
+void testInExpressionWithMatcher(
+    T1 leftValue, T2 rightValue, Ctx& ctx,
+    const ::testing::Matcher<const sparqlExpression::ExpressionResult&>&
+        matcher) {
   auto expression =
       makeInExpression(liftToValueId(leftValue), liftToValueId(rightValue));
   auto check = [&]() {
     auto resultAsVariant = expression.evaluate(&ctx.context);
-    EXPECT_THAT(resultAsVariant,
-                ::testing::VariantWith<VectorWithMemoryLimit<Id>>(
-                    ::testing::ElementsAreArray(expected)));
+    EXPECT_THAT(resultAsVariant, matcher);
   };
 
   check();
@@ -685,6 +687,16 @@ void testInExpressionVector(T1 leftValue, T2 rightValue, Ctx& ctx,
       makeInExpression(liftToValueId(leftValue), liftToValueId(rightValue),
                        liftToValueId(rightValue), liftToValueId(rightValue));
   check();
+}
+
+// Same as `testInExpressionWithMatcher`, but the result has to be a vector
+// with the `expected` elements.
+template <typename T1, typename T2, typename Ctx, typename E>
+void testInExpressionVector(T1 leftValue, T2 rightValue, Ctx& ctx,
+                            const E& expected) {
+  testInExpressionWithMatcher(std::move(leftValue), std::move(rightValue), ctx,
+                              ::testing::VariantWith<VectorWithMemoryLimit<Id>>(
+                                  ::testing::ElementsAreArray(expected)));
 }
 
 // Helper function to expose a static `TestContext` instance.
@@ -705,6 +717,41 @@ void testWithExplicitIdResult(T1 leftValue, T2 rightValue,
       makeExpression<Comp>(liftToValueId(leftValue), liftToValueId(rightValue));
   auto trace = generateLocationTrace(l, "test lambda was called here");
   auto resultAsVariant = expression.evaluate(&ctx.context);
+  // The comparison of two variables yields a `SetOfIntervals` instead of a
+  // vector if none of the results is UNDEF, and the constant UNDEF if all of
+  // the results are UNDEF.
+  if constexpr (std::is_same_v<T1, Variable> && std::is_same_v<T2, Variable>) {
+    if (ql::ranges::all_of(expected, &Id::isUndefined)) {
+      EXPECT_THAT(resultAsVariant,
+                  ::testing::VariantWith<Id>(Id::makeUndefined()));
+      return;
+    }
+    if (!ad_utility::contains(expected, Id::makeUndefined())) {
+      auto toIds = [](const ad_utility::SetOfIntervals& set) {
+        std::vector<Id> ids(set.size(), Id::makeFromBool(false));
+        for (auto [begin, end] : set._intervals) {
+          std::fill(ids.begin() + begin, ids.begin() + end,
+                    Id::makeFromBool(true));
+        }
+        return ids;
+      };
+      ::testing::Matcher<const sparqlExpression::ExpressionResult&> matcher =
+          ::testing::VariantWith<ad_utility::SetOfIntervals>(
+              ::testing::ResultOf(toIds,
+                                  ::testing::ElementsAreArray(expected)));
+      EXPECT_THAT(resultAsVariant, matcher);
+      if constexpr (Comp == EQ) {
+        // The `IN` expression with several children combines their results
+        // to a vector.
+        testInExpressionWithMatcher(
+            leftValue, rightValue, ctx,
+            ::testing::AnyOf(matcher,
+                             ::testing::VariantWith<VectorWithMemoryLimit<Id>>(
+                                 ::testing::ElementsAreArray(expected))));
+      }
+      return;
+    }
+  }
   EXPECT_THAT(resultAsVariant,
               ::testing::VariantWith<VectorWithMemoryLimit<Id>>(
                   ::testing::ElementsAreArray(expected)));
@@ -972,6 +1019,140 @@ TEST(RelationalExpression, EncodedValsWithSortedVariable) {
   EXPECT_THAT(makeExpression<LT>(var, E(2)).evaluate(&ctx.context),
               ::testing::VariantWith<VectorWithMemoryLimit<Id>>(
                   ::testing::ElementsAre(B(true), B(false), B(false))));
+}
+
+// Evaluate `?a Comp ?b` on a table with the two given columns.
+template <Comparison Comp>
+sparqlExpression::ExpressionResult compareColumns(
+    const std::vector<Id>& columnA, const std::vector<Id>& columnB) {
+  auto* qec = ad_utility::testing::getQec();
+  IdTable table{2, qec->getAllocator()};
+  table.resize(columnA.size());
+  ql::ranges::copy(columnA, table.getColumn(0).begin());
+  ql::ranges::copy(columnB, table.getColumn(1).begin());
+  VariableToColumnMap varToColMap{qec->getAllocator()};
+  varToColMap[Variable{"?a"}] = makeAlwaysDefinedColumn(0);
+  varToColMap[Variable{"?b"}] = makeAlwaysDefinedColumn(1);
+  LocalVocab localVocab{ad_utility::testing::makeAllocator()};
+  sparqlExpression::EvaluationContext context{
+      *qec,
+      varToColMap,
+      table.asStaticView<0>(),
+      qec->getAllocator(),
+      localVocab,
+      std::make_shared<ad_utility::CancellationHandle<>>()};
+  return makeExpression<Comp>(Variable{"?a"}, Variable{"?b"})
+      .evaluate(&context);
+}
+
+// Test that the comparison of two variables yields a `SetOfIntervals` if no
+// result is UNDEF and if there are not too many intervals, the constant UNDEF
+// if all results are UNDEF, and a vector otherwise.
+TEST(RelationalExpression, VariableAndVariableCompactResult) {
+  using ad_utility::SetOfIntervals;
+  auto I = ad_utility::testing::IntId;
+  auto B = ad_utility::testing::BoolId;
+  auto U = Id::makeUndefined();
+  auto isSet = [](SetOfIntervals expected) {
+    return ::testing::VariantWith<SetOfIntervals>(::testing::Eq(expected));
+  };
+  auto isVector = [](std::vector<Id> expected) {
+    return ::testing::VariantWith<VectorWithMemoryLimit<Id>>(
+        ::testing::ElementsAreArray(expected));
+  };
+
+  // Return a column where each of the `values` appears 100 times in a row,
+  // such that the results consist of few intervals compared to their size.
+  auto column = [&I](const std::vector<int64_t>& values) {
+    std::vector<Id> result;
+    for (int64_t value : values) {
+      result.insert(result.end(), 100, I(value));
+    }
+    return result;
+  };
+  // Intervals at the beginning, in the middle, and at the end, and the empty
+  // input.
+  auto a = column({1, 1, 3, 4, 4, 6});
+  auto b = column({0, 1, 3, 5, 7, 6});
+  EXPECT_THAT(compareColumns<NE>(a, b), isSet({{{0, 100}, {300, 500}}, 600}));
+  EXPECT_THAT(compareColumns<LT>(a, b), isSet({{{300, 500}}, 600}));
+  EXPECT_THAT(compareColumns<NE>(b, b), isSet({{}, 600}));
+  EXPECT_THAT(compareColumns<NE>(a, column({0, 0, 0, 0, 0, 0})),
+              isSet({{{0, 600}}, 600}));
+  EXPECT_THAT(compareColumns<NE>({}, {}), isSet({{}, 0}));
+
+  // A single UNDEF result can only be represented by the vector.
+  EXPECT_THAT(compareColumns<NE>({I(1), I(1), I(3)}, {I(0), U, I(3)}),
+              isVector({B(true), U, B(false)}));
+  EXPECT_THAT(compareColumns<NE>({I(1), I(1), I(3)}, {U, I(1), I(4)}),
+              isVector({U, B(false), B(true)}));
+  // If all results are UNDEF, the result is the constant UNDEF.
+  EXPECT_THAT(compareColumns<NE>({I(1), I(1), I(3)}, {U, U, U}),
+              ::testing::VariantWith<Id>(U));
+  EXPECT_THAT(compareColumns<LT>({U}, {I(3)}), ::testing::VariantWith<Id>(U));
+
+  // Columns with entries of the vocabulary and with blank nodes, which are
+  // handled chunk by chunk in the split layout. The inputs consist of several
+  // chunks.
+  auto V = ad_utility::testing::VocabId;
+  auto Bn = ad_utility::testing::BlankNodeId;
+  size_t n = 3 * ad_utility::CANCELLATION_CHECK_CHUNK_SIZE + 17;
+  std::vector<Id> vocabA(n, V(5));
+  std::vector<Id> vocabB(n, V(5));
+  vocabB.at(3) = V(4);
+  vocabB.at(n - 2) = V(7);
+  std::vector<Id> blankNodes(n, Bn(3));
+  EXPECT_THAT(compareColumns<NE>(vocabA, vocabB),
+              isSet({{{3, 4}, {n - 2, n - 1}}, n}));
+  EXPECT_THAT(compareColumns<LT>(vocabA, vocabB), isSet({{{n - 2, n - 1}}, n}));
+  EXPECT_THAT(compareColumns<GE>(vocabA, vocabB),
+              isSet({{{0, n - 2}, {n - 1, n}}, n}));
+  // Entries of the vocabulary and blank nodes are not compatible.
+  EXPECT_THAT(compareColumns<NE>(vocabA, blankNodes),
+              ::testing::VariantWith<Id>(U));
+  EXPECT_THAT(compareColumns<EQ>(blankNodes, vocabA),
+              ::testing::VariantWith<Id>(U));
+  // Blank nodes are compared by the general code.
+  EXPECT_THAT(compareColumns<EQ>(blankNodes, blankNodes), isSet({{{0, n}}, n}));
+  // If only the last or only the first chunk is UNDEF, there is no compact
+  // result.
+  auto expectedForMixed = [&](size_t undefBegin, size_t undefEnd) {
+    std::vector<Id> result(n, B(true));
+    std::fill(result.begin() + undefBegin, result.begin() + undefEnd, U);
+    return result;
+  };
+  auto mixed = vocabA;
+  std::fill(mixed.end() - 17, mixed.end(), Bn(3));
+  EXPECT_THAT(compareColumns<EQ>(vocabA, mixed),
+              isVector(expectedForMixed(n - 17, n)));
+  mixed = vocabA;
+  std::fill(mixed.begin(), mixed.begin() + 10, Bn(3));
+  EXPECT_THAT(compareColumns<EQ>(vocabA, mixed),
+              isVector(expectedForMixed(0, 10)));
+  mixed = vocabA;
+  std::fill(mixed.begin(),
+            mixed.begin() + ad_utility::CANCELLATION_CHECK_CHUNK_SIZE, Bn(3));
+  EXPECT_THAT(
+      compareColumns<EQ>(mixed, vocabA),
+      isVector(expectedForMixed(0, ad_utility::CANCELLATION_CHECK_CHUNK_SIZE)));
+  mixed = vocabA;
+  std::fill(mixed.end() - ad_utility::CANCELLATION_CHECK_CHUNK_SIZE - 17,
+            mixed.end(), Bn(3));
+  EXPECT_THAT(compareColumns<EQ>(mixed, vocabA),
+              isVector(expectedForMixed(
+                  n - ad_utility::CANCELLATION_CHECK_CHUNK_SIZE - 17, n)));
+
+  // A result that alternates between true and false consists of too many
+  // intervals.
+  std::vector<Id> alternating;
+  std::vector<Id> zeros;
+  std::vector<Id> expected;
+  for (int64_t i = 0; i < 200; ++i) {
+    alternating.push_back(I(i % 2));
+    zeros.push_back(I(0));
+    expected.push_back(B(i % 2 == 1));
+  }
+  EXPECT_THAT(compareColumns<NE>(alternating, zeros), isVector(expected));
 }
 
 // Test comparisons with a `SetOfIntervals` (the result of, for example, a

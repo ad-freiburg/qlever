@@ -204,12 +204,13 @@ Result::Generator TransitivePathBase::fillTableWithHullImpl(
       inputView = idTable->template asStaticView<INPUT_WIDTH>();
     }
     // Add one row per linked node, with a cancellation check per chunk (a
-    // single node can be linked to millions of nodes).
+    // single node can be linked to millions of nodes). The rows are all added
+    // at once, which is cheaper than adding them one by one.
+    table.resize(outputRow + linkedNodes.size());
     ad_utility::chunkedForEach(
         linkedNodes,
         [this, &table, &outputRow, &inputView, startSideCol, targetSideCol,
          node = node, graph = graph, inputRow = inputRow](Id linkedNode) {
-          table.emplace_back();
           table(outputRow, startSideCol) = node;
           table(outputRow, targetSideCol) = linkedNode;
 

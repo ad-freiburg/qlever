@@ -108,7 +108,34 @@ struct NumericValueGetter : Mixin<NumericValueGetter> {
     return NotNumeric{};
   }
 
-  NumericValue operator()(ValueId id, const EvaluationContext*) const;
+  // NOTE: This is defined inline, because it is called once per input row
+  // by many numeric expressions and aggregates.
+  NumericValue operator()(ValueId id, const EvaluationContext*) const {
+    switch (id.getDatatype()) {  // LCOV_EXCL_BR_LINE
+      case Datatype::Double:
+        return id.getDouble();
+      case Datatype::Int:
+        return id.getInt();
+      case Datatype::Bool:
+        // TODO<joka921> Check in the specification what the correct behavior is
+        // here. They probably should be UNDEF as soon as we have conversion
+        // functions.
+        return static_cast<int64_t>(id.getBool());
+      case Datatype::Undefined:
+      case Datatype::EncodedVal:
+      case Datatype::VocabIndex:
+      case Datatype::LocalVocabIndex:
+      case Datatype::TextRecordIndex:
+      case Datatype::WordVocabIndex:
+      case Datatype::Date:
+      case Datatype::GeoPoint:
+      case Datatype::TripleTermIndex:
+      case Datatype::BlankNodeIndex:
+      case Datatype::SecondaryVocabIndex:
+        return NotNumeric{};
+    }
+    AD_FAIL();  // LCOV_EXCL_LINE
+  }  // LCOV_EXCL_LINE
 };
 
 // Return `NumericOrDateValue` which is then used as the input to numeric
@@ -143,7 +170,12 @@ struct IsValidValueGetter : Mixin<IsValidValueGetter> {
   using Value = bool;
   using Mixin<IsValidValueGetter>::operator();
   // check for NULL/UNDEF values.
-  bool operator()(ValueId id, const EvaluationContext*) const;
+  bool operator()(ValueId id, const EvaluationContext*) const {
+    // Every knowledge base value that is bound converts to "True"
+    // TODO<joka921> check for the correct semantics of the error handling and
+    // implement it in a further version.
+    return !id.isUndefined();
+  }
 
   bool operator()(const LiteralOrIri&, const EvaluationContext*) const {
     return true;

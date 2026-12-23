@@ -20,6 +20,21 @@
 #include "index/IdTableUtils.h"
 #include "util/TransparentFunctors.h"
 
+namespace {
+// Return true iff all the `Id`s in the `column` have the datatype `Int`.
+template <typename Column>
+bool containsOnlyInts(const Column& column) {
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+  return ql::ranges::all_of(column.rawDatatypes(), [](auto datatype) {
+    return datatype == static_cast<decltype(datatype)>(Datatype::Int);
+  });
+#else
+  return ql::ranges::all_of(
+      column, [](Id id) { return id.getDatatype() == Datatype::Int; });
+#endif
+}
+}  // namespace
+
 // _____________________________________________________________________________
 size_t OrderBy::getResultWidth() const { return subtree_->getResultWidth(); }
 
@@ -194,13 +209,41 @@ Result OrderBy::computeResult([[maybe_unused]] bool requestLaziness) {
     return false;
   };
 
+  // A single sort column that contains only `Int`s (for example the result of
+  // a `COUNT`) is very common. The order of `ORDER BY` then is the order of the
+  // integers, which is much cheaper to compare than with the `comparison`
+  // above.
+  auto sortBySingleIntColumn = [this, &idTable, width]() {
+    if (sortIndices_.size() != 1) {
+      return false;
+    }
+    auto [column, isDescending] = sortIndices_.front();
+    if (!containsOnlyInts(idTable.getColumn(column))) {
+      return false;
+    }
+    checkCancellation();
+    auto comparisonOfInts = [column = column, isDescending = isDescending](
+                                const auto& row1, const auto& row2) -> bool {
+      int64_t a = Id{row1[column]}.getInt();
+      int64_t b = Id{row2[column]}.getInt();
+      return isDescending ? a > b : a < b;
+    };
+    ad_utility::callFixedSizeVi(width, [this, &idTable,
+                                        &comparisonOfInts](auto numColumns) {
+      IdTableUtils::sort<numColumns>(&idTable, comparisonOfInts, sortConfig());
+    });
+    return true;
+  };
+
   // We cannot use the `CALL_FIXED_SIZE` macro here because the `sort` function
   // is templated not only on the integer `I` (which the `callFixedSize`
   // function deals with) but also on the `comparison`.
-  ad_utility::callFixedSizeVi(
-      width, [this, &idTable, &comparison](auto numColumns) {
-        IdTableUtils::sort<numColumns>(&idTable, comparison, sortConfig());
-      });
+  if (!sortBySingleIntColumn()) {
+    ad_utility::callFixedSizeVi(
+        width, [this, &idTable, &comparison](auto numColumns) {
+          IdTableUtils::sort<numColumns>(&idTable, comparison, sortConfig());
+        });
+  }
   AD_LOG_DEBUG << "OrderBy result computation done." << endl;
   Result result{std::move(idTable), resultSortedOn(),
                 subRes->getSharedLocalVocab()};

@@ -12,6 +12,7 @@
 
 #include <initializer_list>
 #include <memory>
+#include <type_traits>
 #include <vector>
 
 #include "backports/algorithm.h"
@@ -20,6 +21,7 @@
 #include "global/Id.h"
 #include "util/CompilerWarnings.h"
 #include "util/Exception.h"
+#include "util/TypeTraits.h"
 
 namespace columnBasedIdTable::splitLayout {
 
@@ -72,16 +74,23 @@ class IdColumnVector {
 
   // Construct from a range of elements that are convertible to `Id` (e.g.
   // `Id` itself, or the references that the iterators of another column
-  // yield). Needed e.g. for `IdTable::clone()` on this storage.
-  //
-  // TODO<pas-kes>: This element-wise interface is inefficient as soon as the
-  // iterators point into another split column. Check its performance and
-  // replace it where needed.
+  // yield). Needed e.g. for `IdTable::clone()` on this storage. If the
+  // iterators point into another split column, the two contiguous arrays are
+  // copied directly (`memcpy` speed), else the elements are copied one by one.
   template <typename InputIt>
   IdColumnVector(InputIt first, InputIt last, Allocator allocator)
       : IdColumnVector(allocator) {
-    for (; first != last; ++first) {
-      push_back(*first);
+    if constexpr (std::is_same_v<InputIt, IdColumnIterator> ||
+                  std::is_same_v<InputIt, ConstIdColumnIterator>) {
+      const auto numElements = static_cast<size_t>(last - first);
+      payloads_.insert(payloads_.end(), first.payloadPointer(),
+                       first.payloadPointer() + numElements);
+      datatypes_.insert(datatypes_.end(), first.datatypePointer(),
+                        first.datatypePointer() + numElements);
+    } else {
+      for (; first != last; ++first) {
+        push_back(*first);
+      }
     }
   }
 
@@ -189,6 +198,26 @@ class IdColumnVector {
   }
   template <typename InputIt>
   void insertImpl(ptrdiff_t offset, InputIt first, InputIt last) {
+    // The elements of another column (which is the typical case, for example
+    // when a table is cloned) are inserted directly from the two arrays of
+    // that column, which compiles to two calls of `std::memmove`.
+    if constexpr (ad_utility::SameAsAny<InputIt, BasicIdColumnIterator<true>,
+                                        BasicIdColumnIterator<false>>) {
+      const auto numInserted = last - first;
+      payloads_.insert(payloads_.begin() + offset, first.payloadPointer(),
+                       first.payloadPointer() + numInserted);
+      try {
+        datatypes_.insert(datatypes_.begin() + offset, first.datatypePointer(),
+                          first.datatypePointer() + numInserted);
+      } catch (...) {
+        // Roll back the insert into `payloads_`, so that the two arrays stay
+        // consistent.
+        payloads_.erase(payloads_.begin() + offset,
+                        payloads_.begin() + offset + numInserted);
+        throw;
+      }
+      return;
+    }
     std::vector<Id::PayloadType> newPayloads;
     std::vector<Id::DatatypeType> newDatatypes;
     for (; first != last; ++first) {

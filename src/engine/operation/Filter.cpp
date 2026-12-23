@@ -216,20 +216,69 @@ void Filter::computeFilterImpl(IdTable& dynamicResultTable, Table&& inputTable,
       // amount of space for `resultTable`, like we do it for the set of
       // intervals above. This depends on how expensive the evaluation with
       // the `EffectiveBooleanValueGetter` is.
+      using ValueGetter = sparqlExpression::detail::EffectiveBooleanValueGetter;
+      ValueGetter valueGetter{};
+      // A constant result (for example UNDEF for the comparison of two
+      // columns with incompatible datatypes) either keeps all rows of the
+      // `input` or none of them.
+      if constexpr (sparqlExpression::isConstantResult<std::decay_t<T>>) {
+        if (valueGetter(singleResult, &evaluationContext) !=
+            ValueGetter::Result::True) {
+          return;
+        }
+        if (resultTable.empty()) {
+          dynamicResultTable =
+              AD_FWD(inputTable).moveOrClone(cancellationChecker());
+          return;
+        }
+        checkCancellation();
+        resultTable.insertAtEnd(inputTable, 0, inputTable.size());
+        return;
+      }
       auto resultGenerator = sparqlExpression::detail::makeGenerator(
           AD_FWD(singleResult), input.size(), &evaluationContext);
       size_t i = 0;
 
-      using ValueGetter = sparqlExpression::detail::EffectiveBooleanValueGetter;
-      ValueGetter valueGetter{};
-      for (auto&& resultValue : resultGenerator) {
-        if (valueGetter(resultValue, &evaluationContext) ==
-            ValueGetter::Result::True) {
-          resultTable.push_back(input[i]);
+      // Collect the indices of the matching rows and copy them to the result
+      // in chunks. This is much faster than copying the matching rows one at
+      // a time, because the copy can be performed column by column. The
+      // chunks keep the (untracked) memory of the indices small.
+      static constexpr size_t maxNumBufferedIndices = 1 << 16;
+      std::vector<size_t> matchingIndices;
+      auto flushMatchingIndices = [&resultTable, &input, &matchingIndices]() {
+        resultTable.insertSubsetAtEnd(input, matchingIndices);
+        matchingIndices.clear();
+      };
+      // Return true iff the effective boolean value of `value` is `true`. The
+      // by far most common cases of a boolean or undefined `Id` (for example
+      // the result of a comparison) are handled directly, the `valueGetter`
+      // is not inlined.
+      auto isTrue = [&valueGetter, &evaluationContext](const auto& value) {
+        if constexpr (ad_utility::isSimilar<decltype(value), Id>) {
+          if (value.getDatatype() == Datatype::Bool) {
+            return value.getBool();
+          }
+          if (value.getDatatype() == Datatype::Undefined) {
+            return false;
+          }
         }
-        checkCancellation();
+        return valueGetter(value, &evaluationContext) ==
+               ValueGetter::Result::True;
+      };
+      for (auto&& resultValue : resultGenerator) {
+        if (isTrue(resultValue)) {
+          matchingIndices.push_back(i);
+          if (matchingIndices.size() >= maxNumBufferedIndices) {
+            flushMatchingIndices();
+          }
+        }
         ++i;
+        if (i % maxNumBufferedIndices == 0) {
+          checkCancellation();
+        }
       }
+      checkCancellation();
+      flushMatchingIndices();
     }
   };
   std::visit(computeResult, std::move(expressionResult));

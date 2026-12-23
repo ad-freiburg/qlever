@@ -746,6 +746,32 @@ using BufferView = IdTableView<NumColumnsIndexBuilding>;
 // from the `idMap` (see `IdMapFromPartialIdMapFile`).
 void transformTriples(Buffer& triples,
                       const ad_utility::HashMap<VocabIndex, Id>& idMap) {
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+  // With the split layout, work directly on the datatype bytes and payload
+  // words, to avoid materializing the `Id`s for the (frequent) elements that
+  // don't have to be changed.
+  static constexpr auto vocabIndexDatatype =
+      static_cast<Id::DatatypeType>(Datatype::VocabIndex);
+  static constexpr auto undefinedDatatype =
+      static_cast<Id::DatatypeType>(Datatype::Undefined);
+  for (IdColumnRef column : triples.getColumns()) {
+    auto payloads = column.rawPayloads();
+    auto datatypes = column.rawDatatypes();
+    for (size_t i = 0; i < datatypes.size(); ++i) {
+      if (datatypes[i] != vocabIndexDatatype) {
+        // Check that all the internal, special IDs which we have introduced
+        // for performance reasons are eliminated.
+        AD_CORRECTNESS_CHECK(datatypes[i] != undefinedDatatype);
+        continue;
+      }
+      auto iterator =
+          idMap.find(Id::fromBits(datatypes[i], payloads[i]).getVocabIndex());
+      AD_CORRECTNESS_CHECK(iterator != idMap.end());
+      payloads[i] = iterator->second.getPayloadBits();
+      datatypes[i] = iterator->second.getDatatypeBits();
+    }
+  }
+#else
   for (IdColumnRef column : triples.getColumns()) {
     for (IdRef id : column) {
       if (id.getDatatype() != Datatype::VocabIndex) {
@@ -759,6 +785,7 @@ void transformTriples(Buffer& triples,
       id = iterator->second;
     }
   }
+#endif
 }
 
 // The occurrences of RDF 1.2 triple terms, with global IDs. The input triple

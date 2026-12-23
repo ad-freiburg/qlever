@@ -12,9 +12,11 @@
 
 #include <cstddef>
 #include <limits>
+#include <type_traits>
 
 #include "backports/concepts.h"
 #include "backports/span.h"
+#include "backports/type_traits.h"
 #include "engine/idTable/splitLayout/IdColumnIterator.h"
 #include "engine/idTable/splitLayout/IdRef.h"
 #include "global/Id.h"
@@ -151,6 +153,16 @@ class BasicIdColumnView {
 
 using IdColumnRef = BasicIdColumnView<false>;
 using ConstIdColumnRef = BasicIdColumnView<true>;
+
+// `isIdColumnView<T>` is true iff `T` (after removing references and `const`)
+// is a `BasicIdColumnView`. It allows generic code (e.g. in `IdTable.h`) to use
+// fast paths on the two underlying arrays of the split layout.
+template <typename T>
+struct IsIdColumnView : std::false_type {};
+template <bool IsConst>
+struct IsIdColumnView<BasicIdColumnView<IsConst>> : std::true_type {};
+template <typename T>
+constexpr bool isIdColumnView = IsIdColumnView<ql::remove_cvref_t<T>>::value;
 
 // Read a column that was written by the serialization of `BasicIdColumnView`
 // without copying it. The returned view points into the buffer of the

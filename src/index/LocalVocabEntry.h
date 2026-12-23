@@ -45,6 +45,51 @@ namespace localVocabEntryDetail {
 inline constexpr ad_utility::IndexTag proxyTag = "LveIdProxy";
 using IdProxy = ad_utility::TypedIndex<IdBitRepresentation, proxyTag>;
 
+// An `IdProxy` that can be loaded and stored atomically, and can be copied
+// (see `ad_utility::CopyableAtomic`).
+//
+// NOTE: With the split layout, an `IdProxy` has 16 bytes, and a
+// `std::atomic` of that size is not lock-free everywhere (on Linux, each
+// access is a call to `libatomic`, which made the comparison of an `Id` with a
+// `LocalVocabEntry` expensive). The payload and the datatype are therefore
+// stored in two separate atomics. A `load` that runs concurrently to a `store`
+// of a different value may thus return a mix of the two values. This is fine
+// for the cache of `BasicLocalVocabEntry`, which only ever stores a single
+// value, and only reads it after the store is complete.
+class AtomicIdProxy {
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+  ad_utility::CopyableAtomic<IdBitRepresentation::PayloadType> payload_;
+  ad_utility::CopyableAtomic<IdBitRepresentation::DatatypeType> datatype_;
+#else
+  ad_utility::CopyableAtomic<IdProxy> proxy_;
+#endif
+
+ public:
+  AtomicIdProxy() = default;
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+  explicit AtomicIdProxy(IdProxy proxy)
+      : payload_{proxy.get().payload_}, datatype_{proxy.get().datatype()} {}
+  IdProxy load(std::memory_order order = std::memory_order_seq_cst) const {
+    return IdProxy::make(
+        IdBitRepresentation{datatype_.load(order), payload_.load(order)});
+  }
+  void store(IdProxy proxy,
+             std::memory_order order = std::memory_order_seq_cst) {
+    payload_.store(proxy.get().payload_, order);
+    datatype_.store(proxy.get().datatype(), order);
+  }
+#else
+  explicit AtomicIdProxy(IdProxy proxy) : proxy_{proxy} {}
+  IdProxy load(std::memory_order order = std::memory_order_seq_cst) const {
+    return proxy_.load(order);
+  }
+  void store(IdProxy proxy,
+             std::memory_order order = std::memory_order_seq_cst) {
+    proxy_.store(proxy, order);
+  }
+#endif
+};
+
 // The position of a word in the vocabulary, see
 // `BasicLocalVocabEntry::positionInVocab` below. Also defined outside of the
 // template for the same reason as `IdProxy`.
@@ -122,12 +167,9 @@ class alignas(16) BasicLocalVocabEntry : public LiteralOrIriT {
   // downside is, that in parallel code multiple threads might look up the
   // position concurrently, which wastes a bit of resources. However, we don't
   // consider this case to be likely.
-  // TODO<pas-kes> For the split layout `IdProxy` has 16 bytes, so these atomics
-  // are not lock-free everywhere (`libatomic` on Linux). Check the alternatives
-  // (once-pattern with plain fields, or separate atomics for datatype and
-  // payload).
-  mutable ad_utility::CopyableAtomic<IdProxy> lowerBoundInVocab_;
-  mutable ad_utility::CopyableAtomic<IdProxy> upperBoundInVocab_;
+  // The bounds are lock-free for both layouts of the `Id`, see `AtomicIdProxy`.
+  mutable localVocabEntryDetail::AtomicIdProxy lowerBoundInVocab_;
+  mutable localVocabEntryDetail::AtomicIdProxy upperBoundInVocab_;
   mutable ad_utility::CopyableAtomic<bool> positionInVocabKnown_ = false;
 
  protected:

@@ -7,6 +7,7 @@
 
 #include <gtest/gtest_prod.h>
 
+#include <optional>
 #include <vector>
 
 #include "engine/CallFixedSize.h"
@@ -263,6 +264,72 @@ class IndexNestedLoopJoin {
 
  private:
   FRIEND_TEST(IndexNestedLoopJoin, matchLeftStopsEarlyAndResumes);
+  FRIEND_TEST(IndexNestedLoopJoin, matchLeftWithUniformDatatypes);
+
+  // Like `ql::ranges::equal_range(begin, end, id)`, but with one three-way
+  // comparison per step instead of the two calls `*mid < id` and `id < *mid`,
+  // which GCC does not merge into one comparison of the bits.
+  //
+  // NOTE: The `Value` is an `Id`, or (with the split layout) the payload of an
+  // `Id` for a search in the payloads of a column, see `UniformDatatypes`.
+  template <typename It, typename Value>
+  static ql::ranges::subrange<It> equalRange(It begin, It end, Value id) {
+    auto count = end - begin;
+    while (count > 0) {
+      auto half = count / 2;
+      It mid = begin + half;
+      auto order = ql::compareThreeWay(*mid, id);
+      if (order < 0) {
+        begin = mid + 1;
+        count -= half + 1;
+      } else if (order > 0) {
+        count = half;
+      } else {
+        return {ql::ranges::lower_bound(begin, mid, id),
+                ql::ranges::upper_bound(mid + 1, begin + count, id)};
+      }
+    }
+    return {begin, begin};
+  }
+
+  // For each column of a table that `matchLeft` searches in (its `leftTable`):
+  // the datatype of the `Id`s of the column, if they all have the same
+  // datatype, and this is not the `LocalVocabIndex`. With the split layout,
+  // `matchLeft` then only has to search in the payloads of such a column
+  // (which are sorted wherever the `Id`s are sorted), and never has to read
+  // its datatypes. Without the split layout, this information is not needed.
+  //
+  // The datatypes are computed by `computeUniformDatatypes`, which reads the
+  // complete table once. As `matchLeft` is typically called many times with
+  // the same `leftTable` (once per block of a lazy input), it gets them as an
+  // argument. An empty `UniformDatatypes` is always correct.
+  struct UniformDatatypes {
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+    std::vector<std::optional<Id::DatatypeType>> datatypes_;
+#endif
+  };
+
+  // Compute the `UniformDatatypes` of all the columns of the `table`.
+  template <typename Table>
+  static UniformDatatypes computeUniformDatatypes(
+      [[maybe_unused]] const Table& table) {
+    UniformDatatypes result;
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+    static constexpr auto localVocab =
+        static_cast<Id::DatatypeType>(Datatype::LocalVocabIndex);
+    for (const auto& column : table.getColumns()) {
+      auto datatypes = column.rawDatatypes();
+      bool isUniform =
+          !datatypes.empty() && datatypes.front() != localVocab &&
+          ql::ranges::all_of(datatypes, [first = datatypes.front()](auto d) {
+            return d == first;
+          });
+      result.datatypes_.push_back(isUniform ? std::optional{datatypes.front()}
+                                            : std::nullopt);
+    }
+#endif
+    return result;
+  }
 
   // Check which entries in `rightTable` match entries in `leftTable`, and
   // write for the matching row indices on the left the value `true` into
@@ -278,23 +345,50 @@ class IndexNestedLoopJoin {
       T& matchTracker, IdTableView<JOIN_COLUMNS> leftTable,
       IdTableView<JOIN_COLUMNS> rightTable,
       const ad_utility::SharedCancellationHandle& cancellationHandle,
-      size_t beginIdx = 0) {
+      size_t beginIdx = 0,
+      [[maybe_unused]] const UniformDatatypes& uniformDatatypes = {}) {
     AD_CORRECTNESS_CHECK(beginIdx <= rightTable.size());
     auto leftColumns = leftTable.getColumns();
     size_t endIdx = rightTable.size();
     ad_utility::chunkedForLoop<ad_utility::CANCELLATION_CHECK_CHUNK_SIZE>(
         beginIdx, rightTable.size(),
-        [&matchTracker, &leftTable, &leftColumns, &rightTable, &endIdx](
-            size_t rightIdx, const auto& stopMatching) {
+        [&matchTracker, &leftTable, &leftColumns, &rightTable, &endIdx,
+         &uniformDatatypes](size_t rightIdx, const auto& stopMatching) {
           const auto& rightRow = rightTable[rightIdx];
           size_t leftOffset = 0;
           size_t leftSize = leftTable.size();
+          [[maybe_unused]] size_t columnIndex = 0;
           for (const auto& [rightId, leftCol] :
                ::ranges::views::zip(rightRow, leftColumns)) {
             AD_EXPENSIVE_CHECK(!rightId.isUndefined());
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+            // If all the `Id`s of the column have the same datatype, search
+            // in the payloads (see `UniformDatatypes`).
+            const auto& uniform = uniformDatatypes.datatypes_;
+            if (columnIndex < uniform.size() &&
+                uniform[columnIndex].has_value()) {
+              const Id id = rightId;
+              if (id.getDatatypeBits() != uniform[columnIndex].value()) {
+                leftSize = 0;
+                break;
+              }
+              const auto* payloads = leftCol.rawPayloads().data();
+              auto payloadRange = equalRange(payloads + leftOffset,
+                                             payloads + leftOffset + leftSize,
+                                             id.getPayloadBits());
+              leftSize = ql::ranges::size(payloadRange);
+              if (payloadRange.empty()) {
+                break;
+              }
+              leftOffset = payloadRange.begin() - payloads;
+              ++columnIndex;
+              continue;
+            }
+            ++columnIndex;
+#endif
             auto currentStart = leftCol.begin() + leftOffset;
-            auto subrange = ql::ranges::equal_range(
-                currentStart, currentStart + leftSize, rightId, std::less{});
+            auto subrange =
+                equalRange(currentStart, currentStart + leftSize, rightId);
             leftSize = ql::ranges::size(subrange);
             if (subrange.empty()) {
               break;
@@ -331,10 +425,12 @@ class IndexNestedLoopJoin {
              std::move(transformationFunc)](auto JOIN_COLUMNS) {
           auto rightTable = detail::toStaticView<JOIN_COLUMNS.value>(
               rightResult_->idTableView(), rightColumns);
+          auto uniformDatatypes = computeUniformDatatypes(rightTable);
           auto matchHelper =
               [rightTable = std::move(rightTable), leftColumns, JOIN_COLUMNS,
                transformationFunc = std::move(transformationFunc),
                rightResult = rightResult_,
+               uniformDatatypes = std::move(uniformDatatypes),
                cancellationHandle = cancellationHandle_](
                   auto&& idTable,
                   LocalVocab localVocab) -> Result::IdTableVocabPair {
@@ -343,7 +439,7 @@ class IndexNestedLoopJoin {
             matchLeft(
                 matchTracker, rightTable,
                 detail::toStaticView<JOIN_COLUMNS.value>(idTable, leftColumns),
-                cancellationHandle);
+                cancellationHandle, 0, uniformDatatypes);
             return transformationFunc(AD_FWD(idTable), std::move(localVocab),
                                       matchTracker.matchTracker_);
           };
@@ -382,11 +478,12 @@ class IndexNestedLoopJoin {
               static_cast<size_t>(JOIN_COLUMNS_PAR);
           auto leftTable = detail::toStaticView<JOIN_COLUMNS>(
               leftResult_->idTableView(), leftColumns);
-          auto matchHelper = [this, &matchTracker, &leftTable,
-                              &rightColumns](const auto& idTable) {
+          auto uniformDatatypes = computeUniformDatatypes(leftTable);
+          auto matchHelper = [this, &matchTracker, &leftTable, &rightColumns,
+                              &uniformDatatypes](const auto& idTable) {
             matchLeft(matchTracker, leftTable,
                       detail::toStaticView<JOIN_COLUMNS>(idTable, rightColumns),
-                      cancellationHandle_);
+                      cancellationHandle_, 0, uniformDatatypes);
           };
           if (rightResult_->isFullyMaterialized()) {
             matchHelper(rightResult_->idTableView());
@@ -427,8 +524,10 @@ class IndexNestedLoopJoin {
           // input or all of it) with the left rows to `result`. Each time
           // `matchLeft` stops because the `adder` is full, the pairs found so
           // far are written before the remaining right rows are matched.
+          auto uniformDatatypes = computeUniformDatatypes(leftTableView);
           auto addPairs = [leftTableView = std::move(leftTableView),
                            leftPermuted,
+                           uniformDatatypes = std::move(uniformDatatypes),
                            rightJoinColumns = joinColumnData.jcsRight(),
                            permutationRight = joinColumnData.permutationRight(),
                            cancellationHandle = cancellationHandle_](
@@ -440,8 +539,9 @@ class IndexNestedLoopJoin {
                 rightTable.asColumnSubsetView(permutationRight);
             size_t rightIdx = 0;
             while (rightIdx < rightTable.size()) {
-              rightIdx = matchLeft(adder, leftTableView, rightTableView,
-                                   cancellationHandle, rightIdx);
+              rightIdx =
+                  matchLeft(adder, leftTableView, rightTableView,
+                            cancellationHandle, rightIdx, uniformDatatypes);
               adder.materializeTables(result, leftPermuted, rightPermuted);
             }
           };

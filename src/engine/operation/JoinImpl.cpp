@@ -31,6 +31,9 @@
 #include "engine/operation/IndexScan.h"
 #include "engine/operation/Join.h"
 #include "engine/operation/Service.h"
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+#include "engine/idTable/splitLayout/IdColumnAlgorithms.h"
+#endif
 #include "global/Constants.h"
 #include "global/Id.h"
 #include "global/RuntimeParameters.h"
@@ -38,9 +41,11 @@
 #include "util/Algorithm.h"
 #include "util/Exception.h"
 #include "util/Iterators.h"
+#include "util/LexicographicLess.h"
 #include "util/Math.h"
 #include "util/Views.h"
 #include "util/joinAlgorithms/JoinAlgorithms.h"
+#include "util/joinAlgorithms/MultiColumnZipperJoin.h"
 
 using namespace qlever::joinHelpers;
 using namespace qlever::joinWithIndexScanHelpers;
@@ -593,9 +598,35 @@ void JoinImpl::join(const IdTableView<0>& a, const IdTableView<0>& b,
     auto findUndefB = [undefRangeB](auto&&...) {
       return ad_utility::IteratorRange{undefRangeB.first, undefRangeB.second};
     };
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+    // Fast path for the split layout: Without UNDEF values and without a large
+    // size difference of the inputs (in which case `joinColumnRanges` uses the
+    // galloping join), perform the join on the datatype bytes and payload
+    // words directly, which is much faster than comparing materialized `Id`s
+    // (`LocalVocabIndex` IDs are handled gracefully inside).
+    bool useGallopingJoin = a.size() / b.size() > GALLOP_THRESHOLD ||
+                            b.size() / a.size() > GALLOP_THRESHOLD;
+    if (!hasUndef && !useGallopingJoin) {
+      columnBasedIdTable::splitLayout::zipperJoinIdColumns(
+          joinColumnA, joinColumnB,
+          [&rowAdder](size_t indexA, size_t indexB) {
+            rowAdder.addRow(indexA, indexB);
+          },
+          [&rowAdder](size_t beginA, size_t endA, size_t beginB, size_t endB) {
+            rowAdder.addRows(ql::views::iota(beginA, endA),
+                             ql::views::iota(beginB, endB));
+          },
+          ad_utility::noop, cancellationCallback);
+    } else {
+      numOutOfOrder =
+          joinColumnRanges(joinColumnA, joinColumnB, ql::ranges::less{},
+                           hasUndef, findUndefA, findUndefB);
+    }
+#else
     numOutOfOrder =
         joinColumnRanges(joinColumnA, joinColumnB, ql::ranges::less{}, hasUndef,
                          findUndefA, findUndefB);
+#endif
     AD_CORRECTNESS_CHECK(numOutOfOrder == 0);
   } else {
     // For several join columns, compare the rows of the join columns
@@ -611,10 +642,36 @@ void JoinImpl::join(const IdTableView<0>& a, const IdTableView<0>& b,
       return ql::ranges::any_of(a.getColumn(colA), Id::isUndefinedL) ||
              ql::ranges::any_of(b.getColumn(colB), Id::isUndefinedL);
     });
-    numOutOfOrder = joinColumnRanges(
-        joinColumnsA, joinColumnsB, ql::ranges::lexicographical_compare,
-        hasUndef, ad_utility::findSmallerUndefRanges,
-        ad_utility::findSmallerUndefRanges);
+    // Without UNDEF values and without a large size difference of the inputs
+    // (in which case `joinColumnRanges` uses the galloping join), join the
+    // inputs column by column, which is much faster than comparing rows.
+    bool useGallopingJoin = a.size() / b.size() > GALLOP_THRESHOLD ||
+                            b.size() / a.size() > GALLOP_THRESHOLD;
+    if (!hasUndef && !useGallopingJoin) {
+      std::vector<ConstIdColumnRef> columnsA;
+      std::vector<ConstIdColumnRef> columnsB;
+      for (auto [colA, colB] : joinColumns) {
+        columnsA.push_back(a.getColumn(colA));
+        columnsB.push_back(b.getColumn(colB));
+      }
+      ad_utility::multiColumnZipperJoinWithoutUndef(
+          ql::span<const ConstIdColumnRef>{columnsA},
+          ql::span<const ConstIdColumnRef>{columnsB},
+          [&rowAdder](size_t beginA, size_t endA, size_t beginB, size_t endB) {
+            if (endA - beginA == 1 && endB - beginB == 1) {
+              rowAdder.addRow(beginA, beginB);
+            } else {
+              rowAdder.addRows(ql::views::iota(beginA, endA),
+                               ql::views::iota(beginB, endB));
+            }
+          },
+          cancellationCallback);
+    } else {
+      numOutOfOrder = joinColumnRanges(joinColumnsA, joinColumnsB,
+                                       ad_utility::lexicographicLess, hasUndef,
+                                       ad_utility::findSmallerUndefRanges,
+                                       ad_utility::findSmallerUndefRanges);
+    }
   }
   *result = std::move(rowAdder).resultTable();
   // If there were UNDEF values in the input, the result might be out of

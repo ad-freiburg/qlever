@@ -1,1 +1,2 @@
 addLinkAndDiscoverTest(JoinColumnMappingTest)
+addLinkAndDiscoverTest(MultiColumnZipperJoinTest)

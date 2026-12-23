@@ -482,7 +482,7 @@ void updateGraphMetadata(CompressedBlockMetadata& blockMetadata,
     graphs = computeDistinctGraphs(
         locatedTriples.getSortedView() |
             ql::views::filter(&LocatedTriple::insertOrDelete_) |
-            ql::views::transform([](const LocatedTriple& lt) {
+            ql::views::transform([](const LocatedTriple& lt) -> Id {
               return lt.triple_.ids().at(ADDITIONAL_COLUMN_GRAPH_ID);
             }),
         graphs.value());

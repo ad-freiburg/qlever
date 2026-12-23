@@ -92,6 +92,28 @@ struct ExtremumAggregationData {
     }
   }
 
+  // Add all the `ids` (a range of `Id`s) at once. The result is the same as
+  // that of calling `addValue` for each of them in order, but this function is
+  // much cheaper, because it directly compares the `Id`s.
+  template <typename Ids>
+  void addIds(const Ids& ids, const sparqlExpression::EvaluationContext* ctx) {
+    auto it = ql::ranges::begin(ids);
+    auto end = ql::ranges::end(ids);
+    if (it == end) {
+      return;
+    }
+    Id best = *it;
+    for (++it; it != end; ++it) {
+      Id id = *it;
+      int result = ctx->orderByComparator_.compare(id, best);
+      if (Comp == valueIdComparators::Comparison::LT ? result < 0
+                                                     : result > 0) {
+        best = id;
+      }
+    }
+    addValue(best, ctx);
+  }
+
   // _____________________________________________________________________________
   [[nodiscard]] ValueId calculateResult(
       [[maybe_unused]] const LocalVocabContext& context,

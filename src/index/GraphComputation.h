@@ -36,7 +36,15 @@ std::optional<std::vector<Id>> computeDistinctGraphs(
   // efficiency.
   std::array<Id, MAX_NUM_GRAPHS_STORED_IN_BLOCK_METADATA> graphs;
   ql::ranges::copy(preexistingGraphs, graphs.begin());
+  // The graph of the previous element. Most blocks consist of long runs of
+  // the same graph (very often of a single one), so comparing to the previous
+  // graph first skips the search in the `graphs` for almost all elements.
+  std::optional<Id::T> previousGraph;
   for (Id graph : idRange) {
+    if (previousGraph == graph.getBits()) {
+      continue;
+    }
+    previousGraph = graph.getBits();
     auto actualEnd = graphs.begin() + foundGraphs;
     if (ql::ranges::find(graphs.begin(), actualEnd, graph.getBits(),
                          Id::getBitsL) != actualEnd) {

@@ -17,10 +17,13 @@
 #include <vector>
 
 #include "backports/span.h"
+#include "backports/three_way_comparison.h"
 #include "engine/idTable/CompressedExternalIdTable.h"
 #include "engine/idTable/rowMajorSort/CompareIds.h"
 #include "global/Id.h"
+#include "index/BitwiseRowComparison.h"
 #include "index/ConstantsIndexBuilding.h"
+#include "util/CompilerExtensions.h"
 
 template <int i0, int i1, int i2, bool hasGraphColumn = true>
 struct SortTriple {
@@ -45,7 +48,7 @@ struct SortTriple {
 
   // comparison function
   template <typename T1, typename T2>
-  bool operator()(const T1& a, const T2& b) const {
+  AD_ALWAYS_INLINE bool operator()(const T1& a, const T2& b) const {
     if constexpr (!hasGraphColumn) {
       AD_EXPENSIVE_CHECK(a.size() >= 3 && b.size() >= 3);
     } else {
@@ -53,28 +56,20 @@ struct SortTriple {
                          b.size() >= ADDITIONAL_COLUMN_GRAPH_ID);
     }
     // Compare the bits of the columns `i0`, `i1`, `i2` (and of the graph
-    // column, if any) lexicographically via small arrays. The graph column is
-    // the last tie breaker, which is necessary to handle UPDATEs correctly.
+    // column, if any) lexicographically. The graph column is the last tie
+    // breaker, which is necessary to handle UPDATEs correctly.
     //
     // NOTE: During the index build there are no `Id`s of a local vocabulary,
     // so the bits order the `Id`s correctly, exactly like a chain of
-    // `compareWithoutLocalVocab` calls. Comparing the arrays is about as fast
-    // as such a chain with an early exit, see the note at `pickBitsOfColumns`
-    // in `CompressedRelationHelpersImpl.h`.
-    auto bits = [](const Id& id) {
-      AD_EXPENSIVE_CHECK(id.canBeComparedBitwise());
-      return id.getBits();
-    };
-    auto keys = [&bits](const auto& row) {
-      if constexpr (hasGraphColumn) {
-        return std::array<Id::T, 4>{bits(row[i0]), bits(row[i1]), bits(row[i2]),
-                                    bits(row[ADDITIONAL_COLUMN_GRAPH_ID])};
-      } else {
-        return std::array<Id::T, 3>{bits(row[i0]), bits(row[i1]),
-                                    bits(row[i2])};
-      }
-    };
-    return keys(a) < keys(b);
+    // `compareWithoutLocalVocab` calls, see `LessByBitsOfColumns` in
+    // `BitwiseRowComparison.h` for details.
+    using namespace qlever::bitwiseRowComparison;
+    if constexpr (hasGraphColumn) {
+      return LessByBitsOfColumns<i0, i1, i2, ADDITIONAL_COLUMN_GRAPH_ID>{}(a,
+                                                                           b);
+    } else {
+      return LessByBitsOfColumns<i0, i1, i2>{}(a, b);
+    }
   }
 };
 
@@ -109,14 +104,22 @@ struct SortByColumns {
   // Default constructor for template requirements.
   SortByColumns() = default;
 
+  // Compare all but the last column via `compareThreeWay`, which is a single
+  // comparison per column, while `!=` followed by `<` is two of them.
   template <typename T1, typename T2>
   bool operator()(const T1& a, const T2& b) const {
-    for (auto col : sortColumns_) {
-      if (a[col] != b[col]) {
-        return a[col] < b[col];
+    if (sortColumns_.empty()) {
+      return false;
+    }
+    for (size_t i = 0; i + 1 < sortColumns_.size(); ++i) {
+      const auto col = sortColumns_[i];
+      auto order = ql::compareThreeWay(a[col], b[col]);
+      if (order != 0) {
+        return order < 0;
       }
     }
-    return false;
+    const auto lastCol = sortColumns_.back();
+    return a[lastCol] < b[lastCol];
   }
 };
 

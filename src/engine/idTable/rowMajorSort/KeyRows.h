@@ -19,11 +19,13 @@
 #include <variant>
 
 #include "backports/algorithm.h"
+#include "backports/keywords.h"
 #include "backports/span.h"
 #include "engine/idTable/rowMajorSort/CompareIds.h"
 #include "engine/idTable/rowMajorSort/Parallelism.h"
 #include "global/Id.h"
 #include "util/Algorithm.h"
+#include "util/CompilerExtensions.h"
 #include "util/Exception.h"
 #include "util/Views.h"
 
@@ -45,15 +47,62 @@ namespace ad_utility::rowMajorSort {
 // the C++17 build, where the attribute might be ignored, this might waste 8
 // bytes per row, but the code is simpler than with a specialization for each
 // case.
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+// NOTE: With the split layout, an `Id` has 16 bytes including 7 bytes of
+// padding, so an array of `Id`s would almost double the size of a key row, and
+// thus the memory that the sort needs and moves around. The key row therefore
+// stores the payloads and the datatypes of its keys in two separate arrays,
+// exactly like the columns of an `IdTable` do.
+template <size_t NumKeys, bool WithIndex>
+struct KeyRow {
+  static constexpr bool withIndex = WithIndex;
+  std::array<Id::PayloadType, NumKeys> payloads_;
+  [[no_unique_address]] std::conditional_t<WithIndex, uint64_t, std::monostate>
+      rowIndex_;
+  std::array<Id::DatatypeType, NumKeys> datatypes_;
+
+  // Default construction of an uninitialized key row.
+  KeyRow() = default;
+
+  // Construct from the keys (and the index of the row).
+  QL_EXPLICIT(false) KeyRow(const std::array<Id, NumKeys>& keys) {
+    for (size_t k = 0; k < NumKeys; ++k) {
+      setKey(k, keys[k]);
+    }
+  }
+  KeyRow(const std::array<Id, NumKeys>& keys, uint64_t rowIndex)
+      : KeyRow{keys} {
+    rowIndex_ = rowIndex;
+  }
+
+  // Get and set the key with index `k`.
+  AD_ALWAYS_INLINE Id key(size_t k) const {
+    return Id::fromBits(datatypes_[k], payloads_[k]);
+  }
+  AD_ALWAYS_INLINE void setKey(size_t k, Id id) {
+    payloads_[k] = id.getPayloadBits();
+    datatypes_[k] = id.getDatatypeBits();
+  }
+};
+#if __cplusplus >= 202002L
+static_assert(sizeof(KeyRow<4, false>) == 40);
+static_assert(sizeof(KeyRow<4, true>) == 48);
+#endif
+#else
 template <size_t NumKeys, bool WithIndex>
 struct KeyRow {
   static constexpr bool withIndex = WithIndex;
   std::array<Id, NumKeys> keys_;
   [[no_unique_address]] std::conditional_t<WithIndex, uint64_t, std::monostate>
       rowIndex_;
+
+  // Get and set the key with index `k`.
+  AD_ALWAYS_INLINE Id key(size_t k) const { return keys_[k]; }
+  AD_ALWAYS_INLINE void setKey(size_t k, Id id) { keys_[k] = id; }
 };
 #if __cplusplus >= 202002L
 static_assert(sizeof(KeyRow<2, false>) == 2 * sizeof(Id));
+#endif
 #endif
 
 // Lexicographic comparison of the keys of two `KeyRow`s, each key compared by
@@ -75,7 +124,7 @@ struct LessKeyRow {
   bool operator()(const KeyRow<NumKeys, WithIndex>& a,
                   const KeyRow<NumKeys, WithIndex>& b) const {
     for (size_t k = 0; k < NumKeys; ++k) {
-      const auto order = compareId_(a.keys_[k], b.keys_[k]);
+      const auto order = compareId_(a.key(k), b.key(k));
       if (order != 0) {
         return order < 0;
       }
@@ -113,22 +162,63 @@ template <CopyDirection Direction, typename Row, typename Columns>
 void copyKeys(ql::span<Row> keyRows, Columns& columns,
               const Parallelism& parallelism) {
   constexpr bool toKeyRows = Direction == CopyDirection::ColumnsToKeyRows;
-  forRowRanges(keyRows.size(), parallelism,
-               [&keyRows, &columns](size_t begin, size_t end) {
-                 for (size_t i = begin; i < end; ++i) {
-                   auto& keyRow = keyRows[i];
-                   for (size_t k = 0; k < keyRow.keys_.size(); ++k) {
-                     if constexpr (toKeyRows) {
-                       keyRow.keys_[k] = columns[k][i];
-                     } else {
-                       columns[k][i] = keyRow.keys_[k];
-                     }
-                   }
-                   if constexpr (toKeyRows && Row::withIndex) {
-                     keyRow.rowIndex_ = i;
-                   }
-                 }
-               });
+  forRowRanges(
+      keyRows.size(), parallelism,
+      [&keyRows, &columns](size_t begin, size_t end) {
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+        // Copy between the raw arrays of the columns and the key
+        // rows, which is much cheaper than building an `Id` for each
+        // key.
+        //
+        // NOTE: The pointers to the arrays are copied to local
+        // variables first. The datatypes are single bytes, and a
+        // write of a byte may alias anything, so without the local
+        // copies the compiler has to reload all the pointers from
+        // the `columns` and the `keyRows` after each such write.
+        static constexpr size_t numKeys =
+            std::tuple_size_v<std::decay_t<Columns>>;
+        using Payload = std::conditional_t<toKeyRows, const Id::PayloadType,
+                                           Id::PayloadType>;
+        using Datatype = std::conditional_t<toKeyRows, const Id::DatatypeType,
+                                            Id::DatatypeType>;
+        std::array<Payload*, numKeys> payloads;
+        std::array<Datatype*, numKeys> datatypes;
+        for (size_t k = 0; k < numKeys; ++k) {
+          payloads[k] = columns[k].rawPayloads().data();
+          datatypes[k] = columns[k].rawDatatypes().data();
+        }
+        Row* const rows = keyRows.data();
+        for (size_t i = begin; i < end; ++i) {
+          auto& keyRow = rows[i];
+          for (size_t k = 0; k < numKeys; ++k) {
+            if constexpr (toKeyRows) {
+              keyRow.payloads_[k] = payloads[k][i];
+              keyRow.datatypes_[k] = datatypes[k][i];
+            } else {
+              payloads[k][i] = keyRow.payloads_[k];
+              datatypes[k][i] = keyRow.datatypes_[k];
+            }
+          }
+          if constexpr (toKeyRows && Row::withIndex) {
+            keyRow.rowIndex_ = i;
+          }
+        }
+#else
+        for (size_t i = begin; i < end; ++i) {
+          auto& keyRow = keyRows[i];
+          for (size_t k = 0; k < columns.size(); ++k) {
+            if constexpr (toKeyRows) {
+              keyRow.setKey(k, columns[k][i]);
+            } else {
+              columns[k][i] = keyRow.key(k);
+            }
+          }
+          if constexpr (toKeyRows && Row::withIndex) {
+            keyRow.rowIndex_ = i;
+          }
+        }
+#endif
+      });
 }
 }  // namespace detail
 
@@ -168,6 +258,30 @@ template <size_t NumKeys, typename Column>
 void permuteColumn(ql::span<const KeyRow<NumKeys, true>> keyRows,
                    Column&& column, ql::span<Id> columnBuffer,
                    const Parallelism& parallelism) {
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+  // Permute the two arrays of the column one after the other, each of them via
+  // the `columnBuffer`, which is large enough for either of them.
+  auto permuteArray = [&keyRows, &columnBuffer, &parallelism](auto array) {
+    using T = typename decltype(array)::value_type;
+    static_assert(sizeof(T) <= sizeof(Id) && alignof(T) <= alignof(Id));
+    T* buffer = reinterpret_cast<T*>(columnBuffer.data());
+    // NOTE: The pointers are captured by value, see the note in `copyKeys`.
+    forRowRanges(keyRows.size(), parallelism,
+                 [rows = keyRows.data(), source = array.data(), buffer](
+                     size_t begin, size_t end) {
+                   for (size_t i = begin; i < end; ++i) {
+                     buffer[i] = source[rows[i].rowIndex_];
+                   }
+                 });
+    forRowRanges(keyRows.size(), parallelism,
+                 [&array, buffer](size_t begin, size_t end) {
+                   std::copy(buffer + begin, buffer + end,
+                             array.begin() + begin);
+                 });
+  };
+  permuteArray(column.rawPayloads());
+  permuteArray(column.rawDatatypes());
+#else
   forRowRanges(keyRows.size(), parallelism,
                [&keyRows, &column, &columnBuffer](size_t begin, size_t end) {
                  for (size_t i = begin; i < end; ++i) {
@@ -181,6 +295,7 @@ void permuteColumn(ql::span<const KeyRow<NumKeys, true>> keyRows,
                  std::copy(columnBuffer.begin() + begin,
                            columnBuffer.begin() + end, column.begin() + begin);
                });
+#endif
 }
 
 // Permute the columns of the `table` that are not among the `keyColumns`
