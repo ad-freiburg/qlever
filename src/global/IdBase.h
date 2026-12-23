@@ -362,13 +362,13 @@ class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
                                                        const Derived& right) {
     return !ReadMixin::isLess(left, right);
   }
-  friend QL_CONSTEXPR bool operator==(const Derived& left,
-                                      const Derived& right) {
+  AD_ALWAYS_INLINE friend QL_CONSTEXPR bool operator==(const Derived& left,
+                                                       const Derived& right) {
     return ReadMixin::isEqual(left, right);
   }
 
-  friend QL_CONSTEXPR bool operator!=(const Derived& left,
-                                      const Derived& right) {
+  AD_ALWAYS_INLINE friend QL_CONSTEXPR bool operator!=(const Derived& left,
+                                                       const Derived& right) {
     return !(left == right);
   }
 

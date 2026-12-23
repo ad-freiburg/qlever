@@ -62,35 +62,6 @@ auto idToStringAndType(Id id, EvaluationContextPtr context) {
 }  // namespace
 
 // _____________________________________________________________________________
-NumericValue NumericValueGetter::operator()(
-    ValueId id, const sparqlExpression::EvaluationContext*) const {
-  switch (id.getDatatype()) {  // LCOV_EXCL_BR_LINE
-    case Datatype::Double:
-      return id.getDouble();
-    case Datatype::Int:
-      return id.getInt();
-    case Datatype::Bool:
-      // TODO<joka921> Check in the specification what the correct behavior is
-      // here. They probably should be UNDEF as soon as we have conversion
-      // functions.
-      return static_cast<int64_t>(id.getBool());
-    case Datatype::Undefined:
-    case Datatype::EncodedVal:
-    case Datatype::VocabIndex:
-    case Datatype::LocalVocabIndex:
-    case Datatype::TextRecordIndex:
-    case Datatype::WordVocabIndex:
-    case Datatype::Date:
-    case Datatype::GeoPoint:
-    case Datatype::TripleTermIndex:
-    case Datatype::BlankNodeIndex:
-    case Datatype::SecondaryVocabIndex:
-      return NotNumeric{};
-  }
-  AD_FAIL();  // LCOV_EXCL_LINE
-}  // LCOV_EXCL_LINE
-
-// _____________________________________________________________________________
 NumericOrDateValue NumericOrDateValueGetter::operator()(
     ValueId id, const sparqlExpression::EvaluationContext*) const {
   switch (id.getDatatype()) {  // LCOV_EXCL_BR_LINE
@@ -298,15 +269,6 @@ std::optional<std::string> LiteralFromIdGetter::operator()(
   } else {
     return std::nullopt;
   }
-}
-
-// _____________________________________________________________________________
-bool IsValidValueGetter::operator()(
-    ValueId id, [[maybe_unused]] const EvaluationContext* context) const {
-  // Every knowledge base value that is bound converts to "True"
-  // TODO<joka921> check for the correct semantics of the error handling and
-  // implement it in a further version.
-  return id != ValueId::makeUndefined();
 }
 
 // _____________________________________________________________________________

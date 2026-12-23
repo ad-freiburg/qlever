@@ -804,6 +804,12 @@ size_t GroupByImpl::searchBlockBoundaries(const T& onBlockChange,
                                           GroupBlock& currentGroupBlock) const {
   size_t blockStart = 0;
 
+  // Without group columns (implicit GROUP BY) the whole input is a single
+  // group, so there are no boundaries to search for.
+  if (currentGroupBlock.empty()) {
+    return blockStart;
+  }
+
 #ifdef QLEVER_USE_SPLIT_LAYOUT
   // Fast path for the split layout and a single group column that contains no
   // `LocalVocabIndex` IDs (those don't compare bitwise): find the group

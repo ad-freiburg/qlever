@@ -17,7 +17,6 @@
 
 #include <algorithm>
 #include <numeric>
-#include <range/v3/view/chunk_by.hpp>
 
 #include "backports/functional.h"
 #include "engine/idTable/IdColumnByteIO.h"
@@ -32,6 +31,9 @@
 #include "util/Views.h"
 #include "util/compressionUsingZstd/ZstdWrapper.h"
 #include "util/views/AsyncTransformView.h"
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+#include "engine/idTable/splitLayout/IdColumnAlgorithms.h"
+#endif
 
 using namespace std::chrono_literals;
 
@@ -758,11 +760,57 @@ IdTable CompressedRelationReader::getDistinctColIdsAndCounts(
       locatedTriplesPerBlock, std::move(executor), ColumnIndices{0},
       [this](const DecompressedBlock& block) {
         IdTableStatic<2> runs(allocator_);
-        for (auto run :
-             ::ranges::views::chunk_by(block.getColumn(0), std::equal_to{})) {
-          runs.push_back({run.front(), Id::makeFromInt(static_cast<int64_t>(
-                                           ::ranges::distance(run)))});
+        auto column = block.getColumn(0);
+        const size_t numRows = column.size();
+        if (numRows == 0) {
+          return runs;
         }
+        // Write the runs directly into the columns of `runs`, which are first
+        // made large enough for the worst case (each row is its own run). This
+        // is much cheaper than appending the runs one by one, in particular
+        // when most of the runs are short.
+        runs.resize(numRows);
+        decltype(auto) colIds = runs.getColumn(0);
+        decltype(auto) counts = runs.getColumn(1);
+        size_t numRuns = 0;
+        size_t runStart = 0;
+        // Call `isNewRun(i)` for each row `i > 0`, it has to return whether
+        // the `colId` of this row differs from the one of the previous row.
+        auto computeRuns = [&column, &colIds, &counts, &numRuns, &runStart,
+                            numRows](const auto& isNewRun) {
+          auto addRun = [&column, &colIds, &counts, &numRuns,
+                         &runStart](size_t runEnd) {
+            colIds[numRuns] = column[runStart];
+            counts[numRuns] =
+                Id::makeFromInt(static_cast<int64_t>(runEnd - runStart));
+            ++numRuns;
+            runStart = runEnd;
+          };
+          for (size_t i = 1; i < numRows; ++i) {
+            if (isNewRun(i)) {
+              addRun(i);
+            }
+          }
+          addRun(numRows);
+        };
+#ifdef QLEVER_USE_SPLIT_LAYOUT
+        // Without `LocalVocabIndex` IDs (which can only stem from delta
+        // triples), two IDs are equal iff their payloads and datatypes are.
+        auto datatypes = column.rawDatatypes();
+        auto payloads = column.rawPayloads();
+        if (!columnBasedIdTable::splitLayout::containsLocalVocabDatatype(
+                datatypes)) {
+          computeRuns([&datatypes, &payloads](size_t i) {
+            return payloads[i] != payloads[i - 1] ||
+                   datatypes[i] != datatypes[i - 1];
+          });
+          runs.resize(numRuns);
+          return runs;
+        }
+#endif
+        computeRuns(
+            [&column](size_t i) { return Id{column[i]} != Id{column[i - 1]}; });
+        runs.resize(numRuns);
         return runs;
       });
 
