@@ -264,8 +264,10 @@ TEST(SparqlParser, InvalidTripleTermGrammar) {
   }
 }
 
-// Test that a syntactically valid triple term in a `WHERE` pattern or in a
-// `CONSTRUCT` template is rejected with a `NotSupportedException`.
+// Test that a syntactically valid triple term is rejected with a
+// `NotSupportedException`, except as the object of a `WHERE` triple pattern
+// with only IRIs and variables as its components (see
+// `TripleTermObjectPatterns`).
 TEST(SparqlParser, TripleTermTranslationNotSupported) {
   for (const std::string input :
        {"<<(?subject <predicate> <object>)>>", "<<( <s> a ?o )>>",
@@ -278,9 +280,6 @@ TEST(SparqlParser, TripleTermTranslationNotSupported) {
     AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(parse<&Parser::varOrTerm>(input),
                                           fails, NotSupportedException);
     AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
-        parse<&Parser::query>("SELECT * WHERE { ?s <p> " + input + " }"), fails,
-        NotSupportedException);
-    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
         parse<&Parser::query>("SELECT * WHERE { " + input + " <p> ?o }"), fails,
         NotSupportedException);
     AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
@@ -288,22 +287,41 @@ TEST(SparqlParser, TripleTermTranslationNotSupported) {
                               " } WHERE { ?s <p> ?o }"),
         fails, NotSupportedException);
   }
+  // As the object of a `WHERE` triple pattern, a triple term with a blank
+  // node, a literal, or a nested triple term as a component is still rejected.
+  for (const auto* term :
+       {"<<( _:s ?p <o> )>>", "<<( ?s <p> 42 )>>",
+        "<<( ?s <p> <<( ?a <b> ?c )>> )>>", "<<( _:s ?p \"object\" )>>",
+        "<<( <<(?s <p> ?o)>> <p> ?o )>>"}) {
+    SCOPED_TRACE(term);
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+        parse<&Parser::query>(
+            absl::StrCat("SELECT * { ?r <link> ", term, " }")),
+        testing::HasSubstr("currently not supported"), NotSupportedException);
+  }
+}
+
+// Test that object triple-term patterns parse with fixed and variable
+// components.
+TEST(SparqlParser, TripleTermObjectPatterns) {
+  auto query = parse<&Parser::query>(
+      "SELECT * { ?r ?link <<( ?s a ?s )>>, <<( <s> ?p <o> )>> }");
+  EXPECT_THAT(
+      query.resultOfParse_.selectClause().getSelectedVariablesAsStrings(),
+      testing::UnorderedElementsAre("?r", "?link", "?s", "?p"));
 }
 
 // Test that the SPARQL 1.2 forms for reified triples, annotations and triple
 // terms are parsed without a syntax error and then rejected by the visitor
-// with a `NotSupportedException`. The form `< < ... > >` is not valid SPARQL
-// 1.2, but accepted by our grammar (see the comment for `reifiedTriple` in
-// `SparqlAutomatic.g4`).
+// with a `NotSupportedException` (except for the forms that are rewritten, see
+// `TripleTermObjectPatterns` and `ReifiedTripleShorthand`).
 TEST(SparqlParser, ReificationGrammar) {
   for (const std::string input :
-       {"SELECT * WHERE { <<?s ?p ?o>> . }",
-        "SELECT * WHERE { << <s> a true ~ ?r >> <q>/<r> ?v }",
+       {"SELECT * WHERE { << <s> a true ~ ?r >> <q>/<r> ?v }",
         "SELECT * WHERE { ?s <q> << _:b <p> \"literal\" ~ <r> >> }",
         "SELECT * WHERE { ?s <p> ( << ?a <b> ?c >> ) }",
         "SELECT * WHERE { << <<?s <p> 42>> <q> <<(?a <b> ?c)>> ~ >> }",
         "SELECT * WHERE { <<(?s <p> ?o)>> <q> << ?a <b> <<?c <d> ?e>> >> }",
-        "SELECT * WHERE { < < ?s <p> ?o > > }",
         "SELECT * WHERE { ?s <p> ?o ~ _:r {| <q>/<r> ?v |} ~ }",
         "SELECT * WHERE { ?s <p> ?o ; <q> ?v {| <r>/<t> ?a |} }",
         "CONSTRUCT { <<?s <p> ?o>> } WHERE { ?s <p> ?o }",
@@ -318,6 +336,39 @@ TEST(SparqlParser, ReificationGrammar) {
     EXPECT_EQ(parser.parser_.getNumberOfSyntaxErrors(), 0);
     AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
         parse<&Parser::query>(input),
+        testing::HasSubstr("currently not supported by QLever"),
+        NotSupportedException);
+  }
+}
+
+// Test that the reified triple `<< s p o >>` as the subject of a `WHERE` triple
+// pattern, without an explicit reifier and with only variables and IRIs as its
+// components, is rewritten, and that its generated variables are not selected
+// by `SELECT *`. The form `< < ... > >` is not valid SPARQL 1.2, but accepted
+// by our grammar (see the comment for `reifiedTriple` in `SparqlAutomatic.g4`).
+TEST(SparqlParser, ReifiedTripleShorthand) {
+  using ::testing::UnorderedElementsAre;
+  auto selected = [](const std::string& input) {
+    SCOPED_TRACE(input);
+    return parse<&Parser::query>(input)
+        .resultOfParse_.selectClause()
+        .getSelectedVariablesAsStrings();
+  };
+  EXPECT_THAT(selected("SELECT * WHERE { <<?s ?p ?o>> . }"),
+              UnorderedElementsAre("?s", "?p", "?o"));
+  EXPECT_THAT(selected("SELECT * WHERE { < < ?s <p> ?o > > }"),
+              UnorderedElementsAre("?s", "?o"));
+  EXPECT_THAT(selected("SELECT * { << ?s <p> ?o >> <source> ?x ; a <A> }"),
+              UnorderedElementsAre("?s", "?o", "?x"));
+
+  // A component that is neither a variable nor an IRI is not supported yet.
+  for (const std::string body :
+       {"<< ?s <p> 42 >> <q> ?x", "<< _:b <p> ?o >> <q> ?x",
+        "<< <<?a <b> ?c>> <p> ?o >> <q> ?x",
+        "<< ?s <p> <<(?a <b> ?c)>> >> <q> ?x"}) {
+    SCOPED_TRACE(body);
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+        parse<&Parser::query>("SELECT * WHERE { " + body + " }"),
         testing::HasSubstr("currently not supported by QLever"),
         NotSupportedException);
   }
