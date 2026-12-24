@@ -2321,9 +2321,6 @@ void Visitor::setMatchingWordAndScoreVisibleIfPresent(
 // ___________________________________________________________________________
 std::vector<TripleWithPropertyPath> Visitor::visit(
     Parser::TriplesSameSubjectPathContext* ctx) {
-  if (auto* block = ctx->reifiedTripleBlockPath()) {
-    reportNotSupported(block->reifiedTriple(), "Reified triples are");
-  }
   /*
   // If a triple `?var ql:contains-word "words"` or `?var ql:contains-entity
   // <entity>` is contained in the query, then the variable `?ql_textscore_var`
@@ -2387,6 +2384,16 @@ std::vector<TripleWithPropertyPath> Visitor::visit(
     auto [tuples, triples] = visit(ctx->propertyListPathNotEmpty());
     return assembleResult(std::move(triples), std::move(subject),
                           std::move(tuples), {});
+  } else if (auto* block = ctx->reifiedTripleBlockPath()) {
+    // The predicates and objects of `<< s p o >> :p :o` refer to the reifier.
+    auto [reifier, result] = rewriteReifiedTriple(block->reifiedTriple());
+    auto additionalTriples = visit(block->propertyListPath());
+    if (additionalTriples.has_value()) {
+      auto& [tuples, triples] = additionalTriples.value();
+      return assembleResult(std::move(result), std::move(reifier),
+                            std::move(tuples), std::move(triples));
+    }
+    return assembleResult(std::move(result), std::move(reifier), {}, {});
   } else {
     AD_CORRECTNESS_CHECK(ctx->triplesNodePath());
     auto [subject, result] = visit(ctx->triplesNodePath());
@@ -2712,12 +2719,72 @@ SubjectOrObjectAndTriples Visitor::visit(Parser::GraphNodeContext* ctx) {
 }
 
 // ____________________________________________________________________________________
+template <typename SubjectContext, typename ObjectContext>
+Visitor::SubjectOrObjectAndPathTriples Visitor::rewriteTripleTermComponents(
+    SubjectContext* subject, Parser::VerbContext* verb, ObjectContext* object,
+    const antlr4::ParserRuleContext* unsupportedCtx, std::string_view feature) {
+  auto component = [this, unsupportedCtx, feature](auto* node) -> GraphTerm {
+    if (node->var()) {
+      return visit(node->var());
+    }
+    if (node->iri()) {
+      return visit(node->iri());
+    }
+    reportNotSupported(unsupportedCtx, std::string{feature});
+  };
+  // The colon is illegal in SPARQL variable names. Keep the internal
+  // prefix so the variable is omitted from SELECT *.
+  Variable id{absl::StrCat(getNewInternalVariable().name(), ":tt"), false};
+  auto predicate = [](std::string_view iri) {
+    return PropertyPath::fromIri(Iri::fromIriref(iri));
+  };
+  return {id,
+          {{id, predicate(TRIPLE_TERM_SUBJECT_PREDICATE), component(subject)},
+           {id, predicate(TRIPLE_TERM_PREDICATE_PREDICATE), visit(verb)},
+           {id, predicate(TRIPLE_TERM_OBJECT_PREDICATE), component(object)}}};
+}
+
+// ____________________________________________________________________________________
+Visitor::SubjectOrObjectAndPathTriples Visitor::rewriteReifiedTriple(
+    Parser::ReifiedTripleContext* ctx) {
+  // TODO<Prashanth0703> Support an explicit reifier (`~ ?r` or `~ <r>`).
+  if (ctx->reifier()) {
+    reportNotSupported(ctx, "Reified triples with an explicit reifier are");
+  }
+  if (isInsideRemoteService_) {
+    reportNotSupported(ctx, "Reified triples inside a SERVICE are");
+  }
+  // The reified triple `<< s p o >>` stands for a reifier `?r` with
+  // `?r rdf:reifies <<( s p o )>>`, which does not assert `s p o`.
+  auto [tripleTerm, triples] = rewriteTripleTermComponents(
+      ctx->reifiedTripleSubject(), ctx->verb(), ctx->reifiedTripleObject(), ctx,
+      "Reified triples with a component that is neither a variable nor an "
+      "IRI are");
+  // See `rewriteTripleTermComponents` for the name.
+  Variable reifier{absl::StrCat(getNewInternalVariable().name(), ":r"), false};
+  triples.insert(triples.begin(),
+                 {reifier,
+                  PropertyPath::fromIri(Iri::fromIriref(
+                      absl::StrCat("<", RDF_PREFIX, "reifies>"))),
+                  std::move(tripleTerm)});
+  return {std::move(reifier), std::move(triples)};
+}
+
+// ____________________________________________________________________________________
 SubjectOrObjectAndPathTriples Visitor::visit(
     Parser::GraphNodePathContext* ctx) {
   if (const auto* triple = ctx->reifiedTriple()) {
     reportNotSupported(triple, "Reified triples are");
   }
   if (ctx->varOrTerm()) {
+    if (auto* term = ctx->varOrTerm()->tripleTerm()) {
+      if (isInsideRemoteService_) {
+        return {visit(static_cast<const Parser::TripleTermContext*>(term)), {}};
+      }
+      return rewriteTripleTermComponents(
+          term->tripleTermSubject(), term->verb(), term->tripleTermObject(),
+          term, "The triple-term syntax <<( ... )>> is");
+    }
     return {visit(ctx->varOrTerm()), {}};
   } else {
     AD_CORRECTNESS_CHECK(ctx->triplesNodePath());
@@ -2733,8 +2800,14 @@ GraphTerm Visitor::visit(Parser::VarOrTermContext* ctx) {
 
 // ____________________________________________________________________________________
 GraphTerm Visitor::visit(const Parser::TripleTermContext* ctx) {
+  // A triple term as the object of a `WHERE` triple pattern, with only IRIs
+  // and variables as its components, is rewritten to the `ql:tt-*` triples
+  // (see `visit(Parser::GraphNodePathContext*)`). This function is only
+  // reached for the remaining forms.
   // TODO<Prashanth0703> Translate the triple term once `GraphTerm` can
-  // represent one. A triple term in a pattern only matches a triple term in
+  // represent one (in `CONSTRUCT` templates, in updates, and inside a remote
+  // `SERVICE`), and support blank nodes, literals, and nested triple terms as
+  // its components. A triple term in a pattern only matches a triple term in
   // the data, it does not assert the contained triple. A triple term in the
   // subject position never matches, because an RDF triple cannot have a
   // triple term as its subject (SPARQL 1.2, definition of a triple pattern).
