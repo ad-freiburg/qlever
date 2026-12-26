@@ -186,6 +186,23 @@ class DeltaTriples {
   TriplesSets<false> triplesSetsNormal_;
   TriplesSets<true> triplesSetsInternal_;
 
+  // A change to one of the four sets of triples above: the `triples_` were
+  // added to the set (`addedOrErased_` is true) or erased from it. The set is
+  // that of the inserted triples (`insertedOrDeleted_` is true) or that of the
+  // deleted triples, and that of the internal triples (`isInternal_` is true)
+  // or that of the normal ones.
+  struct TriplesSetChange {
+    bool isInternal_;
+    bool insertedOrDeleted_;
+    bool addedOrErased_;
+    Triples triples_;
+  };
+
+  // The changes to the sets of triples since the last call of `startUndoLog`,
+  // in the order in which they were made. If no undo log is active (which is
+  // the default), the changes are not recorded.
+  std::optional<std::vector<TriplesSetChange>> undoLog_;
+
  public:
   // Construct for given index.
   explicit DeltaTriples(const Index& index);
@@ -372,6 +389,27 @@ class DeltaTriples {
       LocalVocab& localVocab, const IndexImpl& index);
 #endif
 
+  // Start an undo log. Until the next call of `discardUndoLog` or `rollback`,
+  // all changes to the sets of inserted and deleted triples are recorded.
+  void startUndoLog();
+
+  // Stop recording changes and forget the recorded ones.
+  void discardUndoLog();
+
+  // Restore the delta triples to their state at the last call of
+  // `startUndoLog`, and discard the undo log. The located triples of that state
+  // have to be provided as `stateBefore`.
+  //
+  // NOTE: Entries that were added to the `localVocab_` in the meantime and new
+  // blank nodes are kept. No triple refers to them anymore, so they cost a
+  // little memory, but are harmless otherwise.
+  void rollback(const LocatedTriplesState& stateBefore);
+
+  // Record the given change to one of the sets of triples in the undo log (see
+  // `TriplesSetChange` for the arguments). Do nothing if no undo log is active.
+  void recordInUndoLog(bool isInternal, bool insertedOrDeleted,
+                       bool addedOrErased, Triples triples);
+
   // Call `consolidateAll()` iff `consolidate` is `Consolidate::Yes`. Used by
   // the insert/delete functions to implement their `consolidate` template
   // parameter.
@@ -505,6 +543,11 @@ class DeltaTriplesManager {
   // serialized, and each call to `getCurrentSnapshot` will either return the
   // snapshot before or after a modification, but never one of an ongoing
   // modification.
+  //
+  // NOTE: A call either takes effect as a whole or not at all. If `function` or
+  // one of the steps after it (updating the metadata, writing to disk) throws,
+  // the `DeltaTriples` are rolled back to their state before the call, and the
+  // exception is rethrown.
   template <typename ReturnType>
   ReturnType modify(const std::function<ReturnType(DeltaTriples&)>& function,
                     bool writeToDiskAfterRequest = true,
