@@ -18,6 +18,7 @@
 #include "engine/operation/Sort.h"
 #include "engine/operation/StripColumns.h"
 #include "engine/operation/Union.h"
+#include "util/ParseException.h"
 
 using namespace ad_utility::testing;
 
@@ -36,7 +37,8 @@ TEST(QueryExecutionTree, getVariableColumn) {
 }
 
 // Test that a tree that is deeper than `query-execution-tree-max-depth` cannot
-// be constructed (the recursion over a much deeper tree overflows the stack).
+// be constructed (the recursion over a much deeper tree overflows the stack),
+// and that the exception has the type that the server reports as HTTP 400.
 TEST(QueryExecutionTree, depthLimit) {
   using Vars = std::vector<std::optional<Variable>>;
   auto* qec = ad_utility::testing::getQec();
@@ -58,10 +60,12 @@ TEST(QueryExecutionTree, depthLimit) {
   // The depth of a tree is determined by its deepest child.
   EXPECT_NO_THROW(
       ad_utility::makeExecutionTree<Union>(qec, makeLeaf(), makeLeaf()));
-  AD_EXPECT_THROW_WITH_MESSAGE(
-      ad_utility::makeExecutionTree<Union>(qec, tree, makeLeaf()), tooDeep);
-  AD_EXPECT_THROW_WITH_MESSAGE(
-      ad_utility::makeExecutionTree<Union>(qec, makeLeaf(), tree), tooDeep);
+  AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+      ad_utility::makeExecutionTree<Union>(qec, tree, makeLeaf()), tooDeep,
+      InvalidSparqlQueryException);
+  AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+      ad_utility::makeExecutionTree<Union>(qec, makeLeaf(), tree), tooDeep,
+      InvalidSparqlQueryException);
 }
 
 // _____________________________________________________________________________
