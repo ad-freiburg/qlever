@@ -1271,7 +1271,7 @@ void Visitor::selectExistsVariables(SparqlFilter& filter) const {
 // _____________________________________________________________________________
 GraphPattern Visitor::visit(Parser::GroupGraphPatternContext* ctx) {
   GraphPattern pattern{allocator()};
-  OperandChainGuard nestingGuard{&groupNestingDepth_, 1};
+  CounterGuard nestingGuard{&groupNestingDepth_, 1};
   maxGroupNestingDepth_ = std::max(maxGroupNestingDepth_, groupNestingDepth_);
 
   // The triples inside a group belong to a basic graph pattern of their own,
@@ -1910,12 +1910,16 @@ ParsedQuery::GraphPattern Visitor::visitSoleInclude(
   // The group of the `INCLUDE` is replaced by the pattern, so the outermost
   // group of the pattern is not an additional level.
   size_t depthWithPattern = groupNestingDepth_ - 1 + depthOfPattern;
-  if (depthWithPattern > MAX_SPARQL_NESTING_DEPTH) {
+  if (auto maxDepth =
+          getRuntimeParameter<&RuntimeParameters::sparqlMaxNestingDepth_>();
+      depthWithPattern > maxDepth) {
     reportError(includeCtx,
                 absl::StrCat("With the named subquery \"", name,
                              "\" included, the nesting of group graph "
                              "patterns is deeper than the maximum of ",
-                             MAX_SPARQL_NESTING_DEPTH, " levels"));
+                             maxDepth,
+                             " levels. The maximum can be changed with the "
+                             "runtime parameter `sparql-max-nesting-depth`"));
   }
   maxGroupNestingDepth_ = std::max(maxGroupNestingDepth_, depthWithPattern);
   ql::ranges::for_each(visibleVariables, [this](const Variable& variable) {
@@ -2092,13 +2096,20 @@ GraphPatternOperation Visitor::visit(
   // deep, see below. The planner and the query execution recurse over it.
   size_t numOperands = ctx->groupGraphPattern().size();
   size_t numAdded = numOperands > 1 ? numOperands : 0;
-  if (numUnionOperandsOnPath_ + numAdded > MAX_QUERY_EXECUTION_TREE_DEPTH) {
-    reportError(ctx, absl::StrCat("A chain of `UNION`s, together with the "
-                                  "chains of `UNION`s around it, has more "
-                                  "than the maximum of ",
-                                  MAX_QUERY_EXECUTION_TREE_DEPTH, " operands"));
+  if (numAdded > 0) {
+    auto maxOperands =
+        getRuntimeParameter<&RuntimeParameters::queryExecutionTreeMaxDepth_>();
+    if (numUnionOperandsOnPath_ + numAdded > maxOperands) {
+      reportError(
+          ctx, absl::StrCat("A chain of `UNION`s, together with the chains of "
+                            "`UNION`s around it, has more than the maximum of ",
+                            maxOperands,
+                            " operands. The maximum can be changed with the "
+                            "runtime parameter "
+                            "`query-execution-tree-max-depth`"));
+    }
   }
-  OperandChainGuard chainGuard{&numUnionOperandsOnPath_, numAdded};
+  CounterGuard chainGuard{&numUnionOperandsOnPath_, numAdded};
   auto children = visitVector(ctx->groupGraphPattern());
   if (children.size() > 1) {
     // https://en.cppreference.com/w/cpp/algorithm/accumulate
@@ -2789,18 +2800,23 @@ GraphTerm Visitor::visit(Parser::GraphTermContext* ctx) {
 }
 
 // ____________________________________________________________________________________
-Visitor::OperandChainGuard Visitor::limitOperandChain(
+Visitor::CounterGuard Visitor::limitOperandChain(
     const antlr4::ParserRuleContext* ctx, size_t numOperands) {
   // A single operand is not a chain and adds no level.
   size_t numAdded = numOperands > 1 ? numOperands : 0;
-  if (numOperandsOnExpressionPath_ + numAdded >
-      MAX_SPARQL_OPERANDS_ON_EXPRESSION_PATH) {
-    reportError(
-        ctx, absl::StrCat(
-                 "An expression has chains of binary operators (`||`, "
-                 "`&&`, `+`, `-`, `*`, `/`) with more than the maximum "
-                 "of ",
-                 MAX_SPARQL_OPERANDS_ON_EXPRESSION_PATH, " operands in total"));
+  if (numAdded > 0) {
+    auto maxOperands = getRuntimeParameter<
+        &RuntimeParameters::sparqlMaxOperandsPerExpression_>();
+    if (numOperandsOnExpressionPath_ + numAdded > maxOperands) {
+      reportError(
+          ctx, absl::StrCat("An expression has chains of binary operators "
+                            "(`||`, `&&`, `+`, `-`, `*`, `/`) with more than "
+                            "the maximum of ",
+                            maxOperands,
+                            " operands in total. The maximum can be changed "
+                            "with the runtime parameter "
+                            "`sparql-max-operands-per-expression`"));
+    }
   }
   return {&numOperandsOnExpressionPath_, numAdded};
 }

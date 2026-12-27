@@ -1415,10 +1415,13 @@ ParsedQuery::GraphPattern QueryPlanner::uniteGraphPatterns(
   using GraphPattern = ParsedQuery::GraphPattern;
   // The tree built below has one level for each pattern, and the planner and
   // the query execution recurse over it.
-  if (patterns.size() > MAX_QUERY_EXECUTION_TREE_DEPTH) {
-    throw std::runtime_error{
-        absl::StrCat("A property path has more than the maximum of ",
-                     MAX_QUERY_EXECUTION_TREE_DEPTH, " alternatives")};
+  if (auto maxDepth = getRuntimeParameter<
+          &RuntimeParameters::queryExecutionTreeMaxDepth_>();
+      patterns.size() > maxDepth) {
+    throw std::runtime_error{absl::StrCat(
+        "A property path has more than the maximum of ", maxDepth,
+        " alternatives. The maximum can be changed with the runtime parameter "
+        "`query-execution-tree-max-depth`")};
   }
   // Build a tree of union operations
   auto p = GraphPattern{allocator()};

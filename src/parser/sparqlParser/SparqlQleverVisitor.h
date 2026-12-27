@@ -824,29 +824,34 @@ class SparqlQleverVisitor {
       requires SparqlQleverVisitor::voidWhenVisited<SparqlQleverVisitor, Ctx>)
   void visitIf(Ctx* ctx);
 
-  // A chain of `n` operands of a binary operator (like `a + b + c`) becomes
-  // an expression tree of depth `n`, although the chain is not nested in the
-  // input. Later stages (for example, the evaluation) recurse over this tree.
-  // This function has to be called before the operands of a chain are
-  // visited. It throws an exception if the number of operands of this chain
-  // and of all the chains that enclose it exceeds
-  // `MAX_SPARQL_OPERANDS_ON_EXPRESSION_PATH`. Together with the limit on the
-  // nesting depth of the parser, this limits the depth of every expression
-  // tree. The chain is left when the returned object is destroyed.
-  class OperandChainGuard {
+  // Add `amount` to `*counter` and subtract it again on destruction.
+  class CounterGuard {
     size_t* counter_;
-    size_t numOperands_;
+    size_t amount_;
 
    public:
-    OperandChainGuard(size_t* counter, size_t numOperands)
-        : counter_{counter}, numOperands_{numOperands} {
-      *counter_ += numOperands_;
+    CounterGuard(size_t* counter, size_t amount)
+        : counter_{counter}, amount_{amount} {
+      *counter_ += amount_;
     }
-    ~OperandChainGuard() { *counter_ -= numOperands_; }
-    OperandChainGuard(const OperandChainGuard&) = delete;
-    OperandChainGuard& operator=(const OperandChainGuard&) = delete;
+    ~CounterGuard() { *counter_ -= amount_; }
+    CounterGuard(const CounterGuard&) = delete;
+    CounterGuard& operator=(const CounterGuard&) = delete;
   };
-  [[nodiscard]] OperandChainGuard limitOperandChain(
+
+  // Enter a chain of `numOperands` operands of a binary operator (like
+  // `a + b + c`), the chain is left when the returned object is destroyed.
+  // Throw an exception if this chain and the chains that enclose it have more
+  // operands in total than the value of the runtime parameter
+  // `sparql-max-operands-per-expression`. This function has to be called
+  // before the operands of a chain are visited.
+  //
+  // NOTE: A chain of `n` operands becomes an expression tree of depth `n`,
+  // although the chain is not nested in the input, and later stages (for
+  // example, the evaluation) recurse over this tree. Together with the limit
+  // on the nesting depth in the parser, this limits the depth of every
+  // expression tree.
+  [[nodiscard]] CounterGuard limitOperandChain(
       const antlr4::ParserRuleContext* ctx, size_t numOperands);
 
  public:

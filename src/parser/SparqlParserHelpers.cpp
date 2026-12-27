@@ -31,6 +31,7 @@ ParserAndVisitor::ParserAndVisitor(
                                {},
                                std::move(datasetClauses),
                                disableSomeChecks}} {
+  parser_.addParseListener(&nestingLimitListener_);
   if (input.warning_.has_value()) {
     visitor_.addWarningForEveryOperation(std::move(input.warning_.value()));
   }

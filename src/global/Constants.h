@@ -29,33 +29,16 @@ constexpr inline ad_utility::MemorySize DEFAULT_PARSER_BUFFER_SIZE = 10_MB;
 // Maximum recursive nesting of RDF 1.2 triple terms accepted by the RDF parser.
 constexpr inline size_t MAX_TRIPLE_TERM_NESTING_DEPTH = 128;
 
-// The following limits bound the depth of the recursion when a SPARQL query
-// or update is parsed, planned, and executed. Without them, a deeply nested or
-// very long request overflows the stack of its thread, which crashes the
-// process. A request that exceeds a limit is rejected with an error message.
-//
-// Maximum nesting depth of group graph patterns, expressions, property paths,
-// blank node property lists, collections, and triple terms, counted together
-// (see `NestingLimitListener`).
-constexpr inline size_t MAX_SPARQL_NESTING_DEPTH = 200;
-// Maximum number of subjects (triples separated by `.`) in one block of
-// triples of a graph pattern or of a `CONSTRUCT` template. The grammar rules
-// for these blocks are recursive, with one level for each subject.
-constexpr inline size_t MAX_SPARQL_TRIPLES_PER_BLOCK = 2000;
-// Maximum number of operands of chains of binary operators (`||`, `&&`, `+`,
-// `-`, `*`, `/`), added up over the chains that are nested in each other. Such
-// a chain becomes a tree with one level for each operand.
-constexpr inline size_t MAX_SPARQL_OPERANDS_ON_EXPRESSION_PATH = 2000;
-// Maximum depth of a `QueryExecutionTree`. The computation of a result needs
-// about 8 kB of stack for each level.
-constexpr inline size_t MAX_QUERY_EXECUTION_TREE_DEPTH = 1000;
 // A language filter is only turned into a property path with one alternative
-// for each language or into a `UNION` with one operand for each language
-// (both become trees with one level for each language), when it has at most
-// this many languages.
+// for each language or into a `UNION` with one operand for each language when
+// it has at most this many languages (both become trees with one level for
+// each language, and the planner and the query execution recurse over them).
 constexpr inline size_t MAX_LANGUAGES_FOR_LANGUAGE_FILTER_OPTIMIZATION = 200;
-// The stack size of the threads of the server. The limits above are chosen
-// such that the recursion needs only a fraction of this size. The memory of a
+
+// The stack size of the threads of the server. Parsing, planning, and
+// executing a query are recursive, and the defaults of the runtime parameters
+// that limit the depth of this recursion (see `sparqlMaxNestingDepth_` in
+// `RuntimeParameters.h`) need only a fraction of this size. The memory of a
 // stack is only used when it is touched, so a large value costs nothing.
 constexpr inline ad_utility::MemorySize SERVER_THREAD_STACK_SIZE = 64_MB;
 

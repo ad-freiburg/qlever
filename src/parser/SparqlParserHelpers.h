@@ -12,6 +12,7 @@
 #include "global/Id.h"
 #include "parser/ParsedQuery.h"
 #include "parser/ParserAndVisitorBase.h"
+#include "parser/SparqlNestingLimitListener.h"
 #include "sparqlParser/SparqlQleverVisitor.h"
 #include "util/Allocator.h"
 #include "util/BlankNodeManager.h"
@@ -23,6 +24,9 @@ namespace sparqlParserHelpers {
 struct ParserAndVisitor : public ParserAndVisitorBase<SparqlQleverVisitor> {
  private:
   using Base = ParserAndVisitorBase<SparqlQleverVisitor>;
+
+  // Rejects input that is nested too deeply, see there for details.
+  NestingLimitListener nestingLimitListener_{};
 
   struct UnescapedInput {
     std::string input_;

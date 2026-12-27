@@ -21,7 +21,6 @@
 #include "engine/operation/IndexScan.h"
 #include "engine/operation/Sort.h"
 #include "engine/operation/StripColumns.h"
-#include "global/Constants.h"
 #include "global/RuntimeParameters.h"
 #include "util/Algorithm.h"
 
@@ -37,21 +36,23 @@ QueryExecutionTree::QueryExecutionTree(QueryExecutionContext* const qec,
   // obtain the memory limited allocator of the query.
   AD_CONTRACT_CHECK(qec_ != nullptr);
   AD_CONTRACT_CHECK(rootOperation_ != nullptr);
-  // Many functions recurse over the tree (in particular, the computation of
-  // the result), so a tree that is too deep would overflow the stack.
-  for (const QueryExecutionTree* child :
-       std::as_const(*rootOperation_).getChildren()) {
+  // Compute the depth of this tree and throw an exception if it is too deep
+  // (many functions recurse over the tree, in particular, the computation of
+  // the result, so a tree that is too deep would overflow the stack).
+  for (const QueryExecutionTree* child : rootOperation_->getChildren()) {
     if (child != nullptr) {
       depth_ = std::max(depth_, child->depth_ + 1);
     }
   }
-  if (depth_ > MAX_QUERY_EXECUTION_TREE_DEPTH) {
+  if (auto maxDepth = getRuntimeParameter<
+          &RuntimeParameters::queryExecutionTreeMaxDepth_>();
+      depth_ > maxDepth) {
     throw std::runtime_error{absl::StrCat(
-        "The query execution tree is deeper than the maximum of ",
-        MAX_QUERY_EXECUTION_TREE_DEPTH,
+        "The query execution tree is deeper than the maximum of ", maxDepth,
         " levels. This happens for a query with too many chained or nested "
         "parts, for example, hundreds of `UNION`s, `OPTIONAL`s, or "
-        "alternatives in a property path")};
+        "alternatives in a property path. The maximum can be changed with the "
+        "runtime parameter `query-execution-tree-max-depth`")};
   }
   resultWidth_ = rootOperation_->getResultWidth();
   cacheKey_ = rootOperation_->getCacheKey();

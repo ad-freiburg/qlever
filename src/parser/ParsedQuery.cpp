@@ -367,10 +367,10 @@ bool ParsedQuery::GraphPattern::addLanguageFilter(
   if (langTags.contains("")) {
     return false;
   }
-  // The optimization below creates one alternative of a property path or one
-  // operand of a `UNION` for each language. Both become a tree with one level
-  // for each language, and the planner and the query execution recurse over
-  // it. For many languages, the filter is therefore evaluated as it is.
+  // Keep a filter with many languages as it is (the optimization below
+  // creates one alternative of a property path or one operand of a `UNION` for
+  // each language, both become a tree with one level for each language, and
+  // the planner and the query execution recurse over it).
   if (langTags.size() > MAX_LANGUAGES_FOR_LANGUAGE_FILTER_OPTIMIZATION) {
     return false;
   }

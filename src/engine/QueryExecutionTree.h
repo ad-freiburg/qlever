@@ -293,8 +293,8 @@ class QueryExecutionTree {
   std::optional<qlm::string> cacheKey_ = std::nullopt;
   std::optional<size_t> resultWidth_ = std::nullopt;
   // The depth of this tree when it was constructed, where a tree with a
-  // single operation has depth 1. It is at most
-  // `MAX_QUERY_EXECUTION_TREE_DEPTH`.
+  // single operation has depth 1. It is at most the value that the runtime
+  // parameter `query-execution-tree-max-depth` had at that time.
   size_t depth_ = 1;
   bool isRoot_ = false;  // used to distinguish the root from child
                          // operations/subtrees when pinning only the result.

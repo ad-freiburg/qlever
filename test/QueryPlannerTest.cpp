@@ -4956,3 +4956,18 @@ TEST(QueryPlanner, tooManyFilters) {
                       ad_utility::testing::getQec()),
       HasSubstr("At most 64 filters allowed"));
 }
+
+// Test that a property path with more than `query-execution-tree-max-depth`
+// alternatives is rejected (the alternatives become a tree of `Union`s with
+// one level for each alternative).
+TEST(QueryPlanner, propertyPathAlternativesLimit) {
+  auto* qec = ad_utility::testing::getQec();
+  auto cleanup = setRuntimeParameterForTest<
+      &RuntimeParameters::queryExecutionTreeMaxDepth_>(5);
+
+  EXPECT_NO_THROW(
+      h::parseAndPlan("SELECT * { ?s <a>|<b>|<c>|<d>|<e> ?o }", qec));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      h::parseAndPlan("SELECT * { ?s <a>|<b>|<c>|<d>|<e>|<f> ?o }", qec),
+      HasSubstr("A property path has more than the maximum of 5 alternatives"));
+}
