@@ -2832,6 +2832,24 @@ TEST(SparqlParser, manySubjectsInTriplesBlockAndConstructTemplate) {
   for (size_t i = 0; i < numSubjects; ++i) {
     ASSERT_EQ(templateTriples[i][0].toSparql(), subject(i));
   }
+
+  // In both, the dot after the last triple is optional, and two dots in a row
+  // are a parse error (also at the end).
+  auto anyParseError = ::testing::_;
+  using Form = std::pair<std::string_view, std::string_view>;
+  for (const Form& form :
+       {Form{"SELECT * { ", " }"}, Form{"CONSTRUCT { ", " } WHERE {}"}}) {
+    auto parse = [&form](std::string_view triples) {
+      return parseSparql(absl::StrCat(form.first, triples, form.second));
+    };
+    EXPECT_NO_THROW(parse("?a ?b ?c"));
+    EXPECT_NO_THROW(parse("?a ?b ?c ."));
+    EXPECT_NO_THROW(parse("?a ?b ?c . ?d ?e ?f"));
+    EXPECT_NO_THROW(parse("?a ?b ?c . ?d ?e ?f ."));
+    EXPECT_PARSE_ERROR(parse("?a ?b ?c . ."), anyParseError);
+    EXPECT_PARSE_ERROR(parse("?a ?b ?c . . ?d ?e ?f"), anyParseError);
+    EXPECT_PARSE_ERROR(parse(". ?a ?b ?c"), anyParseError);
+  }
 }
 
 // Test that an expression with more than `sparql-max-operands-per-expression`
