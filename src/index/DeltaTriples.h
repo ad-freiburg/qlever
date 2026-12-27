@@ -186,22 +186,32 @@ class DeltaTriples {
   TriplesSets<false> triplesSetsNormal_;
   TriplesSets<true> triplesSetsInternal_;
 
-  // A change to one of the four sets of triples above: the `triples_` were
-  // added to the set (`addedOrErased_` is true) or erased from it. The set is
-  // that of the inserted triples (`insertedOrDeleted_` is true) or that of the
-  // deleted triples, and that of the internal triples (`isInternal_` is true)
-  // or that of the normal ones.
+  // The type of the four sets of triples above.
+  using TriplesSet = TriplesSets<false>::TriplesSet;
+
+  // A change to one of the four sets of triples: either the `triples_` were
+  // added to the set or erased from it, or the set was cleared, and
+  // `clearedSet_` is the set from before.
   struct TriplesSetChange {
-    bool isInternal_;
-    bool insertedOrDeleted_;
-    bool addedOrErased_;
+    enum struct Kind { Added, Erased, Cleared };
+    TriplesSet* set_;
+    Kind kind_;
     Triples triples_;
+    TriplesSet clearedSet_;
   };
 
   // The changes to the sets of triples since the last call of `startUndoLog`,
-  // in the order in which they were made. If no undo log is active (which is
-  // the default), the changes are not recorded.
-  std::optional<std::vector<TriplesSetChange>> undoLog_;
+  // in the order in which they were made. If the sets were all empty at that
+  // call, no changes are recorded (a rollback then simply clears the sets,
+  // which saves a copy of all triples when the persisted updates are read at
+  // startup).
+  struct UndoLog {
+    bool setsWereEmpty_;
+    std::vector<TriplesSetChange> changes_;
+  };
+
+  // The undo log, if one is active (which is not the case by default).
+  std::optional<UndoLog> undoLog_;
 
  public:
   // Construct for given index.
@@ -405,10 +415,16 @@ class DeltaTriples {
   // little memory, but are harmless otherwise.
   void rollback(const LocatedTriplesState& stateBefore);
 
-  // Record the given change to one of the sets of triples in the undo log (see
-  // `TriplesSetChange` for the arguments). Do nothing if no undo log is active.
-  void recordInUndoLog(bool isInternal, bool insertedOrDeleted,
-                       bool addedOrErased, Triples triples);
+  // Return true iff changes to the sets of triples have to be recorded.
+  bool recordsChanges() const {
+    return undoLog_.has_value() && !undoLog_->setsWereEmpty_;
+  }
+
+  // Record in the undo log that the `triples` were added to the `set` (if
+  // `addedOrErased` is true) or erased from it. Do nothing if no changes have
+  // to be recorded.
+  void recordInUndoLog(TriplesSet& set, bool addedOrErased,
+                       ql::span<const IdTriple<0>> triples);
 
   // Call `consolidateAll()` iff `consolidate` is `Consolidate::Yes`. Used by
   // the insert/delete functions to implement their `consolidate` template

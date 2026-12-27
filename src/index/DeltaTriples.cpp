@@ -83,22 +83,22 @@ LocatedTriplesState::getLocatedTriples() const {
 
 // ____________________________________________________________________________
 void DeltaTriples::clear() {
-  auto clearImpl = [this](auto& state, auto& locatedTriples, bool isInternal) {
-    for (bool insertedOrDeleted : {true, false}) {
-      auto& set =
-          insertedOrDeleted ? state.triplesInserted_ : state.triplesDeleted_;
-      if (undoLog_.has_value()) {
-        recordInUndoLog(isInternal, insertedOrDeleted, false,
-                        Triples(set.begin(), set.end()));
+  auto clearImpl = [this](auto& state, auto& locatedTriples) {
+    // If changes have to be recorded, move each set to the undo log, which
+    // takes constant time.
+    for (auto* set : {&state.triplesInserted_, &state.triplesDeleted_}) {
+      if (recordsChanges()) {
+        TriplesSetChange change{set, TriplesSetChange::Kind::Cleared, {}, {}};
+        change.clearedSet_.swap(*set);
+        undoLog_->changes_.push_back(std::move(change));
+      } else {
+        set->clear();
       }
-      set.clear();
     }
     ql::ranges::for_each(locatedTriples, &LocatedTriplesPerBlock::clear);
   };
-  clearImpl(triplesSetsNormal_, locatedTriples_->getLocatedTriples<false>(),
-            false);
-  clearImpl(triplesSetsInternal_, locatedTriples_->getLocatedTriples<true>(),
-            true);
+  clearImpl(triplesSetsNormal_, locatedTriples_->getLocatedTriples<false>());
+  clearImpl(triplesSetsInternal_, locatedTriples_->getLocatedTriples<true>());
   // Update the index of the located triples to mark that they have changed.
   locatedTriples_->index_++;
 }
@@ -136,14 +136,11 @@ nlohmann::json DeltaTriples::vacuum(
   // that only a part of the triples have been vacuumed, which is valid.
   using namespace ad_utility::use_value_identity;
 
-  // Remove the `triples` from all the permutations and from the given set of
-  // triples (`insertedOrDeleted` says which of the two sets it is).
+  // Remove the `triples` from all the permutations.
   auto removeFromAllPermutations =
       [this](const std::vector<IdTriple<0>>& triples, auto& triplesToHandlesMap,
-             auto isInternal, bool insertedOrDeleted) {
-        if (undoLog_.has_value()) {
-          recordInUndoLog(isInternal.value, insertedOrDeleted, false, triples);
-        }
+             auto isInternal) {
+        recordInUndoLog(triplesToHandlesMap, false, triples);
         // This operation must not be interrupted so we ignore the
         // CancellationHandle.
         auto cancellationHandle =
@@ -175,9 +172,9 @@ nlohmann::json DeltaTriples::vacuum(
          insertions = std::move(insertions)]() {
           auto& state = getState<isInternal.value>();
           removeFromAllPermutations(deletions, state.triplesDeleted_,
-                                    isInternal, false);
+                                    isInternal);
           removeFromAllPermutations(insertions, state.triplesInserted_,
-                                    isInternal, true);
+                                    isInternal);
         },
         stats);
   };
@@ -551,16 +548,15 @@ void DeltaTriples::modifyTriplesImpl(CancellationHandle cancellationHandle,
   });
   tracer.endTrace("removeExistingTriples");
   tracer.beginTrace("removeInverseTriples");
-  // Remember the erased triples for the undo log (if one is active).
   Triples erasedTriples;
   ql::ranges::for_each(
-      triples, [this, &inverseMap, &erasedTriples](const IdTriple<0>& triple) {
+      triples, [&inverseMap, &erasedTriples](const IdTriple<0>& triple) {
         // Note: if a triple does not exist, `erase` does nothing.
-        if (inverseMap.erase(triple) == 1 && undoLog_.has_value()) {
+        if (inverseMap.erase(triple) == 1) {
           erasedTriples.push_back(triple);
         }
       });
-  recordInUndoLog(isInternal, !insertOrDelete, false, std::move(erasedTriples));
+  recordInUndoLog(inverseMap, false, erasedTriples);
   tracer.endTrace("removeInverseTriples");
   tracer.beginTrace("locatedAndAdd");
 
@@ -569,26 +565,34 @@ void DeltaTriples::modifyTriplesImpl(CancellationHandle cancellationHandle,
   tracer.endTrace("locatedAndAdd");
   tracer.beginTrace("markTriples");
 
-  targetMap.insert(triples.begin(), triples.end());
-  recordInUndoLog(isInternal, insertOrDelete, true, std::move(triples));
+  recordInUndoLog(targetMap, true, triples);
+  ql::ranges::move(triples, std::inserter(targetMap, targetMap.end()));
   tracer.endTrace("markTriples");
 }
 
 // ____________________________________________________________________________
 void DeltaTriples::startUndoLog() {
   AD_CONTRACT_CHECK(!undoLog_.has_value());
-  undoLog_.emplace();
+  bool setsAreEmpty = triplesSetsNormal_.triplesInserted_.empty() &&
+                      triplesSetsNormal_.triplesDeleted_.empty() &&
+                      triplesSetsInternal_.triplesInserted_.empty() &&
+                      triplesSetsInternal_.triplesDeleted_.empty();
+  undoLog_.emplace(UndoLog{setsAreEmpty, {}});
 }
 
 // ____________________________________________________________________________
 void DeltaTriples::discardUndoLog() { undoLog_.reset(); }
 
 // ____________________________________________________________________________
-void DeltaTriples::recordInUndoLog(bool isInternal, bool insertedOrDeleted,
-                                   bool addedOrErased, Triples triples) {
-  if (undoLog_.has_value() && !triples.empty()) {
-    undoLog_->push_back(TriplesSetChange{isInternal, insertedOrDeleted,
-                                         addedOrErased, std::move(triples)});
+void DeltaTriples::recordInUndoLog(TriplesSet& set, bool addedOrErased,
+                                   ql::span<const IdTriple<0>> triples) {
+  if (recordsChanges() && !triples.empty()) {
+    using Kind = TriplesSetChange::Kind;
+    undoLog_->changes_.push_back(
+        TriplesSetChange{&set,
+                         addedOrErased ? Kind::Added : Kind::Erased,
+                         Triples(triples.begin(), triples.end()),
+                         {}});
   }
 }
 
@@ -596,23 +600,28 @@ void DeltaTriples::recordInUndoLog(bool isInternal, bool insertedOrDeleted,
 void DeltaTriples::rollback(const LocatedTriplesState& stateBefore) {
   AD_CONTRACT_CHECK(undoLog_.has_value());
 
-  // Undo the recorded changes to the sets of triples, the last change first.
-  for (const TriplesSetChange& change : undoLog_.value() | ql::views::reverse) {
-    auto undo = [&change](auto& state) {
-      auto& set = change.insertedOrDeleted_ ? state.triplesInserted_
-                                            : state.triplesDeleted_;
-      if (change.addedOrErased_) {
+  // Restore the sets of triples: clear them if they were empty before,
+  // otherwise undo the recorded changes, the last change first.
+  if (undoLog_->setsWereEmpty_) {
+    triplesSetsNormal_.triplesInserted_.clear();
+    triplesSetsNormal_.triplesDeleted_.clear();
+    triplesSetsInternal_.triplesInserted_.clear();
+    triplesSetsInternal_.triplesDeleted_.clear();
+  }
+  for (TriplesSetChange& change : undoLog_->changes_ | ql::views::reverse) {
+    auto& set = *change.set_;
+    switch (change.kind_) {
+      case TriplesSetChange::Kind::Added:
         ql::ranges::for_each(
             change.triples_,
             [&set](const IdTriple<0>& triple) { set.erase(triple); });
-      } else {
+        break;
+      case TriplesSetChange::Kind::Erased:
         set.insert(change.triples_.begin(), change.triples_.end());
-      }
-    };
-    if (change.isInternal_) {
-      undo(triplesSetsInternal_);
-    } else {
-      undo(triplesSetsNormal_);
+        break;
+      case TriplesSetChange::Kind::Cleared:
+        set.swap(change.clearedSet_);
+        break;
     }
   }
   discardUndoLog();
@@ -695,12 +704,16 @@ ReturnType DeltaTriplesManager::modify(
             currentSnapshot = std::move(newSnapshot);
           });
     };
-    auto writeToDisk = [&deltaTriples, &tracer, writeToDiskAfterRequest]() {
+    auto writeAndUpdateSnapshot = [&updateSnapshot, &deltaTriples, &tracer,
+                                   writeToDiskAfterRequest]() {
       if (writeToDiskAfterRequest) {
         tracer.beginTrace("diskWriteback");
         deltaTriples.writeToDisk();
         tracer.endTrace("diskWriteback");
       }
+      tracer.beginTrace("snapshotCreation");
+      updateSnapshot();
+      tracer.endTrace("snapshotCreation");
     };
     auto updateMetadata = [&tracer, &deltaTriples,
                            updateMetadataAfterRequest]() {
@@ -713,49 +726,30 @@ ReturnType DeltaTriplesManager::modify(
 
     tracer.endTrace("acquiringDeltaTriplesWriteLock");
 
-    // Apply `function`, update the metadata, and write to disk. If one of these
-    // throws, roll back to the state before this call and rethrow. That state
-    // is the one of the current snapshot (a call that does not throw ends with
-    // updating the snapshot).
-    auto applyOrRollback = [this, &function, &deltaTriples, &tracer,
-                            &updateMetadata, &writeToDisk]() -> ReturnType {
-      deltaTriples.startUndoLog();
-      absl::Cleanup discardUndoLog{
-          [&deltaTriples]() { deltaTriples.discardUndoLog(); }};
-      auto afterFunction = [&tracer, &updateMetadata, &writeToDisk]() {
+    // If anything below throws, roll back to the state before this call and
+    // rethrow. That state is the one of the current snapshot (a call that does
+    // not throw ends with updating the snapshot).
+    deltaTriples.startUndoLog();
+    absl::Cleanup discardUndoLog{
+        [&deltaTriples]() { deltaTriples.discardUndoLog(); }};
+    try {
+      if constexpr (std::is_void_v<ReturnType>) {
+        tracer.beginTrace("operations");
+        function(deltaTriples);
         tracer.endTrace("operations");
         updateMetadata();
-        writeToDisk();
-      };
-      try {
+        writeAndUpdateSnapshot();
+      } else {
         tracer.beginTrace("operations");
-        if constexpr (std::is_void_v<ReturnType>) {
-          function(deltaTriples);
-          afterFunction();
-        } else {
-          ReturnType returnValue = function(deltaTriples);
-          afterFunction();
-          return returnValue;
-        }
-      } catch (...) {
-        deltaTriples.rollback(**currentLocatedTriplesSharedState_.rlock());
-        throw;
+        ReturnType returnValue = function(deltaTriples);
+        tracer.endTrace("operations");
+        updateMetadata();
+        writeAndUpdateSnapshot();
+        return returnValue;
       }
-    };
-
-    // Update the snapshot only after everything that might be rolled back.
-    auto updateSnapshotWithTrace = [&tracer, &updateSnapshot]() {
-      tracer.beginTrace("snapshotCreation");
-      updateSnapshot();
-      tracer.endTrace("snapshotCreation");
-    };
-    if constexpr (std::is_void_v<ReturnType>) {
-      applyOrRollback();
-      updateSnapshotWithTrace();
-    } else {
-      ReturnType returnValue = applyOrRollback();
-      updateSnapshotWithTrace();
-      return returnValue;
+    } catch (...) {
+      deltaTriples.rollback(**currentLocatedTriplesSharedState_.rlock());
+      throw;
     }
   });
 }
