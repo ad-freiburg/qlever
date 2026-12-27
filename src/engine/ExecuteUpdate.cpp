@@ -16,15 +16,20 @@ UpdateMetadata ExecuteUpdate::executeUpdate(
     DeltaTriples& deltaTriples, const CancellationHandle& cancellationHandle,
     ad_utility::timer::TimeTracer& tracer) {
   UpdateMetadata metadata{};
+  // An `ASSERT` inserts and deletes nothing, it only checks its result.
+  if (query.updateClause().assertion_.has_value()) {
+    tracer.beginTrace("evaluateWhere");
+    throwIfAssertionFailed(index, query, qet);
+    tracer.endTrace("evaluateWhere");
+    metadata.inUpdate_ = DeltaTriplesCount{0, 0};
+    return metadata;
+  }
   // Fully materialize the result for now. This makes it easier to execute the
   // update. We have to keep the local vocab alive until the triples are
   // inserted using `deleteTriples`/`insertTriples` to keep LocalVocabIds valid.
   tracer.beginTrace("evaluateWhere");
   auto result = qet.getResult(false);
   tracer.endTrace("evaluateWhere");
-  if (query.updateClause().assertion_.has_value()) {
-    throwIfAssertionFailed(index, query, *result, qet.getVariableColumns());
-  }
   auto [toInsert, toDelete] =
       computeGraphUpdateQuads(index, query, *result, qet.getVariableColumns(),
                               cancellationHandle, metadata, tracer);
@@ -50,26 +55,45 @@ UpdateMetadata ExecuteUpdate::executeUpdate(
 }
 
 // _____________________________________________________________________________
-void ExecuteUpdate::throwIfAssertionFailed(
-    const Index& index, const ParsedQuery& query, const Result& result,
-    const VariableToColumnMap& variableColumns) {
-  const auto& idTable = result.idTableView();
-  if (idTable.empty()) {
+void ExecuteUpdate::throwIfAssertionFailed(const Index& index,
+                                           const ParsedQuery& query,
+                                           const QueryExecutionTree& qet) {
+  // Throw the exception for the first row of `idTable`. The message is the
+  // value of the `MESSAGE` expression, or the operation itself if there is no
+  // `MESSAGE` or its value is undefined.
+  auto throwForFirstRow = [&index, &query, &qet](const auto& idTable,
+                                                 const LocalVocab& localVocab) {
+    const auto& messageVariable =
+        query.updateClause().assertion_.value().messageVariable_;
+    std::optional<std::string> message;
+    if (messageVariable.has_value()) {
+      auto column =
+          qet.getVariableColumns().at(messageVariable.value()).columnIndex_;
+      if (auto stringAndType = ql::exportIds::idToStringAndType<true>(
+              index, idTable(0, column), localVocab)) {
+        message = std::move(stringAndType.value().first);
+      }
+    }
+    throw AssertionFailedException{absl::StrCat(
+        "Assertion failed: ",
+        message.value_or(
+            ad_utility::truncateOperationString(query._originalString)))};
+  };
+
+  // Request the result lazily, so that the computation can stop at the first
+  // row (the planner applies the `LIMIT 1` only for some operations).
+  auto result = qet.getResult(true);
+  if (result->isFullyMaterialized()) {
+    if (!result->idTableView().empty()) {
+      throwForFirstRow(result->idTableView(), result->localVocab());
+    }
     return;
   }
-  const auto& messageVariable =
-      query.updateClause().assertion_.value().messageVariable_;
-  std::optional<std::string> message;
-  if (messageVariable.has_value()) {
-    Id id =
-        idTable(0, variableColumns.at(messageVariable.value()).columnIndex_);
-    if (auto stringAndType = ql::exportIds::idToStringAndType<true>(
-            index, id, result.localVocab())) {
-      message = std::move(stringAndType.value().first);
+  for (const auto& [idTable, localVocab] : result->idTables()) {
+    if (!idTable.empty()) {
+      throwForFirstRow(idTable, localVocab);
     }
   }
-  throw AssertionFailedException{absl::StrCat(
-      "Assertion failed: ", message.value_or(query._originalString))};
 }
 
 // _____________________________________________________________________________

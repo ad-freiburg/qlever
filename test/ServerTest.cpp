@@ -745,6 +745,12 @@ TEST(ServerTest, assertOperation) {
               StatusIs(http::status::ok));
   expectCounts(DeltaTriplesCount{1, 0});
 
+  // The same for an operation with only a FILTER in its WHERE clause.
+  EXPECT_THAT(processUpdate("INSERT DATA { <j> <k> <l> } ; INSERT { <m> <n> "
+                            "<o> } WHERE { FILTER EXISTS { <j> <k> <l> } }"),
+              StatusIs(http::status::ok));
+  expectCounts(DeltaTriplesCount{3, 0});
+
   // An `ASSERT` that fails after the operation before it.
   auto response = processUpdate(
       "INSERT DATA { <g> <h> <i> } ; "
@@ -752,7 +758,16 @@ TEST(ServerTest, assertOperation) {
   EXPECT_THAT(response, StatusIs(http::status::conflict));
   EXPECT_THAT(responseBodyToString(std::move(response.body())),
               testing::HasSubstr("Assertion failed: Found g"));
-  expectCounts(DeltaTriplesCount{1, 0});
+  expectCounts(DeltaTriplesCount{3, 0});
+
+  // The same for `ASSERT EXISTS`.
+  response = processUpdate(
+      "DELETE DATA { <d> <e> <f> } ; ASSERT EXISTS { <d> "
+      "<e> <f> } MESSAGE \"Deleted\"");
+  EXPECT_THAT(response, StatusIs(http::status::conflict));
+  EXPECT_THAT(responseBodyToString(std::move(response.body())),
+              testing::HasSubstr("Assertion failed: Deleted"));
+  expectCounts(DeltaTriplesCount{3, 0});
 }
 
 // _____________________________________________________________________________

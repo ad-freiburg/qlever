@@ -46,13 +46,13 @@ class ExecuteUpdate {
                                           const std::vector<IdTriple<>>& b);
 
  private:
-  // Throw an `AssertionFailedException` if `result` of the given `ASSERT`
+  // Throw an `AssertionFailedException` if the result of the given `ASSERT`
   // operation has a row (which means that the assertion is violated). The
   // exception message is the value of the `MESSAGE` expression for the first
   // row. If there is none or it is undefined, it is the operation itself.
-  static void throwIfAssertionFailed(
-      const Index& index, const ParsedQuery& query, const Result& result,
-      const VariableToColumnMap& variableColumns);
+  static void throwIfAssertionFailed(const Index& index,
+                                     const ParsedQuery& query,
+                                     const QueryExecutionTree& qet);
 
   // Resolve all `TripleComponent`s and `Graph`s in a vector of
   // `SparqlTripleSimpleWithGraph` into `Variable`s or `Id`s.

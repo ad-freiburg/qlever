@@ -1221,7 +1221,7 @@ ParsedQuery Visitor::visit(Parser::AssertOperationContext* ctx) {
         std::move(message), assertion.messageVariable_.value()});
   }
 
-  // Like for an `ASK` query, a single solution is enough.
+  // A single solution is enough to know that the assertion is violated.
   parsedQuery_._rootGraphPattern = std::move(violations);
   parsedQuery_.registerVariablesVisibleInQueryBody(visibleVariables_);
   visibleVariables_.clear();

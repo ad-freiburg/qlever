@@ -237,6 +237,16 @@ TEST(ExecuteUpdate, executeUpdate) {
         "ASSERT NOT EXISTS { <a> <b> ?o FILTER (?o > 5) } MESSAGE ?o",
         testing::StrEq("Assertion failed: 42"));
 
+    // Several violations, with and without an operation that applies the
+    // `LIMIT 1` of the `ASSERT` itself.
+    expectExecuteUpdateFails(
+        "ASSERT NOT EXISTS { ?s <is-a> ?o FILTER (?s != ?o) } MESSAGE \"Two\"",
+        testing::StrEq("Assertion failed: Two"));
+    expectExecuteUpdateFails(
+        "ASSERT NOT EXISTS { ?s <is-a> ?o . ?s ?p ?o }",
+        testing::StrEq("Assertion failed: ASSERT NOT EXISTS { ?s <is-a> ?o . "
+                       "?s ?p ?o }"));
+
     // Without a `MESSAGE`, or if it is undefined, the message is the operation.
     expectExecuteUpdateFails(
         "ASSERT EXISTS { <a> <b> <c> }",

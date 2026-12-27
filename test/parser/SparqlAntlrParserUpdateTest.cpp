@@ -326,6 +326,11 @@ TEST(SparqlParser, AssertOperation) {
                                                                 "STR(?a)")),
                                messageVariable));
 
+  expectAssert("ASSERT NOT EXISTS { ?a <b> <c> } MESSAGE STR(?x)",
+               assertOperation(m::GraphPattern(triples, m::Bind(messageVariable,
+                                                                "STR(?x)")),
+                               messageVariable));
+
   // For `ASSERT EXISTS`, the violation is that the pattern has no solution,
   // and the `MESSAGE` must not contain variables.
   expectAssert(
@@ -344,6 +349,25 @@ TEST(SparqlParser, AssertOperation) {
   expectAssertFails("ASSERT NOT EXISTS { ?a <b> <c> } MESSAGE COUNT(?a)");
   expectAssertFails("ASSERT { ?a <b> <c> }");
   expectAssertFails("ASSERT NOT EXISTS { ?a <b> <c> } MESSAGE");
+
+  // An `ASSERT` can be combined with other operations in one request, each
+  // `MESSAGE` gets its own variable.
+  auto expectUpdate = ExpectCompleteParse<&Parser::update>{defaultPrefixMap};
+  Variable messageVariable1{absl::StrCat(QLEVER_INTERNAL_VARIABLE_PREFIX, 1)};
+  auto a = TripleComponent::Iri::fromIriref("<a>");
+  expectUpdate(
+      "ASSERT NOT EXISTS { ?a <b> <c> } MESSAGE STR(?a) ; "
+      "INSERT DATA { <a> <a> <a> } ; "
+      "ASSERT NOT EXISTS { ?a <b> <c> } MESSAGE STR(?a)",
+      testing::ElementsAre(
+          assertOperation(
+              m::GraphPattern(triples, m::Bind(messageVariable, "STR(?a)")),
+              messageVariable),
+          m::UpdateClause(m::GraphUpdate({}, {{a, a, a, std::monostate{}}}),
+                          m::GraphPattern()),
+          assertOperation(
+              m::GraphPattern(triples, m::Bind(messageVariable1, "STR(?a)")),
+              messageVariable1)));
 }
 
 // The following section consists of matchers for the behavior of blank nodes
