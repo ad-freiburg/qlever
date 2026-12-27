@@ -201,6 +201,11 @@ class SparqlAutomaticListener : public antlr4::tree::ParseTreeListener {
   virtual void enterModify(SparqlAutomaticParser::ModifyContext* ctx) = 0;
   virtual void exitModify(SparqlAutomaticParser::ModifyContext* ctx) = 0;
 
+  virtual void enterAssertOperation(
+      SparqlAutomaticParser::AssertOperationContext* ctx) = 0;
+  virtual void exitAssertOperation(
+      SparqlAutomaticParser::AssertOperationContext* ctx) = 0;
+
   virtual void enterDeleteClause(
       SparqlAutomaticParser::DeleteClauseContext* ctx) = 0;
   virtual void exitDeleteClause(

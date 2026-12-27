@@ -140,6 +140,9 @@ class SparqlAutomaticVisitor : public antlr4::tree::AbstractParseTreeVisitor {
   virtual std::any visitModify(
       SparqlAutomaticParser::ModifyContext* context) = 0;
 
+  virtual std::any visitAssertOperation(
+      SparqlAutomaticParser::AssertOperationContext* context) = 0;
+
   virtual std::any visitDeleteClause(
       SparqlAutomaticParser::DeleteClauseContext* context) = 0;
 

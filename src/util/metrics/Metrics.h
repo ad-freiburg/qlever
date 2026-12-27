@@ -107,6 +107,8 @@ struct SparqlErrorType {
   static constexpr MetricLabel syntax{key, "syntax"};
   // The manually selected query id is already in use.
   static constexpr MetricLabel inUse{key, "in_use"};
+  // An `ASSERT` operation of an update request failed.
+  static constexpr MetricLabel assertion{key, "assertion"};
   // The execution of the operation timed out.
   static constexpr MetricLabel timeout{key, "timeout"};
   // Other unspecified errors.

@@ -847,10 +847,11 @@ std::vector<ParsedQuery> Visitor::visit(Parser::UpdateContext* ctx) {
 std::vector<ParsedQuery> Visitor::visit(Parser::Update1Context* ctx) {
   if (ctx->deleteWhere() || ctx->modify() || ctx->clear() || ctx->drop() ||
       ctx->create() || ctx->copy() || ctx->move() || ctx->add() ||
-      ctx->load()) {
+      ctx->load() || ctx->assertOperation()) {
     return visitAlternative<std::vector<ParsedQuery>>(
         ctx->deleteWhere(), ctx->modify(), ctx->clear(), ctx->drop(),
-        ctx->create(), ctx->copy(), ctx->move(), ctx->add(), ctx->load());
+        ctx->create(), ctx->copy(), ctx->move(), ctx->add(), ctx->load(),
+        ctx->assertOperation());
   }
   AD_CORRECTNESS_CHECK(ctx->insertData() || ctx->deleteData());
   parsedQuery_._clause = parsedQuery::UpdateClause{
@@ -1175,6 +1176,59 @@ ParsedQuery Visitor::visit(Parser::ModifyContext* ctx) {
   }
   parsedQuery_._clause = parsedQuery::UpdateClause{allocator(), op};
 
+  return parsedQuery_;
+}
+
+// ____________________________________________________________________________________
+ParsedQuery Visitor::visit(Parser::AssertOperationContext* ctx) {
+  AD_CORRECTNESS_CHECK(visibleVariables_.empty());
+  parsedQuery_.datasetClauses_ = activeDatasetClauses_;
+
+  // Build a graph pattern that has a solution if and only if the assertion is
+  // violated. For `ASSERT NOT EXISTS`, this is the given pattern itself. For
+  // `ASSERT EXISTS`, it is `{ FILTER NOT EXISTS <pattern> }`, which has exactly
+  // one solution (without bindings) if the given pattern has none.
+  const bool isNotExists = ctx->NOT() != nullptr;
+  GraphPattern violations{allocator()};
+  if (isNotExists) {
+    violations = visit(ctx->groupGraphPattern());
+  } else {
+    SparqlFilter filter{SparqlExpressionPimpl{
+        visitExists(ctx->groupGraphPattern(), true),
+        absl::StrCat("NOT EXISTS ",
+                     getOriginalInputForContext(ctx->groupGraphPattern()))}};
+    selectExistsVariables(filter);
+    violations._filters.push_back(std::move(filter));
+  }
+
+  // Bind the `MESSAGE` expression to an internal variable, so that it is
+  // evaluated for the violation that is reported. For `ASSERT EXISTS`, there
+  // are no bindings that the message could refer to.
+  updateClause::Assertion assertion;
+  if (ctx->expression()) {
+    auto message = visitExpressionPimpl(ctx->expression());
+    throwIfContainsAggregate(ctx->expression(), message, "MESSAGE");
+    if (isNotExists) {
+      warnOrThrowIfUnboundVariables(ctx->expression(), message, "MESSAGE");
+    } else if (!message.containedVariables(true).empty()) {
+      reportError(ctx->expression(),
+                  "The MESSAGE of an ASSERT EXISTS must not contain variables, "
+                  "because the assertion fails when there is no solution");
+    }
+    assertion.messageVariable_ = getNewInternalVariable();
+    addVisibleVariable(assertion.messageVariable_.value());
+    violations._graphPatterns.emplace_back(parsedQuery::Bind{
+        std::move(message), assertion.messageVariable_.value()});
+  }
+
+  // A single solution is enough to know that the assertion is violated.
+  parsedQuery_._rootGraphPattern = std::move(violations);
+  parsedQuery_.registerVariablesVisibleInQueryBody(visibleVariables_);
+  visibleVariables_.clear();
+  parsedQuery_._limitOffset._limit = 1;
+  auto clause = parsedQuery::UpdateClause{allocator()};
+  clause.assertion_ = std::move(assertion);
+  parsedQuery_._clause = std::move(clause);
   return parsedQuery_;
 }
 

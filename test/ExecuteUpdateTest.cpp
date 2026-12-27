@@ -210,6 +210,51 @@ TEST(ExecuteUpdate, executeUpdate) {
     expectExecuteUpdate("COPY <x> TO DEFAULT", NumTriples(0, 8, 8, 0, 1));
     expectExecuteUpdate("CREATE SILENT GRAPH <x>", NumTriples(0, 0, 0));
     expectExecuteUpdate("CREATE GRAPH <y>", NumTriples(0, 0, 0));
+
+    // An `ASSERT` that holds changes nothing. It sees the changes of the
+    // operations before it in the same request.
+    expectExecuteUpdate("ASSERT EXISTS { ?s <is-a> ?o }", NumTriples(0, 0, 0));
+    expectExecuteUpdate("ASSERT NOT EXISTS { <a> <b> <c> } MESSAGE \"Found\"",
+                        NumTriples(0, 0, 0));
+    expectExecuteUpdate(
+        "INSERT DATA { <a> <b> <c> }; ASSERT EXISTS { <a> <b> <c> }",
+        NumTriples(1, 0, 1));
+    expectExecuteUpdate(
+        "DELETE WHERE { ?s <is-a> ?o }; ASSERT NOT EXISTS { ?s <is-a> ?o }",
+        NumTriples(0, 2, 2));
+
+    // An `ASSERT` that does not hold fails with its `MESSAGE`, which for
+    // `ASSERT NOT EXISTS` can refer to the variables of the pattern.
+    expectExecuteUpdateFails(
+        "ASSERT EXISTS { <a> <b> <c> } MESSAGE CONCAT(\"Nothing\", \" there\")",
+        testing::StrEq("Assertion failed: Nothing there"));
+    expectExecuteUpdateFails(
+        "ASSERT NOT EXISTS { ?s <label> \"zz\"@en } "
+        "MESSAGE CONCAT(\"Found \", STR(?s))",
+        testing::StrEq("Assertion failed: Found z"));
+    expectExecuteUpdateFails(
+        "INSERT DATA { <a> <b> 42 }; "
+        "ASSERT NOT EXISTS { <a> <b> ?o FILTER (?o > 5) } MESSAGE ?o",
+        testing::StrEq("Assertion failed: 42"));
+
+    // Several violations, with and without an operation that applies the
+    // `LIMIT 1` of the `ASSERT` itself.
+    expectExecuteUpdateFails(
+        "ASSERT NOT EXISTS { ?s <is-a> ?o FILTER (?s != ?o) } MESSAGE \"Two\"",
+        testing::StrEq("Assertion failed: Two"));
+    expectExecuteUpdateFails(
+        "ASSERT NOT EXISTS { ?s <is-a> ?o . ?s ?p ?o }",
+        testing::StrEq("Assertion failed: ASSERT NOT EXISTS { ?s <is-a> ?o . "
+                       "?s ?p ?o }"));
+
+    // Without a `MESSAGE`, or if it is undefined, the message is the operation.
+    expectExecuteUpdateFails(
+        "ASSERT EXISTS { <a> <b> <c> }",
+        testing::StrEq("Assertion failed: ASSERT EXISTS { <a> <b> <c> }"));
+    expectExecuteUpdateFails(
+        "ASSERT NOT EXISTS { ?s <is-a> ?o } MESSAGE (?s + 1)",
+        testing::StrEq("Assertion failed: ASSERT NOT EXISTS { ?s <is-a> ?o } "
+                       "MESSAGE (?s + 1)"));
   }
   {
     indexConfig.turtleInput =

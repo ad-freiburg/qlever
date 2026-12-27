@@ -163,7 +163,7 @@ valuesClause : ( VALUES dataBlock )?;
 // Original definition: `update: prologue (update1 (';' update)? )? EOF ;`
 update: prologue (update1 (';' prologue update1)* (';' prologue)? )? EOF ;
 
-update1: load | clear | drop | add | move | copy | create | insertData | deleteData | deleteWhere | modify ;
+update1: load | clear | drop | add | move | copy | create | insertData | deleteData | deleteWhere | modify | assertOperation ;
 
 load: LOAD SILENT? iri (INTO graphRef)? ;
 
@@ -186,6 +186,10 @@ deleteData: DELETE DATA quadData ;
 deleteWhere: DELETE WHERE quadPattern ;
 
 modify: (WITH iri)? ( deleteClause insertClause? | insertClause ) usingClause* WHERE groupGraphPattern ;
+
+// QLever extension: an update operation that changes nothing, but fails if the
+// group graph pattern has no solution (or has one, with `NOT`).
+assertOperation: ASSERT NOT? EXISTS groupGraphPattern (MESSAGE expression)? ;
 
 deleteClause: DELETE quadPattern ;
 
@@ -810,6 +814,8 @@ CLEAR : C L E A R;
 DROP : D R O P;
 CREATE: C R E A T E;
 ADD: A D D;
+ASSERT : A S S E R T;
+MESSAGE : M E S S A G E;
 TO: T O;
 DATA: D A T A;
 MOVE: M O V E;

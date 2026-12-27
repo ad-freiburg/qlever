@@ -30,11 +30,24 @@ struct GraphUpdate {
   GraphUpdate(Triples toInsert, Triples toDelete)
       : toInsert_{std::move(toInsert)}, toDelete_{std::move(toDelete)} {}
 };
+
+// An `ASSERT [NOT] EXISTS { ... } [MESSAGE ...]` operation, which changes
+// nothing, but lets the whole update request fail if the assertion does not
+// hold. The graph pattern of the `ParsedQuery` is such that it has a solution
+// if and only if the assertion is violated.
+struct Assertion {
+  // The variable that the `MESSAGE` expression is bound to in each solution of
+  // the graph pattern, `std::nullopt` if there is no `MESSAGE`.
+  std::optional<Variable> messageVariable_;
+};
 }  // namespace updateClause
 
 namespace parsedQuery {
 struct UpdateClause : ClauseBase {
   updateClause::GraphUpdate op_;
+  // Engaged if and only if the operation is an `ASSERT`, in which case `op_`
+  // inserts and deletes nothing.
+  std::optional<updateClause::Assertion> assertion_;
 
   explicit UpdateClause(const qlever::Allocator<Id>& allocator)
       : ClauseBase{allocator}, op_{allocator} {}

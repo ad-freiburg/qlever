@@ -230,6 +230,11 @@ class SparqlAutomaticBaseListener : public SparqlAutomaticListener {
   virtual void exitModify(
       SparqlAutomaticParser::ModifyContext* /*ctx*/) override {}
 
+  virtual void enterAssertOperation(
+      SparqlAutomaticParser::AssertOperationContext* /*ctx*/) override {}
+  virtual void exitAssertOperation(
+      SparqlAutomaticParser::AssertOperationContext* /*ctx*/) override {}
+
   virtual void enterDeleteClause(
       SparqlAutomaticParser::DeleteClauseContext* /*ctx*/) override {}
   virtual void exitDeleteClause(
