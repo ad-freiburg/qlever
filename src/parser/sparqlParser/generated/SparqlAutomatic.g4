@@ -227,8 +227,12 @@ graphPatternNotTriplesAndMaybeTriples
     : graphPatternNotTriples '.'? triplesBlock?
     ;
 
+// We have replaced the original recursive definition with an equivalent
+// non-recursive definition, so that a long block does not lead to a deep
+// recursion in the parser.
+// Original definition: `triplesBlock: triplesSameSubjectPath ( '.' triplesBlock? )?;`
 triplesBlock
-    : triplesSameSubjectPath ( '.' triplesBlock? )?
+    : triplesSameSubjectPath ( '.' triplesSameSubjectPath )* '.'?
     ;
 
 // Corresponds to GraphPatternOperation.
@@ -299,8 +303,10 @@ constructTemplate
     : '{' constructTriples? '}'
     ;
 
+// Non-recursive for the same reason as `triplesBlock`.
+// Original definition: `constructTriples: triplesSameSubject ( '.' constructTriples? )?;`
 constructTriples
-    : triplesSameSubject ( '.' constructTriples? )?
+    : triplesSameSubject ( '.' triplesSameSubject )* '.'?
     ;
 
 triplesSameSubject

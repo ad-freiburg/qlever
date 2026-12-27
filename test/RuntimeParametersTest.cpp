@@ -186,7 +186,6 @@ TEST(RuntimeParameters, allParametersAreRegistered) {
   check(params.groupByDisableIndexScanOptimizations_);
   check(params.serviceMaxValueRows_);
   check(params.sparqlMaxNestingDepth_);
-  check(params.sparqlMaxTriplesPerBlock_);
   check(params.sparqlMaxOperandsPerExpression_);
   check(params.queryExecutionTreeMaxDepth_);
   check(params.serviceMaxRedirects_);

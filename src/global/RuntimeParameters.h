@@ -120,7 +120,7 @@ struct RuntimeParameters {
       false, "group-by-disable-index-scan-optimizations"};
   SizeT serviceMaxValueRows_{10'000, "service-max-value-rows"};
 
-  // The following four limits bound the depth of the recursion when a SPARQL
+  // The following three limits bound the depth of the recursion when a SPARQL
   // query or update is parsed, planned, and executed. A request that exceeds
   // one of them is rejected with an error message.
   //
@@ -132,10 +132,6 @@ struct RuntimeParameters {
   // paths, blank node property lists, collections, and triple terms, counted
   // together (see `NestingLimitListener`).
   SizeT sparqlMaxNestingDepth_{200, "sparql-max-nesting-depth"};
-  // Maximum number of subjects (triples separated by `.`) in one block of
-  // triples of a graph pattern or of a `CONSTRUCT` template. The grammar
-  // rules for these blocks are recursive, with one level for each subject.
-  SizeT sparqlMaxTriplesPerBlock_{2000, "sparql-max-triples-per-block"};
   // Maximum number of operands of the chains of binary operators (`||`, `&&`,
   // `+`, `-`, `*`, `/`) in an expression, added up over the chains that are
   // nested in each other. Such a chain becomes a tree with one level for each

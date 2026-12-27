@@ -1387,11 +1387,10 @@ BasicGraphPattern Visitor::visit(Parser::TriplesBlockContext* ctx) {
             graphTermToTripleComponentWithEncoding(triple.object_)};
   };
 
-  BasicGraphPattern triples = {
-      ad_utility::transform(visit(ctx->triplesSameSubjectPath()),
-                            convertAndRegisterTriple, allocator())};
-  if (ctx->triplesBlock()) {
-    triples.appendTriples(visit(ctx->triplesBlock()));
+  BasicGraphPattern triples{{{}, allocator()}};
+  for (auto* triplesSameSubjectPath : ctx->triplesSameSubjectPath()) {
+    triples.appendTriples({ad_utility::transform(
+        visit(triplesSameSubjectPath), convertAndRegisterTriple, allocator())});
   }
   return triples;
 }
@@ -2209,11 +2208,7 @@ std::vector<ExpressionPtr> Visitor::visit(Parser::ExpressionListContext* ctx) {
 
 // ____________________________________________________________________________________
 Triples Visitor::visit(Parser::ConstructTriplesContext* ctx) {
-  auto result = visit(ctx->triplesSameSubject());
-  if (ctx->constructTriples()) {
-    ad_utility::appendVector(result, visit(ctx->constructTriples()));
-  }
-  return result;
+  return ad_utility::flatten(visitVector(ctx->triplesSameSubject()));
 }
 
 // ____________________________________________________________________________________

@@ -23,31 +23,23 @@ namespace sparqlParserHelpers {
 // thereby of every later stage that recurses over the parse tree. The parser
 // and the `SparqlQleverVisitor` are recursive, so without a limit a deeply
 // nested query overflows the stack of the thread and crashes the process.
-// When a limit is exceeded, an `InvalidSparqlQueryException` is thrown from
+// When the limit is exceeded, an `InvalidSparqlQueryException` is thrown from
 // inside the parse.
 //
-// There are two kinds of recursion in the grammar:
-//
-// 1. Nested constructs, namely group graph patterns, expressions, property
-// paths, blank node property lists, collections, annotation blocks, reified
-// triples, and triple terms. Every recursive cycle of the grammar, except
-// those from 2, passes through one of the rules counted in `isNestingRule`,
-// so limiting their common depth to the value of the runtime parameter
-// `sparql-max-nesting-depth` limits the depth of the parse tree.
-//
-// 2. The right-recursive list rules `triplesBlock` and `constructTriples`,
-// where each triple adds one level. Their depth is limited to the value of the
-// runtime parameter `sparql-max-triples-per-block`.
+// NOTE: The recursion of the grammar comes from the nested constructs, namely
+// group graph patterns, expressions, property paths, blank node property
+// lists, collections, annotation blocks, reified triples, and triple terms.
+// Every recursive cycle of the grammar passes through one of the rules counted
+// in `isNestingRule`, so limiting their common depth to the value of the
+// runtime parameter `sparql-max-nesting-depth` limits the depth of the parse
+// tree.
 class NestingLimitListener : public antlr4::tree::ParseTreeListener {
  private:
   size_t nestingDepth_ = 0;
-  size_t listDepth_ = 0;
-  // The two limits, read once for each parse (`enterEveryRule` is called for
-  // every node of the parse tree).
+  // The limit, read once for each parse (`enterEveryRule` is called for every
+  // node of the parse tree).
   size_t maxNestingDepth_ =
       getRuntimeParameter<&RuntimeParameters::sparqlMaxNestingDepth_>();
-  size_t maxListDepth_ =
-      getRuntimeParameter<&RuntimeParameters::sparqlMaxTriplesPerBlock_>();
 
   using P = SparqlAutomaticParser;
 
@@ -70,11 +62,6 @@ class NestingLimitListener : public antlr4::tree::ParseTreeListener {
     }
   }
 
-  static bool isListRule(size_t ruleIndex) {
-    return ruleIndex == P::RuleTriplesBlock ||
-           ruleIndex == P::RuleConstructTriples;
-  }
-
   [[noreturn]] static void reportError(const antlr4::ParserRuleContext* ctx,
                                        const std::string& message) {
     throw InvalidSparqlQueryException{
@@ -84,40 +71,24 @@ class NestingLimitListener : public antlr4::tree::ParseTreeListener {
 
  public:
   void enterEveryRule(antlr4::ParserRuleContext* ctx) override {
-    auto ruleIndex = ctx->getRuleIndex();
-    if (isNestingRule(ruleIndex)) {
-      if (++nestingDepth_ > maxNestingDepth_) {
-        reportError(
-            ctx, absl::StrCat("The nesting of group graph patterns, "
-                              "expressions, property paths, blank node "
-                              "property lists, collections, and triple terms "
-                              "is deeper than the maximum of ",
-                              maxNestingDepth_,
-                              " levels. The maximum can be changed with the "
-                              "runtime parameter `sparql-max-nesting-depth`"));
-      }
-    } else if (isListRule(ruleIndex)) {
-      if (++listDepth_ > maxListDepth_) {
-        reportError(ctx,
-                    absl::StrCat("A block of triples without a FILTER, BIND, "
-                                 "or other pattern in between has more than "
-                                 "the maximum of ",
-                                 maxListDepth_,
-                                 " subjects (triples separated by `.`). The "
-                                 "maximum can be changed with the runtime "
-                                 "parameter `sparql-max-triples-per-block`"));
-      }
+    if (isNestingRule(ctx->getRuleIndex()) &&
+        ++nestingDepth_ > maxNestingDepth_) {
+      reportError(ctx,
+                  absl::StrCat("The nesting of group graph patterns, "
+                               "expressions, property paths, blank node "
+                               "property lists, collections, and triple terms "
+                               "is deeper than the maximum of ",
+                               maxNestingDepth_,
+                               " levels. The maximum can be changed with the "
+                               "runtime parameter `sparql-max-nesting-depth`"));
     }
   }
 
   // NOTE: The parser calls this function also when it leaves a rule because
-  // of an exception, so the counters are correct in that case, too.
+  // of an exception, so the counter is correct in that case, too.
   void exitEveryRule(antlr4::ParserRuleContext* ctx) override {
-    auto ruleIndex = ctx->getRuleIndex();
-    if (isNestingRule(ruleIndex)) {
+    if (isNestingRule(ctx->getRuleIndex())) {
       --nestingDepth_;
-    } else if (isListRule(ruleIndex)) {
-      --listDepth_;
     }
   }
 

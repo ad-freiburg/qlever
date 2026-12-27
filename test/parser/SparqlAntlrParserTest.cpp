@@ -2790,42 +2790,37 @@ TEST(SparqlParser, unionChainLimitWithInclude) {
                            "operands in total"));
 }
 
-// Test that a block of triples with more than `sparql-max-triples-per-block`
-// subjects is rejected with a parse error (the grammar rules for such blocks
-// are recursive, with one level for each subject).
-TEST(SparqlParser, triplesPerBlockLimit) {
+// Test that the triples of a graph pattern and of a `CONSTRUCT` template with
+// very many subjects are parsed in the order of the input (the grammar rules
+// for both are loops, so the stack does not limit the number of subjects).
+TEST(SparqlParser, manySubjectsInTriplesBlockAndConstructTemplate) {
   using namespace limitTests;
-  auto tooManyTriples =
-      ::testing::HasSubstr("has more than the maximum of 100 subjects");
-  auto cleanup =
-      setRuntimeParameterForTest<&RuntimeParameters::sparqlMaxTriplesPerBlock_>(
-          100);
+  // One triple for each of the subjects `:s0`, `:s1`, ..., each followed by a
+  // dot.
+  size_t numSubjects = 20'000;
+  std::string triples;
+  for (size_t i = 0; i < numSubjects; ++i) {
+    absl::StrAppend(&triples, ":s", i, " :p ?o . ");
+  }
+  auto subject = [](size_t i) { return absl::StrCat("<http://x/s", i, ">"); };
 
-  // The limit holds for the triples of a graph pattern and of a `CONSTRUCT`
-  // template.
-  EXPECT_NO_THROW(
-      parseSparql("SELECT * { " + chain("?s :p ?o", " . ", 100) + " }"));
-  EXPECT_PARSE_ERROR(
-      parseSparql("SELECT * { " + chain("?s :p ?o", " . ", 101) + " }"),
-      tooManyTriples);
-  EXPECT_NO_THROW(parseSparql("CONSTRUCT { " + chain(":s :p :o", " . ", 100) +
-                              " } WHERE { ?s ?p ?o }"));
-  EXPECT_PARSE_ERROR(
-      parseSparql("CONSTRUCT { " + chain(":s :p :o", " . ", 101) +
-                  " } WHERE { ?s ?p ?o }"),
-      tooManyTriples);
+  // The triples of a graph pattern become a single basic graph pattern.
+  auto query = parseSparql("SELECT * { " + triples + "}");
+  ASSERT_EQ(query.children().size(), 1u);
+  const auto& block =
+      std::get<parsedQuery::BasicGraphPattern>(query.children().at(0))._triples;
+  ASSERT_EQ(block.size(), numSubjects);
+  for (size_t i = 0; i < numSubjects; ++i) {
+    ASSERT_EQ(block[i].s_.toString(), subject(i));
+  }
 
-  // A pattern other than triples ends a block.
-  EXPECT_NO_THROW(parseSparql(
-      absl::StrCat("SELECT * { ", chain("?s :p ?o", " . ", 100),
-                   " FILTER (?o > 0) ", chain("?s :p ?o", " . ", 100), " }")));
-
-  // The number of objects of one subject and the number of triples of an
-  // `INSERT DATA` are not limited (their grammar rules are not recursive).
-  EXPECT_NO_THROW(
-      parseSparql("SELECT * { ?s :p " + chain("?o", ", ", 10'000) + "}"));
-  EXPECT_NO_THROW(parseSparqlUpdate("INSERT DATA { " +
-                                    chain(":s :p :o", " . ", 10'000) + " }"));
+  // The same for the triples of a `CONSTRUCT` template.
+  query = parseSparql("CONSTRUCT { " + triples + "} WHERE { ?s ?p ?o }");
+  const auto& templateTriples = query.constructClause().triples_;
+  ASSERT_EQ(templateTriples.size(), numSubjects);
+  for (size_t i = 0; i < numSubjects; ++i) {
+    ASSERT_EQ(templateTriples[i][0].toSparql(), subject(i));
+  }
 }
 
 // Test that an expression with more than `sparql-max-operands-per-expression`
