@@ -11,6 +11,10 @@ To save CI resources, the checks of a pull request are controlled by labels:
 Pushes to `master`, tags, the merge queue, and manual dispatches always run
 all checks.
 
+The labels work for every pull request, independent of its base branch. In
+particular, they also work for a pull request that is stacked on another pull
+request.
+
 All workflows that are triggered by `pull_request` also listen to the
 `labeled` event, so applying one of the labels immediately triggers the
 corresponding checks. GitHub cannot filter the `labeled` event by the name of
