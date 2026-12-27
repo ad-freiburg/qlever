@@ -130,7 +130,7 @@ struct RuntimeParameters {
 
   // Maximum nesting depth of group graph patterns, expressions, property
   // paths, blank node property lists, collections, and triple terms, counted
-  // together (see `NestingLimitListener`).
+  // together (see `NestingLimitParser`).
   SizeT sparqlMaxNestingDepth_{200, "sparql-max-nesting-depth"};
   // Maximum number of operands of the chains of binary operators (`||`, `&&`,
   // `+`, `-`, `*`, `/`) in an expression, added up over the chains that are
