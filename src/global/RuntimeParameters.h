@@ -143,7 +143,7 @@ struct RuntimeParameters {
   // of operands of the chains of `UNION`s and of alternatives of a property
   // path, added up over the chains that are nested in each other. The
   // computation of a result needs about 8 KB of stack for each level.
-  SizeT queryExecutionTreeMaxDepth_{1000, "query-execution-tree-max-depth"};
+  SizeT queryExecutionTreeMaxDepth_{500, "query-execution-tree-max-depth"};
   SizeT serviceMaxRedirects_{1, "service-max-redirects"};
   SizeT queryPlanningBudget_{1500, "query-planning-budget"};
   Bool throwOnUnboundVariables_{false, "throw-on-unbound-variables"};
