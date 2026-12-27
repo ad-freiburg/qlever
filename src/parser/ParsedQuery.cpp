@@ -367,6 +367,13 @@ bool ParsedQuery::GraphPattern::addLanguageFilter(
   if (langTags.contains("")) {
     return false;
   }
+  // The optimization below creates one alternative of a property path or one
+  // operand of a `UNION` for each language. Both become a tree with one level
+  // for each language, and the planner and the query execution recurse over
+  // it. For many languages, the filter is therefore evaluated as it is.
+  if (langTags.size() > MAX_LANGUAGES_FOR_LANGUAGE_FILTER_OPTIMIZATION) {
+    return false;
+  }
   // Find all triples where the object is the `variable` and the predicate is
   // a simple `IRIREF` (neither a variable nor a complex property path).
   // Search in all the basic graph patterns, as filters have the complete

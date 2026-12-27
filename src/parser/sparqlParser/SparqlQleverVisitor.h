@@ -108,6 +108,21 @@ class SparqlQleverVisitor {
   // `getNewInternalVariable` to ensure distinctness.
   int64_t numInternalVariables_ = 0;
   int64_t numGraphPatterns_ = 0;
+  // The number of operands of the chains of binary operators (like
+  // `a + b + c`) that enclose the expression that is currently being visited.
+  // See `limitOperandChain`.
+  size_t numOperandsOnExpressionPath_ = 0;
+  // The same for the operands of the chains of `UNION`s that enclose the
+  // graph pattern that is currently being visited.
+  size_t numUnionOperandsOnPath_ = 0;
+  // The nesting depth of the group graph pattern that is currently being
+  // visited, and the maximal depth so far (including the depth of the
+  // included named subqueries) since the latter was last reset. The parser
+  // already limits the depth of the nesting in the input, but an `INCLUDE` is
+  // replaced by the pattern of its named subquery, which can itself be nested
+  // and include other named subqueries.
+  size_t groupNestingDepth_ = 0;
+  size_t maxGroupNestingDepth_ = 0;
   // The visible variables in the order in which they are encountered in the
   // query. This may contain duplicates. A variable is added via
   // `addVisibleVariable`.
@@ -130,6 +145,9 @@ class SparqlQleverVisitor {
   struct NamedSubquery {
     ParsedQuery::GraphPattern pattern_;
     qlm::vector<Variable> visibleVariables_;
+    // The nesting depth of the group graph patterns in `pattern_`, including
+    // those of the named subqueries that it includes.
+    size_t groupNestingDepth_ = 0;
   };
 
   // The named subqueries that have been defined so far, by name (including
@@ -805,6 +823,31 @@ class SparqlQleverVisitor {
   CPP_template(typename Ctx)(
       requires SparqlQleverVisitor::voidWhenVisited<SparqlQleverVisitor, Ctx>)
   void visitIf(Ctx* ctx);
+
+  // A chain of `n` operands of a binary operator (like `a + b + c`) becomes
+  // an expression tree of depth `n`, although the chain is not nested in the
+  // input. Later stages (for example, the evaluation) recurse over this tree.
+  // This function has to be called before the operands of a chain are
+  // visited. It throws an exception if the number of operands of this chain
+  // and of all the chains that enclose it exceeds
+  // `MAX_SPARQL_OPERANDS_ON_EXPRESSION_PATH`. Together with the limit on the
+  // nesting depth of the parser, this limits the depth of every expression
+  // tree. The chain is left when the returned object is destroyed.
+  class OperandChainGuard {
+    size_t* counter_;
+    size_t numOperands_;
+
+   public:
+    OperandChainGuard(size_t* counter, size_t numOperands)
+        : counter_{counter}, numOperands_{numOperands} {
+      *counter_ += numOperands_;
+    }
+    ~OperandChainGuard() { *counter_ -= numOperands_; }
+    OperandChainGuard(const OperandChainGuard&) = delete;
+    OperandChainGuard& operator=(const OperandChainGuard&) = delete;
+  };
+  [[nodiscard]] OperandChainGuard limitOperandChain(
+      const antlr4::ParserRuleContext* ctx, size_t numOperands);
 
  public:
   [[noreturn]] static void reportError(const antlr4::ParserRuleContext* ctx,

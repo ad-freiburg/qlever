@@ -1413,6 +1413,13 @@ ParsedQuery::GraphPattern QueryPlanner::seedFromVarOrIri(
 ParsedQuery::GraphPattern QueryPlanner::uniteGraphPatterns(
     std::vector<ParsedQuery::GraphPattern>&& patterns) {
   using GraphPattern = ParsedQuery::GraphPattern;
+  // The tree built below has one level for each pattern, and the planner and
+  // the query execution recurse over it.
+  if (patterns.size() > MAX_QUERY_EXECUTION_TREE_DEPTH) {
+    throw std::runtime_error{
+        absl::StrCat("A property path has more than the maximum of ",
+                     MAX_QUERY_EXECUTION_TREE_DEPTH, " alternatives")};
+  }
   // Build a tree of union operations
   auto p = GraphPattern{allocator()};
   p._graphPatterns.emplace_back(

@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 
+#include "parser/SparqlNestingLimitListener.h"
 #include "sparqlParser/generated/SparqlAutomaticLexer.h"
 #include "sparqlParser/generated/SparqlAutomaticParser.h"
 #include "util/StringUtils.h"
@@ -38,6 +39,8 @@ struct ParserAndVisitorBase {
   antlr4::CommonTokenStream tokens_{&lexer_};
   ad_utility::antlr_utility::ThrowingErrorListener<InvalidSparqlQueryException>
       errorListener_{};
+  // Rejects input that is nested too deeply, see there for details.
+  NestingLimitListener nestingLimitListener_{};
 
  public:
   SparqlAutomaticParser parser_{&tokens_};
@@ -51,6 +54,7 @@ struct ParserAndVisitorBase {
     parser_.addErrorListener(&errorListener_);
     lexer_.removeErrorListeners();
     lexer_.addErrorListener(&errorListener_);
+    parser_.addParseListener(&nestingLimitListener_);
   }
 
   template <typename ContextType>

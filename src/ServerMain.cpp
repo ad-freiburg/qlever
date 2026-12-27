@@ -5,6 +5,8 @@
 //
 // Copyright 2025, Bayerische Motoren Werke Aktiengesellschaft (BMW AG)
 
+#include <pthread.h>
+
 #include <boost/program_options.hpp>
 #include <cstdint>
 #include <cstdlib>
@@ -31,8 +33,32 @@ using std::string;
 
 namespace po = boost::program_options;
 
+namespace {
+// Set the stack size of all threads that are created from now on (including
+// those of the HTTP server and of the thread pool for the queries) to
+// `SERVER_THREAD_STACK_SIZE`. Without this, the stack size depends on the
+// environment (with glibc, it is the stack size limit of the process when it
+// was started, typically 8 MB, but only 2 MB when that limit is `unlimited`).
+// Parsing, planning, and executing a query are recursive, and the limits on
+// the nesting depth of a query assume a sufficiently large stack.
+void setDefaultThreadStackSize() {
+#ifdef __GLIBC__
+  pthread_attr_t attributes;
+  if (pthread_attr_init(&attributes) != 0) {
+    return;
+  }
+  if (pthread_attr_setstacksize(&attributes,
+                                SERVER_THREAD_STACK_SIZE.getBytes()) == 0) {
+    pthread_setattr_default_np(&attributes);
+  }
+  pthread_attr_destroy(&attributes);
+#endif
+}
+}  // namespace
+
 // Main function.
 int main(int argc, char** argv) {
+  setDefaultThreadStackSize();
   // TODO<joka921> This is a hack, because the unit tests currently don't work
   // with the strip-columns feature.
   setRuntimeParameter<&RuntimeParameters::stripColumns_>(true);

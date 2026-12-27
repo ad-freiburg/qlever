@@ -34,6 +34,31 @@ TEST(QueryExecutionTree, getVariableColumn) {
   EXPECT_ANY_THROW(qet->getVariableColumn(y));
 }
 
+// Test that a tree deeper than `MAX_QUERY_EXECUTION_TREE_DEPTH` cannot be
+// constructed (the recursion over a much deeper tree overflows the stack).
+TEST(QueryExecutionTree, depthLimit) {
+  using Vars = std::vector<std::optional<Variable>>;
+  auto* qec = ad_utility::testing::getQec();
+  auto makeLeaf = [&qec]() {
+    return ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, makeIdTableFromVector({{1}}), Vars{Variable{"?a"}});
+  };
+  // A left-deep tree of `Union`s with the maximal depth.
+  auto tree = makeLeaf();
+  for (size_t depth = 2; depth <= MAX_QUERY_EXECUTION_TREE_DEPTH; ++depth) {
+    tree = ad_utility::makeExecutionTree<Union>(qec, tree, makeLeaf());
+  }
+  // The depth is determined by the deepest child.
+  EXPECT_NO_THROW(
+      ad_utility::makeExecutionTree<Union>(qec, makeLeaf(), makeLeaf()));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      ad_utility::makeExecutionTree<Union>(qec, tree, makeLeaf()),
+      ::testing::HasSubstr("The query execution tree is deeper than"));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      ad_utility::makeExecutionTree<Union>(qec, makeLeaf(), tree),
+      ::testing::HasSubstr("The query execution tree is deeper than"));
+}
+
 // _____________________________________________________________________________
 TEST(QueryExecutionTree, sortedUnionSpecialCase) {
   using Var = Variable;

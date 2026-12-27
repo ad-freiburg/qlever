@@ -1271,6 +1271,8 @@ void Visitor::selectExistsVariables(SparqlFilter& filter) const {
 // _____________________________________________________________________________
 GraphPattern Visitor::visit(Parser::GroupGraphPatternContext* ctx) {
   GraphPattern pattern{allocator()};
+  OperandChainGuard nestingGuard{&groupNestingDepth_, 1};
+  maxGroupNestingDepth_ = std::max(maxGroupNestingDepth_, groupNestingDepth_);
 
   // The triples inside a group belong to a basic graph pattern of their own,
   // no matter which basic graph pattern was active in the enclosing scope.
@@ -1824,11 +1826,14 @@ void Visitor::visit(Parser::NamedSubqueryDefinitionContext* ctx) {
   // The pattern of a named subquery is parsed in a clean environment: it sees
   // no variables from the outside, and its variables only become visible via
   // the SELECT clause of the subquery around an `INCLUDE`.
+  AD_CORRECTNESS_CHECK(groupNestingDepth_ == 0);
+  maxGroupNestingDepth_ = 0;
   auto freshContextResult = visitInFreshQueryContext(ctx->groupGraphPattern());
   auto [it, isNewName] = namedSubqueries_.emplace(
       std::move(name),
       NamedSubquery{std::move(freshContextResult.result_),
-                    std::move(freshContextResult.visibleVariables_)});
+                    std::move(freshContextResult.visibleVariables_),
+                    std::exchange(maxGroupNestingDepth_, 0)});
   if (!isNewName) {
     reportError(ctx, absl::StrCat("The named subquery \"", it->first,
                                   "\" is defined more than once"));
@@ -1901,7 +1906,18 @@ ParsedQuery::GraphPattern Visitor::visitSoleInclude(
                      "before the query body via `WITH ",
                      name, " AS { ... }`"));
   }
-  const auto& [pattern, visibleVariables] = it->second;
+  const auto& [pattern, visibleVariables, depthOfPattern] = it->second;
+  // The group of the `INCLUDE` is replaced by the pattern, so the outermost
+  // group of the pattern is not an additional level.
+  size_t depthWithPattern = groupNestingDepth_ - 1 + depthOfPattern;
+  if (depthWithPattern > MAX_SPARQL_NESTING_DEPTH) {
+    reportError(includeCtx,
+                absl::StrCat("With the named subquery \"", name,
+                             "\" included, the nesting of group graph "
+                             "patterns is deeper than the maximum of ",
+                             MAX_SPARQL_NESTING_DEPTH, " levels"));
+  }
+  maxGroupNestingDepth_ = std::max(maxGroupNestingDepth_, depthWithPattern);
   ql::ranges::for_each(visibleVariables, [this](const Variable& variable) {
     addVisibleVariable(variable);
   });
@@ -2072,6 +2088,17 @@ GraphPattern wrap(GraphPatternOperation op,
 // ____________________________________________________________________________________
 GraphPatternOperation Visitor::visit(
     Parser::GroupOrUnionGraphPatternContext* ctx) {
+  // A `UNION` of `n` patterns becomes a pattern that is nested `n` levels
+  // deep, see below. The planner and the query execution recurse over it.
+  size_t numOperands = ctx->groupGraphPattern().size();
+  size_t numAdded = numOperands > 1 ? numOperands : 0;
+  if (numUnionOperandsOnPath_ + numAdded > MAX_QUERY_EXECUTION_TREE_DEPTH) {
+    reportError(ctx, absl::StrCat("A chain of `UNION`s, together with the "
+                                  "chains of `UNION`s around it, has more "
+                                  "than the maximum of ",
+                                  MAX_QUERY_EXECUTION_TREE_DEPTH, " operands"));
+  }
+  OperandChainGuard chainGuard{&numUnionOperandsOnPath_, numAdded};
   auto children = visitVector(ctx->groupGraphPattern());
   if (children.size() > 1) {
     // https://en.cppreference.com/w/cpp/algorithm/accumulate
@@ -2762,8 +2789,26 @@ GraphTerm Visitor::visit(Parser::GraphTermContext* ctx) {
 }
 
 // ____________________________________________________________________________________
+Visitor::OperandChainGuard Visitor::limitOperandChain(
+    const antlr4::ParserRuleContext* ctx, size_t numOperands) {
+  // A single operand is not a chain and adds no level.
+  size_t numAdded = numOperands > 1 ? numOperands : 0;
+  if (numOperandsOnExpressionPath_ + numAdded >
+      MAX_SPARQL_OPERANDS_ON_EXPRESSION_PATH) {
+    reportError(
+        ctx, absl::StrCat(
+                 "An expression has chains of binary operators (`||`, "
+                 "`&&`, `+`, `-`, `*`, `/`) with more than the maximum "
+                 "of ",
+                 MAX_SPARQL_OPERANDS_ON_EXPRESSION_PATH, " operands in total"));
+  }
+  return {&numOperandsOnExpressionPath_, numAdded};
+}
+
+// ____________________________________________________________________________________
 ExpressionPtr Visitor::visit(Parser::ConditionalOrExpressionContext* ctx) {
   auto childContexts = ctx->conditionalAndExpression();
+  auto chainGuard = limitOperandChain(ctx, childContexts.size());
   auto children = visitVector(ctx->conditionalAndExpression());
   AD_CONTRACT_CHECK(!children.empty());
   auto result = std::move(children.front());
@@ -2778,6 +2823,7 @@ ExpressionPtr Visitor::visit(Parser::ConditionalOrExpressionContext* ctx) {
 
 // ____________________________________________________________________________________
 ExpressionPtr Visitor::visit(Parser::ConditionalAndExpressionContext* ctx) {
+  auto chainGuard = limitOperandChain(ctx, ctx->valueLogical().size());
   auto children = visitVector(ctx->valueLogical());
   AD_CONTRACT_CHECK(!children.empty());
   // Give each conjunct its original input as descriptor, for the FILTERs that
@@ -2855,6 +2901,8 @@ ExpressionPtr Visitor::visit(Parser::NumericExpressionContext* ctx) {
 
 // ____________________________________________________________________________________
 ExpressionPtr Visitor::visit(Parser::AdditiveExpressionContext* ctx) {
+  auto chainGuard = limitOperandChain(
+      ctx, 1 + ctx->multiplicativeExpressionWithSign().size());
   auto result = visit(ctx->multiplicativeExpression());
 
   for (OperatorAndExpression& signAndExpression :
@@ -2898,6 +2946,8 @@ Visitor::OperatorAndExpression Visitor::visit(
 // ____________________________________________________________________________________
 Visitor::OperatorAndExpression Visitor::visit(
     Parser::MultiplicativeExpressionWithLeadingSignButNoSpaceContext* ctx) {
+  auto chainGuard =
+      limitOperandChain(ctx, 1 + ctx->multiplyOrDivideExpression().size());
   Operator op =
       ctx->numericLiteralPositive() ? Operator::Plus : Operator::Minus;
 
@@ -2944,6 +2994,8 @@ Visitor::OperatorAndExpression Visitor::visit(
 
 // ____________________________________________________________________________________
 ExpressionPtr Visitor::visit(Parser::MultiplicativeExpressionContext* ctx) {
+  auto chainGuard =
+      limitOperandChain(ctx, 1 + ctx->multiplyOrDivideExpression().size());
   auto result = visit(ctx->unaryExpression());
 
   for (OperatorAndExpression& opAndExp :
