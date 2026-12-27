@@ -12,8 +12,11 @@
 
 #include <absl/strings/str_cat.h>
 
+#include <vector>
+
 #include "global/RuntimeParameters.h"
 #include "sparqlParser/generated/SparqlAutomaticParser.h"
+#include "util/Exception.h"
 #include "util/ParseException.h"
 #include "util/antlr/GenerateAntlrExceptionMetadata.h"
 
@@ -38,14 +41,18 @@ namespace sparqlParserHelpers {
 // would be the obvious way to count the depth. As soon as a parse listener is
 // registered, ANTLR makes several virtual calls and a `dynamic_cast` for each
 // rule that is entered or left and one call for each token, which made the
-// parsing of large updates about 10 % slower. The subclass costs one virtual
-// call for each rule that is entered.
+// parsing of large updates about 10 % slower. The subclass only adds a check
+// of the rule index for each rule that is entered.
 class NestingLimitParser : public SparqlAutomaticParser {
  private:
   // The limit, read once for each parse (`enterRule` is called for every node
   // of the parse tree).
   size_t maxNestingDepth_ =
       getRuntimeParameter<&RuntimeParameters::sparqlMaxNestingDepth_>();
+
+  // The contexts of the nesting rules that are currently open, from the
+  // outermost to the innermost, see `enterRule`.
+  std::vector<const antlr4::tree::ParseTree*> openNestingRules_;
 
   static bool isNestingRule(size_t ruleIndex) {
     switch (ruleIndex) {
@@ -69,29 +76,36 @@ class NestingLimitParser : public SparqlAutomaticParser {
  public:
   using SparqlAutomaticParser::SparqlAutomaticParser;
 
-  // When a nesting rule is entered, count the nesting rules on the path from
-  // its context to the root of the parse tree, and throw an exception if there
-  // are more than the limit.
+  // When a nesting rule is entered, update `openNestingRules_`, and throw an
+  // exception if more nesting rules are open than the limit.
   //
   // NOTE: The depth cannot be maintained with a counter because the
-  // counterpart `exitRule` is not virtual in ANTLR. The path is only walked
-  // for the nesting rules, and it has at most about ten contexts for each
-  // level of nesting, so its length is at most a small multiple of the limit.
+  // counterpart `exitRule` is not virtual in ANTLR, so the nesting rules that
+  // were left are only removed here. The open ones are exactly those up to the
+  // closest ancestor that is a nesting rule, and that ancestor is at most 18
+  // contexts away (the longest sequence of rules of the grammar without a
+  // nesting rule). Walking the whole path to the root instead would cost
+  // thousands of steps for each of the innermost rules of a deeply nested
+  // input.
   void enterRule(antlr4::ParserRuleContext* ctx, size_t state,
                  size_t ruleIndex) override {
     SparqlAutomaticParser::enterRule(ctx, state, ruleIndex);
     if (!isNestingRule(ruleIndex)) {
       return;
     }
-    size_t nestingDepth = 1;
-    for (auto* ancestor = ctx->parent; ancestor != nullptr;
-         ancestor = ancestor->parent) {
-      if (isNestingRule(antlrcpp::downCast<antlr4::RuleContext*>(ancestor)
-                            ->getRuleIndex())) {
-        ++nestingDepth;
-      }
+    const antlr4::tree::ParseTree* ancestor = ctx->parent;
+    while (
+        ancestor != nullptr &&
+        !isNestingRule(antlrcpp::downCast<const antlr4::RuleContext*>(ancestor)
+                           ->getRuleIndex())) {
+      ancestor = ancestor->parent;
     }
-    if (nestingDepth > maxNestingDepth_) {
+    while (!openNestingRules_.empty() && openNestingRules_.back() != ancestor) {
+      openNestingRules_.pop_back();
+    }
+    AD_CORRECTNESS_CHECK(ancestor == nullptr || !openNestingRules_.empty());
+    openNestingRules_.push_back(ctx);
+    if (openNestingRules_.size() > maxNestingDepth_) {
       throw InvalidSparqlQueryException{
           absl::StrCat("The nesting of group graph patterns, expressions, "
                        "property paths, blank node property lists, "

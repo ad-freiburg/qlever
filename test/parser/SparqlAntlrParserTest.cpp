@@ -2728,6 +2728,17 @@ TEST(SparqlParser, nestingDepthLimit) {
   EXPECT_PARSE_ERROR(
       parseSparql("SELECT * " + nested("{", " ?s ?p ?o ", "}", 8)),
       ::testing::HasSubstr("is deeper than the maximum of 7 levels"));
+
+  // Groups next to each other do not add up, and the limit is also exact for
+  // a group that comes after groups that have already been left.
+  std::string siblings = repeat("{ ?s ?p ?o } ", 20);
+  auto deep = [](size_t n) { return nested("{", " ?s ?p ?o ", "}", n); };
+  EXPECT_NO_THROW(parseSparql(
+      absl::StrCat("SELECT * { ", siblings, deep(6), siblings, deep(6), " }")));
+  EXPECT_PARSE_ERROR(
+      parseSparql(absl::StrCat("SELECT * { ", siblings, deep(6), siblings,
+                               deep(7), " }")),
+      ::testing::HasSubstr("is deeper than the maximum of 7 levels"));
 }
 
 // Test that the pattern of a named subquery counts for the nesting depth where
