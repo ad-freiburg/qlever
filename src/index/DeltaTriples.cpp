@@ -572,12 +572,11 @@ void DeltaTriples::modifyTriplesImpl(CancellationHandle cancellationHandle,
 
 // ____________________________________________________________________________
 void DeltaTriples::startUndoLog() {
-  AD_CONTRACT_CHECK(!undoLog_.has_value());
-  bool setsAreEmpty = triplesSetsNormal_.triplesInserted_.empty() &&
-                      triplesSetsNormal_.triplesDeleted_.empty() &&
-                      triplesSetsInternal_.triplesInserted_.empty() &&
-                      triplesSetsInternal_.triplesDeleted_.empty();
-  undoLog_.emplace(UndoLog{setsAreEmpty, {}});
+  size_t numTriples = triplesSetsNormal_.triplesInserted_.size() +
+                      triplesSetsNormal_.triplesDeleted_.size() +
+                      triplesSetsInternal_.triplesInserted_.size() +
+                      triplesSetsInternal_.triplesDeleted_.size();
+  undoLog_.emplace(UndoLog{numTriples == 0, {}});
 }
 
 // ____________________________________________________________________________
@@ -598,30 +597,28 @@ void DeltaTriples::recordInUndoLog(TriplesSet& set, bool addedOrErased,
 
 // ____________________________________________________________________________
 void DeltaTriples::rollback(const LocatedTriplesState& stateBefore) {
-  AD_CONTRACT_CHECK(undoLog_.has_value());
+  UndoLog& undoLog = undoLog_.value();
 
   // Restore the sets of triples: clear them if they were empty before,
   // otherwise undo the recorded changes, the last change first.
-  if (undoLog_->setsWereEmpty_) {
+  if (undoLog.setsWereEmpty_) {
     triplesSetsNormal_.triplesInserted_.clear();
     triplesSetsNormal_.triplesDeleted_.clear();
     triplesSetsInternal_.triplesInserted_.clear();
     triplesSetsInternal_.triplesDeleted_.clear();
   }
-  for (TriplesSetChange& change : undoLog_->changes_ | ql::views::reverse) {
+  for (TriplesSetChange& change : undoLog.changes_ | ql::views::reverse) {
     auto& set = *change.set_;
-    switch (change.kind_) {
-      case TriplesSetChange::Kind::Added:
-        ql::ranges::for_each(
-            change.triples_,
-            [&set](const IdTriple<0>& triple) { set.erase(triple); });
-        break;
-      case TriplesSetChange::Kind::Erased:
-        set.insert(change.triples_.begin(), change.triples_.end());
-        break;
-      case TriplesSetChange::Kind::Cleared:
-        set.swap(change.clearedSet_);
-        break;
+    using Kind = TriplesSetChange::Kind;
+    if (change.kind_ == Kind::Added) {
+      ql::ranges::for_each(change.triples_, [&set](const IdTriple<0>& triple) {
+        set.erase(triple);
+      });
+    } else if (change.kind_ == Kind::Erased) {
+      set.insert(change.triples_.begin(), change.triples_.end());
+    } else {
+      // The remaining kind is `Kind::Cleared`.
+      set.swap(change.clearedSet_);
     }
   }
   discardUndoLog();
