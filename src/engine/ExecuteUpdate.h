@@ -14,6 +14,12 @@
 #include "util/CancellationHandle.h"
 #include "util/TimeTracer.h"
 
+// The exception that is thrown when an `ASSERT` operation fails. Its message
+// is meant for the user who sent the update request.
+class AssertionFailedException : public std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 class ExecuteUpdate {
  public:
   using CancellationHandle = ad_utility::SharedCancellationHandle;
@@ -40,6 +46,14 @@ class ExecuteUpdate {
                                           const std::vector<IdTriple<>>& b);
 
  private:
+  // Throw an `AssertionFailedException` if `result` of the given `ASSERT`
+  // operation has a row (which means that the assertion is violated). The
+  // exception message is the value of the `MESSAGE` expression for the first
+  // row. If there is none or it is undefined, it is the operation itself.
+  static void throwIfAssertionFailed(
+      const Index& index, const ParsedQuery& query, const Result& result,
+      const VariableToColumnMap& variableColumns);
+
   // Resolve all `TripleComponent`s and `Graph`s in a vector of
   // `SparqlTripleSimpleWithGraph` into `Variable`s or `Id`s.
   static std::pair<std::vector<ExecuteUpdate::TransformedTriple>, LocalVocab>

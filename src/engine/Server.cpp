@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "backports/filesystem.h"
+#include "engine/ExecuteUpdate.h"
 #include "engine/ExportQueryExecutionTrees.h"
 #include "engine/GraphStoreProtocol.h"
 #include "engine/HttpApiHelpers.h"
@@ -1460,11 +1461,13 @@ Awaitable<void> Server::processUpdate(
                 auto tracer = ad_utility::timer::TimeTracer("update");
                 // The augmented metadata is invalidated by any update. It is
                 // only updated automatically at the end of modify. Updates with
-                // non-empty graph patterns need the augmented metadata. Update
-                // the augmented metadata before executing those updates.
+                // non-empty graph patterns (which includes those with only a
+                // FILTER) need the augmented metadata. Update the augmented
+                // metadata before executing those updates.
                 tracer.beginTrace("updateMetadata");
                 if (i != 0 &&
-                    !update._rootGraphPattern._graphPatterns.empty()) {
+                    !(update._rootGraphPattern._graphPatterns.empty() &&
+                      update._rootGraphPattern._filters.empty())) {
                   deltaTriples.updateAugmentedMetadata();
                 }
                 tracer.endTrace("updateMetadata");
@@ -1584,6 +1587,11 @@ Awaitable<void> Server::processOperation(
     responseStatus = http::status::conflict;
     exceptionErrorMsg = e.what();
     metrics_->sparqlErrors_->Add(1, {SparqlErrorType::inUse});
+  } catch (const AssertionFailedException& e) {
+    // The update request is well-formed, but conflicts with the current data.
+    responseStatus = http::status::conflict;
+    exceptionErrorMsg = e.what();
+    metrics_->sparqlErrors_->Add(1, {SparqlErrorType::assertion});
   } catch (const ad_utility::CancellationException& e) {
     // Send 429 status code to indicate that the time limit was reached
     // or the query was cancelled because of some other reason.

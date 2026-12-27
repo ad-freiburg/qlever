@@ -720,6 +720,41 @@ TEST(ServerTest, clearDeltaTriples) {
   expectCounts(DeltaTriplesCount{0, 0});
 }
 
+// Test that an update request with an `ASSERT` that fails is answered with the
+// status 409 and the message of the `ASSERT`, and changes nothing.
+TEST(ServerTest, assertOperation) {
+  auto qec = getQec(TestIndexConfig{"<a> <b> <c> ."});
+  auto server = makeServerForTesting(qec->getIndex().getOnDiskBase());
+  auto processUpdate = [&server](std::string update) {
+    return server.process(
+        makeRequest(http::verb::post, "/",
+                    {{http::field::content_type, "application/sparql-update"},
+                     {http::field::authorization, "Bearer accessToken"}},
+                    std::move(update)));
+  };
+  auto expectCounts = [&server](DeltaTriplesCount expected) {
+    EXPECT_THAT(server.deltaTriplesManager()
+                    .getCurrentLocatedTriplesSharedState()
+                    ->counts_,
+                testing::Optional(testing::Eq(expected)));
+  };
+
+  // An `ASSERT` that holds after the operation before it.
+  EXPECT_THAT(processUpdate("INSERT DATA { <d> <e> <f> } ; "
+                            "ASSERT EXISTS { <d> <e> <f> }"),
+              StatusIs(http::status::ok));
+  expectCounts(DeltaTriplesCount{1, 0});
+
+  // An `ASSERT` that fails after the operation before it.
+  auto response = processUpdate(
+      "INSERT DATA { <g> <h> <i> } ; "
+      "ASSERT NOT EXISTS { ?s <h> ?o } MESSAGE CONCAT(\"Found \", STR(?s))");
+  EXPECT_THAT(response, StatusIs(http::status::conflict));
+  EXPECT_THAT(responseBodyToString(std::move(response.body())),
+              testing::HasSubstr("Assertion failed: Found g"));
+  expectCounts(DeltaTriplesCount{1, 0});
+}
+
 // _____________________________________________________________________________
 TEST(ServerTest, vacuumDeltaTriples) {
   auto qec = getQec(TestIndexConfig{"<a> <b> <c> ."});

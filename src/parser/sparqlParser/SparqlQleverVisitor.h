@@ -396,6 +396,8 @@ class SparqlQleverVisitor {
 
   ParsedQuery visit(Parser::ModifyContext* ctx);
 
+  ParsedQuery visit(Parser::AssertOperationContext* ctx);
+
   Quads visit(Parser::DeleteClauseContext* ctx);
 
   Quads visit(Parser::InsertClauseContext* ctx);

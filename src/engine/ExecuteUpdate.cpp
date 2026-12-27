@@ -22,6 +22,9 @@ UpdateMetadata ExecuteUpdate::executeUpdate(
   tracer.beginTrace("evaluateWhere");
   auto result = qet.getResult(false);
   tracer.endTrace("evaluateWhere");
+  if (query.updateClause().assertion_.has_value()) {
+    throwIfAssertionFailed(index, query, *result, qet.getVariableColumns());
+  }
   auto [toInsert, toDelete] =
       computeGraphUpdateQuads(index, query, *result, qet.getVariableColumns(),
                               cancellationHandle, metadata, tracer);
@@ -44,6 +47,29 @@ UpdateMetadata ExecuteUpdate::executeUpdate(
   deltaTriples.consolidateAll();
   tracer.endTrace("consolidateSortedDeltaTriples");
   return metadata;
+}
+
+// _____________________________________________________________________________
+void ExecuteUpdate::throwIfAssertionFailed(
+    const Index& index, const ParsedQuery& query, const Result& result,
+    const VariableToColumnMap& variableColumns) {
+  const auto& idTable = result.idTableView();
+  if (idTable.empty()) {
+    return;
+  }
+  const auto& messageVariable =
+      query.updateClause().assertion_.value().messageVariable_;
+  std::optional<std::string> message;
+  if (messageVariable.has_value()) {
+    Id id =
+        idTable(0, variableColumns.at(messageVariable.value()).columnIndex_);
+    if (auto stringAndType = ql::exportIds::idToStringAndType<true>(
+            index, id, result.localVocab())) {
+      message = std::move(stringAndType.value().first);
+    }
+  }
+  throw AssertionFailedException{absl::StrCat(
+      "Assertion failed: ", message.value_or(query._originalString))};
 }
 
 // _____________________________________________________________________________

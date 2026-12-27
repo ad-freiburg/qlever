@@ -229,6 +229,11 @@ class SparqlAutomaticBaseVisitor : public SparqlAutomaticVisitor {
     return visitChildren(ctx);
   }
 
+  virtual std::any visitAssertOperation(
+      SparqlAutomaticParser::AssertOperationContext* ctx) override {
+    return visitChildren(ctx);
+  }
+
   virtual std::any visitDeleteClause(
       SparqlAutomaticParser::DeleteClauseContext* ctx) override {
     return visitChildren(ctx);
