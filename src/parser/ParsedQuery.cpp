@@ -338,9 +338,22 @@ const qlm::vector<Variable>& ParsedQuery::getVisibleVariables() const {
 // _____________________________________________________________________________
 void ParsedQuery::registerVariablesVisibleInQueryBody(
     ql::span<const Variable> variables) {
-  for (const auto& var : variables) {
-    registerVariableVisibleInQueryBody(var);
-  }
+  // Add each variable that is not internal and not yet visible, in the order
+  // of the input (with a hash set, because `registerVariableVisibleInQueryBody`
+  // takes time linear in the number of visible variables, which would be
+  // quadratic for a query body with very many variables).
+  auto addVariables = [&variables](auto& clause) {
+    auto& visibleVariables = clause.visibleVariables_;
+    ad_utility::HashSet<Variable> isVisible{visibleVariables.begin(),
+                                            visibleVariables.end()};
+    for (const auto& variable : variables) {
+      if (!ql::starts_with(variable.name(), QLEVER_INTERNAL_VARIABLE_PREFIX) &&
+          isVisible.insert(variable).second) {
+        visibleVariables.push_back(variable);
+      }
+    }
+  };
+  std::visit(addVariables, _clause);
 }
 
 // _____________________________________________________________________________
