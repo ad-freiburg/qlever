@@ -112,17 +112,24 @@ class SparqlQleverVisitor {
   // `a + b + c`) that enclose the expression that is currently being visited.
   // See `limitOperandChain`.
   size_t numOperandsOnExpressionPath_ = 0;
-  // The same for the operands of the chains of `UNION`s that enclose the
-  // graph pattern that is currently being visited.
+  // The same for the operands of the chains of `UNION`s and for the
+  // alternatives of the property paths that enclose the graph pattern or
+  // property path that is currently being visited. See `limitUnionChain`.
   size_t numUnionOperandsOnPath_ = 0;
   // The nesting depth of the group graph pattern that is currently being
-  // visited, and the maximal depth so far (including the depth of the
-  // included named subqueries) since the latter was last reset. The parser
-  // already limits the depth of the nesting in the input, but an `INCLUDE` is
-  // replaced by the pattern of its named subquery, which can itself be nested
-  // and include other named subqueries.
+  // visited.
   size_t groupNestingDepth_ = 0;
+  // The maximal values of `groupNestingDepth_` and `numUnionOperandsOnPath_`
+  // since they were last reset, including the values from the included named
+  // subqueries.
+  //
+  // NOTE: The limits on the nesting depth and on the chains hold for the
+  // input, but an `INCLUDE` is replaced by the pattern of its named subquery,
+  // which can itself be nested, have chains, and include other named
+  // subqueries. The maximal values are needed to also limit the result of
+  // these replacements.
   size_t maxGroupNestingDepth_ = 0;
+  size_t maxNumUnionOperandsOnPath_ = 0;
   // The visible variables in the order in which they are encountered in the
   // query. This may contain duplicates. A variable is added via
   // `addVisibleVariable`.
@@ -145,9 +152,12 @@ class SparqlQleverVisitor {
   struct NamedSubquery {
     ParsedQuery::GraphPattern pattern_;
     qlm::vector<Variable> visibleVariables_;
-    // The nesting depth of the group graph patterns in `pattern_`, including
-    // those of the named subqueries that it includes.
+    // The nesting depth of the group graph patterns in `pattern_`, and the
+    // maximal number of operands of the chains of `UNION`s and of alternatives
+    // of a property path in `pattern_` that are nested in each other, both
+    // including those of the named subqueries that `pattern_` includes.
     size_t groupNestingDepth_ = 0;
+    size_t numUnionOperands_ = 0;
   };
 
   // The named subqueries that have been defined so far, by name (including
@@ -824,27 +834,43 @@ class SparqlQleverVisitor {
       requires SparqlQleverVisitor::voidWhenVisited<SparqlQleverVisitor, Ctx>)
   void visitIf(Ctx* ctx);
 
-  // Add `amount` to `*counter` and subtract it again on destruction.
+  // Add `amount` to `*counter` and subtract it again on destruction. If
+  // `maxValue` is given, raise `*maxValue` to the new value of `*counter` if
+  // that is larger.
   class CounterGuard {
     size_t* counter_;
     size_t amount_;
 
    public:
-    CounterGuard(size_t* counter, size_t amount)
+    CounterGuard(size_t* counter, size_t amount, size_t* maxValue = nullptr)
         : counter_{counter}, amount_{amount} {
       *counter_ += amount_;
+      if (maxValue != nullptr) {
+        *maxValue = std::max(*maxValue, *counter_);
+      }
     }
     ~CounterGuard() { *counter_ -= amount_; }
     CounterGuard(const CounterGuard&) = delete;
     CounterGuard& operator=(const CounterGuard&) = delete;
   };
 
+  // Enter a chain of `numOperands` operands, the chain is left when the
+  // returned object is destroyed. Throw an exception if this chain and the
+  // chains that enclose it (`*numOperandsOnPath` is the number of their
+  // operands) have more operands in total than the value of the runtime
+  // parameter `MaxOperandsParameter`. The message of the exception starts
+  // with `description` and names the runtime parameter as `parameterName`.
+  // For `maxNumOperandsOnPath`, see `CounterGuard`.
+  template <auto MaxOperandsParameter>
+  [[nodiscard]] static CounterGuard limitChain(
+      const antlr4::ParserRuleContext* ctx, size_t numOperands,
+      size_t* numOperandsOnPath, std::string_view description,
+      std::string_view parameterName, size_t* maxNumOperandsOnPath = nullptr);
+
   // Enter a chain of `numOperands` operands of a binary operator (like
-  // `a + b + c`), the chain is left when the returned object is destroyed.
-  // Throw an exception if this chain and the chains that enclose it have more
-  // operands in total than the value of the runtime parameter
-  // `sparql-max-operands-per-expression`. This function has to be called
-  // before the operands of a chain are visited.
+  // `a + b + c`), with the limit `sparql-max-operands-per-expression`, see
+  // `limitChain`. This function has to be called before the operands of the
+  // chain are visited.
   //
   // NOTE: A chain of `n` operands becomes an expression tree of depth `n`,
   // although the chain is not nested in the input, and later stages (for
@@ -852,6 +878,17 @@ class SparqlQleverVisitor {
   // on the nesting depth in the parser, this limits the depth of every
   // expression tree.
   [[nodiscard]] CounterGuard limitOperandChain(
+      const antlr4::ParserRuleContext* ctx, size_t numOperands);
+
+  // The same for a chain of `numOperands` operands of `UNION` or of
+  // alternatives of a property path, with the limit
+  // `query-execution-tree-max-depth`.
+  //
+  // NOTE: Both kinds of chains become a tree of `Union` operations with one
+  // level for each operand, and a property path can be inside of a chain of
+  // `UNION`s, so they are counted together. The planner and the query
+  // execution recurse over this tree.
+  [[nodiscard]] CounterGuard limitUnionChain(
       const antlr4::ParserRuleContext* ctx, size_t numOperands);
 
  public:

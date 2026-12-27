@@ -139,13 +139,14 @@ struct RuntimeParameters {
   // Maximum number of operands of the chains of binary operators (`||`, `&&`,
   // `+`, `-`, `*`, `/`) in an expression, added up over the chains that are
   // nested in each other. Such a chain becomes a tree with one level for each
-  // operand.
+  // operand. This is also the maximum number of elements of a negated
+  // property set (which becomes a chain of `&&`).
   SizeT sparqlMaxOperandsPerExpression_{2000,
                                         "sparql-max-operands-per-expression"};
   // Maximum depth of a `QueryExecutionTree`, which is also the maximum number
-  // of operands of a chain of `UNION`s and of alternatives of a property
-  // path. The computation of a result needs about 8 KB of stack for each
-  // level.
+  // of operands of the chains of `UNION`s and of alternatives of a property
+  // path, added up over the chains that are nested in each other. The
+  // computation of a result needs about 8 KB of stack for each level.
   SizeT queryExecutionTreeMaxDepth_{1000, "query-execution-tree-max-depth"};
   SizeT serviceMaxRedirects_{1, "service-max-redirects"};
   SizeT queryPlanningBudget_{1500, "query-planning-budget"};

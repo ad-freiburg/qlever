@@ -2760,6 +2760,36 @@ TEST(SparqlParser, nestingDepthLimitWithInclude) {
   EXPECT_PARSE_ERROR(parseSparql(includeChain(1000)), tooDeepWithInclude);
 }
 
+// Test that the chains of `UNION`s and of alternatives of a property path in
+// the pattern of a named subquery count for the limit on these chains where
+// the pattern is included (see the previous test).
+TEST(SparqlParser, unionChainLimitWithInclude) {
+  using namespace limitTests;
+  // A chain of `n + 1` named subqueries, where the first one has a property
+  // path with three alternatives, and each further one is a `UNION` of the
+  // previous one and two other patterns. The query includes the last one.
+  auto includeChain = [](size_t n) {
+    std::string query = "WITH %a0 AS { ?s :p|:q|:r ?o } ";
+    for (size_t i = 1; i <= n; ++i) {
+      absl::StrAppend(&query, "WITH %a", i, " AS { { SELECT ?s { INCLUDE %a",
+                      i - 1, " } } UNION { ?s ?p ?o } UNION { ?s ?p ?o } } ");
+    }
+    absl::StrAppend(&query, "SELECT * { { SELECT ?s { INCLUDE %a", n, " } } }");
+    return query;
+  };
+
+  // Each named subquery adds three operands.
+  auto cleanup = setRuntimeParameterForTest<
+      &RuntimeParameters::queryExecutionTreeMaxDepth_>(33);
+  EXPECT_NO_THROW(parseSparql(includeChain(10)));
+  EXPECT_PARSE_ERROR(
+      parseSparql(includeChain(11)),
+      ::testing::HasSubstr("included, the chains of `UNION`s and of "
+                           "alternatives of a property path that are nested in "
+                           "each other have more than the maximum of 33 "
+                           "operands in total"));
+}
+
 // Test that a block of triples with more than `sparql-max-triples-per-block`
 // subjects is rejected with a parse error (the grammar rules for such blocks
 // are recursive, with one level for each subject).
@@ -2847,22 +2877,29 @@ TEST(SparqlParser, operandsPerExpressionLimit) {
                               chain("1", " ", 10'000) + " } }"));
 }
 
-// Test that a chain of `UNION`s with more than `query-execution-tree-max-depth`
-// operands is rejected with a parse error (such a chain becomes a pattern with
-// one level for each operand).
+// Test that a chain of `UNION`s or of alternatives of a property path with more
+// than `query-execution-tree-max-depth` operands is rejected with a parse error
+// (such a chain becomes a tree of `Union`s with one level for each operand).
 TEST(SparqlParser, unionChainLimit) {
   using namespace limitTests;
-  auto tooManyUnions =
-      ::testing::HasSubstr("has more than the maximum of 100 operands");
+  auto tooManyOperands = ::testing::HasSubstr(
+      "have more than the maximum of 100 operands in total");
   auto unionChain = [](size_t n) {
     return "{ " + chain("{ ?s ?p ?o }", " UNION ", n) + " }";
+  };
+  auto pathQuery = [](std::string_view path) {
+    return absl::StrCat("SELECT * { ?s ", path, " ?o }");
   };
   auto cleanup = setRuntimeParameterForTest<
       &RuntimeParameters::queryExecutionTreeMaxDepth_>(100);
 
-  // The limit is exact.
+  // The limit is exact for both kinds of chains.
   EXPECT_NO_THROW(parseSparql("SELECT * " + unionChain(100)));
-  EXPECT_PARSE_ERROR(parseSparql("SELECT * " + unionChain(101)), tooManyUnions);
+  EXPECT_PARSE_ERROR(parseSparql("SELECT * " + unionChain(101)),
+                     tooManyOperands);
+  EXPECT_NO_THROW(parseSparql(pathQuery(chain(":p", "|", 100))));
+  EXPECT_PARSE_ERROR(parseSparql(pathQuery(chain(":p", "|", 101))),
+                     tooManyOperands);
 
   // A chain inside of a chain counts with both lengths.
   EXPECT_NO_THROW(parseSparql(absl::StrCat(
@@ -2870,7 +2907,46 @@ TEST(SparqlParser, unionChainLimit) {
   EXPECT_PARSE_ERROR(
       parseSparql(absl::StrCat("SELECT * { ", unionChain(51),
                                repeat(" UNION { ?s ?p ?o }", 49), " }")),
-      tooManyUnions);
+      tooManyOperands);
+  auto nestedAlternatives = [](size_t numInner, size_t numOuter) {
+    return absl::StrCat("(", chain(":p", "|", numInner), ")/:q|",
+                        chain(":p", "|", numOuter - 1));
+  };
+  EXPECT_NO_THROW(parseSparql(pathQuery(nestedAlternatives(50, 50))));
+  EXPECT_PARSE_ERROR(parseSparql(pathQuery(nestedAlternatives(51, 50))),
+                     tooManyOperands);
+
+  // The alternatives of a property path inside of a chain of `UNION`s count
+  // together with the operands of that chain.
+  auto pathInUnion = [](size_t numAlternatives, size_t numUnionOperands) {
+    return absl::StrCat(
+        "SELECT * { { ?s ", chain(":p", "|", numAlternatives), " ?o }",
+        repeat(" UNION { ?s ?p ?o }", numUnionOperands - 1), " }");
+  };
+  EXPECT_NO_THROW(parseSparql(pathInUnion(50, 50)));
+  EXPECT_PARSE_ERROR(parseSparql(pathInUnion(51, 50)), tooManyOperands);
+
+  // Two chains next to each other count separately.
+  EXPECT_NO_THROW(parseSparql(pathQuery(absl::StrCat(
+      "(", chain(":p", "|", 100), ")/(", chain(":p", "|", 100), ")"))));
+}
+
+// Test that a negated property set with more elements than
+// `sparql-max-operands-per-expression` is rejected with a parse error (such a
+// set becomes a filter with a chain of `&&` with one operand for each element).
+TEST(SparqlParser, negatedPropertySetLimit) {
+  using namespace limitTests;
+  auto negatedSetQuery = [](size_t n) {
+    return absl::StrCat("SELECT * { ?s !(", chain(":p", "|", n), ") ?o }");
+  };
+  auto cleanup = setRuntimeParameterForTest<
+      &RuntimeParameters::sparqlMaxOperandsPerExpression_>(100);
+
+  EXPECT_NO_THROW(parseSparql(negatedSetQuery(100)));
+  EXPECT_PARSE_ERROR(
+      parseSparql(negatedSetQuery(101)),
+      ::testing::HasSubstr("A negated property set has more than the maximum "
+                           "of 100 elements"));
 }
 
 // Test that a language filter with very many languages is kept as a filter
