@@ -411,8 +411,9 @@ class DeltaTriples {
   // have to be provided as `stateBefore`.
   //
   // NOTE: Entries that were added to the `localVocab_` in the meantime and new
-  // blank nodes are kept. No triple refers to them anymore, so they cost a
-  // little memory, but are harmless otherwise.
+  // blank nodes are kept, because a `LocalVocab` cannot remove entries. No
+  // triple refers to them anymore, but they take up memory and space in the
+  // file with the persisted updates until the server is restarted.
   void rollback(const LocatedTriplesState& stateBefore);
 
   // Return true iff changes to the sets of triples have to be recorded.
