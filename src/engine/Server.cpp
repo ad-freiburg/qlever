@@ -1457,18 +1457,21 @@ Awaitable<void> Server::processUpdate(
               qec.setLocatedTriplesForEvaluation(
                   deltaTriples.getLocatedTriplesSharedStateReference());
               json results = json::array();
-              for (auto&& [i, update] : ranges::views::enumerate(updates)) {
+              bool augmentedMetadataIsStale = false;
+              for (auto& update : updates) {
                 auto tracer = ad_utility::timer::TimeTracer("update");
-                // The augmented metadata is invalidated by any update. It is
-                // only updated automatically at the end of modify. Updates with
-                // non-empty graph patterns (which includes those with only a
-                // FILTER) need the augmented metadata. Update the augmented
-                // metadata before executing those updates.
+                // The augmented metadata is invalidated by any update that
+                // inserts or deletes triples. It is only updated automatically
+                // at the end of modify. Updates with non-empty graph patterns
+                // (which includes those with only a FILTER) need the augmented
+                // metadata. Update the augmented metadata before executing
+                // those updates.
                 tracer.beginTrace("updateMetadata");
-                if (i != 0 &&
+                if (augmentedMetadataIsStale &&
                     !(update._rootGraphPattern._graphPatterns.empty() &&
                       update._rootGraphPattern._filters.empty())) {
                   deltaTriples.updateAugmentedMetadata();
+                  augmentedMetadataIsStale = false;
                 }
                 tracer.endTrace("updateMetadata");
                 tracer.beginTrace("planning");
@@ -1482,6 +1485,11 @@ Awaitable<void> Server::processUpdate(
                     plannedUpdate.value(), cancellationHandle, deltaTriples,
                     tracer);
                 tracer.endTrace("execution");
+                const auto& numTriples = updateMetadata.inUpdate_.value();
+                if (numTriples.triplesInserted_ + numTriples.triplesDeleted_ >
+                    0) {
+                  augmentedMetadataIsStale = true;
+                }
 
                 tracer.endTrace("update");
                 results.push_back(createResponseMetadataForUpdate(
