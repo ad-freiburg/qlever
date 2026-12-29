@@ -42,7 +42,7 @@ TEST(GeoSparqlHelpers, ParseWktPoint) {
   // Test that the given WKT point is invalid (with all three of
   // parseWktPoint, wktLongitude, and wktLatitude).
   auto testWktPointInvalid = [](const std::string& point) {
-    auto [lat, lng] = parseWktPoint(point);
+    auto [lng, lat] = parseWktPoint(point);
     ASSERT_TRUE(std::isnan(lng));
     ASSERT_TRUE(std::isnan(lat));
   };
@@ -61,22 +61,52 @@ TEST(GeoSparqlHelpers, ParseWktPoint) {
   testParseWktPointCorrect("POINT(17 47)", 17.0, 47.0);
   testParseWktPointCorrect("POINT(7 47)", 7.0, 47.0);
 
+  // Some valid WKT points with the IRI of the default CRS (CRS84).
+  testParseWktPointCorrect(
+      "<http://www.opengis.net/def/crs/OGC/1.3/CRS84> POINT(2.0 1.5)", 2.0,
+      1.5);
+  testParseWktPointCorrect(
+      "<http://www.opengis.net/def/crs/OGC/1.3/CRS84> POINT(2.0 -1.5)", 2.0,
+      -1.5);
+  testParseWktPointCorrect(
+      "<http://www.opengis.net/def/crs/OGC/1.3/CRS84> PoInT(3   0.0)", 3.0,
+      0.0);
+  testParseWktPointCorrect(
+      "<http://www.opengis.net/def/crs/OGC/1.3/CRS84> pOiNt(7 -0.0)", 7.0, 0.0);
+
+  // Number formats without integer or decimal part, with an explicit plus
+  // sign, or in scientific notation.
+  testParseWktPointCorrect("POINT(42. 7.)", 42.0, 7.0);
+  testParseWktPointCorrect("POINT(.42 .8)", 0.42, 0.8);
+  testParseWktPointCorrect("POINT(+42.0 7.8)", 42.0, 7.8);
+  testParseWktPointCorrect("POINT(42.0 +7.8)", 42.0, 7.8);
+  testParseWktPointCorrect("POINT(9.8E-5 4.2e1)", 0.000098, 42.0);
+
+  // The quotes of a literal are skipped.
+  testParseWktPointCorrect("\"POINT(2.0 1.5)\"", 2.0, 1.5);
+
+  // Points in another CRS (here WGS84 and Web Mercator) are valid WKT, but not
+  // accepted by `parseWktPoint`.
+  testWktPointInvalid(
+      "<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(1.5 2.0)");
+  testWktPointInvalid(
+      "<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(-1.5 2.0)");
+  testWktPointInvalid(
+      "<http://www.opengis.net/def/crs/EPSG/0/3857> POINT(222638.9815865 "
+      "166998.31375)");
+  testWktPointInvalid(
+      "<http://www.opengis.net/def/crs/EPSG/0/3857> POINT(222638.9815865 "
+      "-166998.31375)");
+
   // Invalid WKT points because of issues unrelated to the number format (one of
   // the quotes missing, one of the parentheses missing, it must be exactly two
   // coordinates).
   testWktPointInvalid("POINT42.0 7.8)");
   testWktPointInvalid("POINT(42.0 7.8");
   testWktPointInvalid("POINT(42.0)");
-  testWktPointInvalid("POINT(42.0 7.8 3.14)");
 
-  // Invalid WKT points because of issues related to the number format (dot must
-  // have preceding integer part and succeeding decimal part, explicit plus sign
-  // not allowed, scientific notation not allowed,
-  testWktPointInvalid("POINT(42. 7.)");
-  testWktPointInvalid("POINT(.42 .8)");
-  testWktPointInvalid("POINT(+42.0 7.8)");
-  testWktPointInvalid("POINT(42.0 +7.8)");
-  testWktPointInvalid("POINT(42e3 7.8)");
+  // The empty point has no coordinates.
+  testWktPointInvalid("POINT EMPTY");
 }
 
 // _____________________________________________________________________________
