@@ -4779,6 +4779,18 @@ TEST(QueryPlanner, prefilterIndexScans) {
       h::Filter("?text > 3", h::TextIndexScanForWord(Var{"?text"}, "test")),
       getQecWithTextIndex());
 
+  // A group with 64 triples (the maximum) leaves no node id for a nested
+  // group, and its scans are prefiltered like those of a smaller group. The
+  // triples form two connected components, because a single component with a
+  // `FILTER` may have at most 63 triples.
+  std::string triples;
+  for (size_t i = 0; i < 32; ++i) {
+    absl::StrAppend(&triples, "?x <p> ?o", i, " . ?y <p> ?z", i, " . ");
+  }
+  auto tree = h::parseAndPlan(
+      absl::StrCat("SELECT * { ", triples, "FILTER(?o0 > 3) }"), qec);
+  EXPECT_THAT(tree->getCacheKey(), HasSubstr("kept blocks"));
+
   [[maybe_unused]] const auto& rtp = setRuntimeParameterForTest<
       &RuntimeParameters::enablePrefilterOnIndexScans_>(false);
   h::expect(query, h::Filter("?o > 3", scan(false)), qec);
