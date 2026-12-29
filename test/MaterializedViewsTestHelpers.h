@@ -64,7 +64,8 @@ static constexpr std::string_view cacheKeyRewriteDummyTurtle = R"(
 )";
 
 // _____________________________________________________________________________
-inline void makeTestIndex(const std::string& basename, const std::string& kg) {
+inline void makeTestIndex(const std::string& basename, const std::string& kg,
+                          std::optional<size_t> rowsPerBlock = std::nullopt) {
   // Write dummy turtle file
   auto ttlFilename = absl::StrCat(basename, ".ttl");
   {
@@ -76,6 +77,7 @@ inline void makeTestIndex(const std::string& basename, const std::string& kg) {
   qlever::IndexBuilderConfig config;
   config.inputFiles_.emplace_back(ttlFilename, qlever::Filetype::Turtle);
   config.baseName_ = basename;
+  config.indexRowsPerBlock_ = rowsPerBlock;
   qlever::Qlever::buildIndex(config);
 }
 
@@ -106,10 +108,14 @@ class MaterializedViewsTest : public ::testing::Test {
     return std::string{dummyTurtle};
   }
 
+  // The number of rows per block of the test index, `std::nullopt` for the
+  // default.
+  virtual std::optional<size_t> getRowsPerBlock() const { return std::nullopt; }
+
   // ___________________________________________________________________________
   void SetUp() override {
     logStreamCleanup_.emplace(setGlobalLoggingStreamForTesting(&log_));
-    makeTestIndex(testIndexBase_, getDummyTurtle());
+    makeTestIndex(testIndexBase_, getDummyTurtle(), getRowsPerBlock());
     qlever::EngineConfig config;
     config.baseName_ = testIndexBase_;
     qlv_ = std::make_shared<qlever::Qlever>(config);
@@ -194,6 +200,24 @@ class MaterializedViewsCacheKeyRewriteTest : public MaterializedViewsTest {
   std::string getDummyTurtle() const override {
     return std::string{cacheKeyRewriteDummyTurtle};
   }
+};
+
+// An index with two relations `<p>` and `<q>` with the same 20 subjects
+// `<s10>`, ..., `<s29>` and two rows per block, so that a prefilter can drop
+// blocks.
+class MaterializedViewsCacheKeyRewriteSeveralBlocksTest
+    : public MaterializedViewsTest {
+ protected:
+  std::string getDummyTurtle() const override {
+    std::string kg;
+    for (size_t i = 10; i < 30; ++i) {
+      absl::StrAppend(&kg, "<s", i, "> <p> ", i, " . <s", i, "> <q> ", i + 1,
+                      " .\n");
+    }
+    return kg;
+  }
+
+  std::optional<size_t> getRowsPerBlock() const override { return 2; }
 };
 
 // _____________________________________________________________________________
