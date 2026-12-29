@@ -29,7 +29,8 @@ RdfAsyncParallelParser<Parser>::RdfAsyncParallelParser(
     const EncodedIriManager* encodedIriManager,
     const TripleComponent& defaultGraphIri, RdfParserSettings settings)
     : AsyncRdfParserBase{executor},
-      state_{encodedIriManager, defaultGraphIri, spec.filename(), settings},
+      state_{encodedIriManager, defaultGraphIri, spec.filename(), settings,
+             initialBaseIriFromSpec(spec)},
       blockSource_{executor,
                    spec.makeAsyncBlockSource(executor, blocksize),
                    detail::findEndOfLastStatement,

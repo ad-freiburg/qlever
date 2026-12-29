@@ -295,17 +295,90 @@ struct alignas(256) ItemMapManager {
 
 // A triple together with the language tag of its object (if any). If the object
 // is a text literal, and the option to add `ql:has-word` triples is enabled,
-// also store each word in the literal together with its term frequency.
+// also store each word in the literal together with its term frequency. If the
+// object is an RDF 1.2 triple term, `langtag_` is the language tag of the
+// object of the triple term (if any), and there are no words.
 struct ProcessedTriple {
   Triple triple_;
   std::string langtag_;
   ad_utility::HashMap<std::string, size_t> wordFrequencies_;
+  // The subject, predicate, and object of the triple term if the input triple
+  // has a triple-term object. In that case, the object of `triple_` is the
+  // `TRIPLE_TERM_OCCURRENCE_MARKER` (see `appendTripleTermOccurrenceRows`
+  // below).
+  std::optional<std::array<PossiblyExternalizedTripleComponent, 3>>
+      tripleTermComponents_;
 };
 
 // The Ids of a triple, once its string components have been mapped via an
 // `ItemMapManager`. NOTE: Deliberately not named `IdTriple`, which is a class
 // with a similar purpose defined in `global/IdTriple.h`.
 using IdRow = std::array<Id, NumColumnsIndexBuilding>;
+
+// RDF 1.2 triple-term objects, experimental storage (queries have to spell out
+// the extra hop via the `ql:tt-*` predicates).
+//
+// An input triple `<r> <link> <<( <s> <p> <o> )>>` in graph `g` is
+// stored as four triples, all in graph `g`:
+//
+//   <r> <link>          T   (normal triple, in all normal permutations)
+//   T   ql:tt-subject   <s> (internal triple, only in internal PSO and POS)
+//   T   ql:tt-predicate <p> (internal triple)
+//   T   ql:tt-object    <o> (internal triple)
+//
+// The `TripleTermIndex` ID `T` identifies the component tuple across
+// batches, graphs, and outer subjects and predicates. A triple-term object
+// does not assert its components. Numbering uses global component IDs,
+// which only exist after the partial vocabularies have been merged:
+//
+// 1. Parsing (`IndexImpl::processTriple` and `appendTripleTermOccurrenceRows`
+//    below): each occurrence becomes two adjacent triple-term occurrence rows
+//    with local IDs, marked by `TRIPLE_TERM_OCCURRENCE_MARKER`:
+//      {<s>, <p>, <o>, M}                               (the components)
+//      {<r>, <link>, M, g}                              (the outer link)
+//    The batch preserves row order until extraction. The vocabulary merger
+//    supplies the global IDs of the three special `ql:tt-*` predicates.
+//    Triple-term occurrence rows do not count as created triples.
+// 2. Conversion to global IDs (`IndexImpl::convertPartialToGlobalIds`):
+//    the two rows become one occurrence record {<s>, <p>, <o>, g, <r>, <link>}
+//    sorted by the component tuple and then the graph.
+// 3. Emission (`ConversionOutput::assignTripleTermIdsAndEmitTriples`):
+//    assign one consecutive `TripleTermIndex` per distinct component tuple.
+//    Emit the outer link for each occurrence and three component rows for
+//    each graph in which the term occurs. The regular sorter receives the
+//    user links and the internal sorter receives the component rows for
+//    internal PSO/POS. Permutation writing removes duplicate quads. The
+//    IDs persist in the permutations and the count in the index metadata.
+//
+// For example, `<r1> <link> T` and `<r2> <link> T` in graph `g1` and
+// `<r3> <link> T` in graph `g2`, all with the same triple term `T`, give one
+// `TripleTermIndex`, three link triples, and six component quads (three in
+// `g1` and three in `g2`).
+
+// The marker of the triple-term occurrence rows of step 1 above, in the graph
+// column of the first row and in the object column of the second row (the
+// link). A graph is an IRI or a blank node and hence never a `Bool`.
+inline constexpr Id TRIPLE_TERM_OCCURRENCE_MARKER = Id::makeFromBool(true);
+
+// The number of rows of step 1 above per triple-term occurrence.
+inline constexpr size_t NUM_ROWS_PER_TRIPLE_TERM_OCCURRENCE = 2;
+
+// Append the two triple-term occurrence rows of step 1 above for the triple
+// `processed`, which must have `tripleTermComponents_`, to `result`.
+inline void appendTripleTermOccurrenceRows(const ProcessedTriple& processed,
+                                           ItemMapManager& map,
+                                           std::vector<IdRow>& result) {
+  AD_CORRECTNESS_CHECK(processed.tripleTermComponents_.has_value());
+  const auto& components = processed.tripleTermComponents_.value();
+  IdRow link = map.getId(processed.triple_);
+  AD_CORRECTNESS_CHECK(link[2] == TRIPLE_TERM_OCCURRENCE_MARKER);
+  AD_CORRECTNESS_CHECK(link[ADDITIONAL_COLUMN_GRAPH_ID].getDatatype() !=
+                       Datatype::Bool);
+  result.push_back(IdRow{map.getId(components[0]), map.getId(components[1]),
+                         map.getId(components[2]),
+                         TRIPLE_TERM_OCCURRENCE_MARKER});
+  result.push_back(link);
+}
 
 // Perform the String -> Id step of the Index building pipeline for a single
 // triple.
@@ -321,6 +394,41 @@ void mapTripleToIds(Triple&& triple, ItemMapManager& map, IndexPtr* index,
                     std::vector<IdRow>& result, size_t& numHasWordTriples) {
   // Process the given triple.
   ProcessedTriple lt = index->processTriple(AD_FWD(triple));
+
+  // Add the internal triple `<object> ql:langtag <@language>` for the language
+  // tag `lt.langtag_` of the literal `object`.
+  // TODO<joka921> The language tag of a literal doesn't depend on the graph, so
+  // storing the `ql:langtag` triples in the `graph` (of the triple or of the
+  // triple-term occurrence) shouldn't be necessary if we handle this
+  // differently.
+  auto addLangtagTriple = [&map, &result, &lt](Id object, Id graph) {
+    result.push_back(IdRow{
+        object,
+        map.getId(TripleComponent{
+            ad_utility::triple_component::Iri::fromIriref(LANGUAGE_PREDICATE)}),
+        map.getId(
+            TripleComponent{TripleComponent::Iri::fromLangtag(lt.langtag_)}),
+        graph});
+  };
+
+  // For an RDF 1.2 triple-term object, add its two triple-term occurrence
+  // rows. The components of a triple term are not asserted, so there are no
+  // `@language@<predicate>` or `ql:has-word` triples for them. However, a
+  // literal object of the triple term with a language tag gets its
+  // `ql:langtag` triple (in the graph of the occurrence), which describes the
+  // literal itself and is needed for language filters on the component.
+  if (lt.tripleTermComponents_.has_value()) {
+    appendTripleTermOccurrenceRows(lt, map, result);
+    if (!lt.langtag_.empty()) {
+      // The two rows that were just appended (see above).
+      const IdRow& components = result[result.size() - 2];
+      const IdRow& link = result.back();
+      Id object = components[2];
+      Id graph = link[ADDITIONAL_COLUMN_GRAPH_ID];
+      addLangtagTriple(object, graph);
+    }
+    return;
+  }
 
   // First, process the original triple.
   IdRow spoIds = map.getId(lt.triple_);
@@ -339,9 +447,6 @@ void mapTripleToIds(Triple&& triple, ItemMapManager& map, IndexPtr* index,
   // this code, you probably also have to change that one. This should
   // eventually be refactored, so that this code duplication is avoided.
   if (!lt.langtag_.empty()) {
-    // Get the `Id` for the language tag, e.g., `@en`.
-    auto langTagId = map.getId(
-        TripleComponent{TripleComponent::Iri::fromLangtag(lt.langtag_)});
     // Get the `Id` for the special predicate, e.g., `@en@rdfs:label`.
     const auto& iri = lt.triple_[1].tripleComponent_.getIri();
     auto langTaggedPredId =
@@ -350,11 +455,7 @@ void mapTripleToIds(Triple&& triple, ItemMapManager& map, IndexPtr* index,
     result.push_back(
         IdRow{spoIds[0], langTaggedPredId, spoIds[2], tripleGraphId});
     // Add the internal triple `<object> ql:langtag <@language>`.
-    result.push_back(IdRow{
-        spoIds[2],
-        map.getId(TripleComponent{
-            ad_utility::triple_component::Iri::fromIriref(LANGUAGE_PREDICATE)}),
-        langTagId, tripleGraphId});
+    addLangtagTriple(spoIds[2], tripleGraphId);
   }
 
   // Third, if applicable, add a `ql:has-word` triple for each distinct word
@@ -390,8 +491,15 @@ struct BuildPartialVocabulariesResult {
   // workers that write those pairs work completely independently of each
   // other; they only share the counter for the indices.
   size_t numPartialVocabularies_ = 0;
-  // The total number of triples that were written. Only used for logging.
+  // The total number of triples that were written, without the triple-term
+  // occurrence rows of the RDF 1.2 triple-term occurrences. Only used for
+  // logging.
   size_t numTriples_ = 0;
+  // The number of input triples `<r> <link> <<( <s> <p> <o> )>>`, each of
+  // which was written as `NUM_ROWS_PER_TRIPLE_TERM_OCCURRENCE` rows (see
+  // `appendTripleTermOccurrenceRows`). Their triples are only created after the
+  // vocabulary merge, and they need an additional external sorter then.
+  size_t numTripleTermOccurrences_ = 0;
 };
 
 #endif  // QLEVER_SRC_INDEX_INDEXBUILDERTYPES_H
