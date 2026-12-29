@@ -7,6 +7,8 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <random>
+#include <vector>
 
 #include "engine/idTable/IdTable.h"
 #include "index/IdTableUtils.h"
@@ -66,4 +68,48 @@ TEST(IdTableUtils, containsLocalVocabIds) {
   table(1, 1) = Id::makeFromInt(3);
   table(0, 0) = localVocabId;
   EXPECT_TRUE(IdTableUtils::containsLocalVocabIds(table));
+}
+
+// Test that `IdTableUtils::sort` sorts lexicographically by the given columns
+// (in the given order), for one, two, and more columns, which are three
+// different implementations.
+TEST(IdTableUtils, sortByColumns) {
+  std::mt19937_64 engine{42};
+  std::uniform_int_distribution<int64_t> value{0, 3};
+  IdTable table{4, ad_utility::testing::makeAllocator()};
+  for (size_t i = 0; i < 500; ++i) {
+    table.emplace_back();
+    for (size_t c = 0; c < 4; ++c) {
+      table(i, c) = Id::makeFromInt(value(engine));
+    }
+  }
+  auto test = [&table](std::vector<ColumnIndex> columns) {
+    IdTable sorted = table.clone();
+    IdTableUtils::sort(sorted, columns,
+                       ad_utility::testing::getQec()->sortConfig());
+    auto project = [&columns](const auto& row) {
+      std::vector<Id> result;
+      for (auto col : columns) {
+        result.push_back(row[col]);
+      }
+      return result;
+    };
+    for (size_t i = 0; i + 1 < sorted.numRows(); ++i) {
+      ASSERT_LE(project(sorted[i]), project(sorted[i + 1]));
+    }
+    // The sort only permutes the rows.
+    auto asVectors = [](const IdTable& t) {
+      std::vector<std::vector<Id>> rows;
+      for (const auto& row : t) {
+        rows.emplace_back(row.begin(), row.end());
+      }
+      ql::ranges::sort(rows);
+      return rows;
+    };
+    EXPECT_EQ(asVectors(sorted), asVectors(table));
+  };
+  test({2});
+  test({3, 1});
+  test({0, 1, 2});
+  test({3, 0, 2, 1});
 }

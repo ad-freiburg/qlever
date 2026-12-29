@@ -11,6 +11,7 @@
 #include "util/Algorithm.h"
 #include "util/ContainersWithAllocator.h"
 #include "util/Exception.h"
+#include "util/LexicographicLess.h"
 #include "util/joinAlgorithms/IndexNestedLoopJoin.h"
 #include "util/joinAlgorithms/JoinAlgorithms.h"
 
@@ -32,6 +33,12 @@ qlm::string Minus::getCacheKeyImpl() const {
   qlm::ostringstream os{allocator()};
   os << "MINUS\n" << _left->getCacheKey() << "\n";
   os << _right->getCacheKey() << " ";
+  // The join columns are part of the key, because they are not determined by
+  // the keys of the children (`?a <p> ?b` and `?b <p> ?a` are the same scan).
+  os << "join columns:";
+  for (const auto& [leftCol, rightCol] : _matchedColumns) {
+    os << " " << leftCol << "=" << rightCol;
+  }
   return std::move(os).str();
 }
 
@@ -234,10 +241,9 @@ IdTable Minus::computeMinus(
        handleCompatibleRow = std::move(handleCompatibleRow)](
           auto findUndefLeft, auto findUndefRight) {
         [[maybe_unused]] auto outOfOrder = ad_utility::zipperJoinWithUndef(
-            joinColumnsLeft, joinColumnsRight,
-            ql::ranges::lexicographical_compare, handleCompatibleRow,
-            std::move(findUndefLeft), std::move(findUndefRight), {},
-            cancellationChecker());
+            joinColumnsLeft, joinColumnsRight, ad_utility::lexicographicLess,
+            handleCompatibleRow, std::move(findUndefLeft),
+            std::move(findUndefRight), {}, cancellationChecker());
       },
       makeUndefRangesChecker(true, left), makeUndefRangesChecker(false, right));
 
