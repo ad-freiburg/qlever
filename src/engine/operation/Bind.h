@@ -48,6 +48,9 @@ class Bind : public Operation {
       qlm::vector<std::shared_ptr<QueryExecutionTree>> children) const override;
 
  private:
+  std::optional<TreeWithStreamedScan> copyPathToStreamedScan(
+      const Variable& variable) const override;
+
   [[nodiscard]] bool isDeterministicImpl() const override;
   std::unique_ptr<Operation> cloneImpl() const override;
   uint64_t getSizeEstimateBeforeLimit() override;

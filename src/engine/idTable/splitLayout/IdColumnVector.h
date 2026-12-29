@@ -101,6 +101,9 @@ class IdColumnVector {
   [[nodiscard]] Allocator get_allocator() const { return allocator_; }
 
   [[nodiscard]] size_t size() const noexcept { return payloads_.size(); }
+  [[nodiscard]] size_t capacity() const noexcept {
+    return payloads_.capacity();
+  }
   [[nodiscard]] bool empty() const noexcept { return payloads_.empty(); }
 
   // NOTE: GCC 13 reports false `-Wstringop-overflow` positives for the

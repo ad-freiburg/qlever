@@ -66,6 +66,8 @@ RuntimeParameters::RuntimeParameters() {
   add(defaultQueryTimeout_);
   add(sortInMemoryThreshold_);
   add(prefilteredOptionalJoin_);
+  add(runtimeJoinFilter_);
+  add(runtimeJoinFilterMaxBufferSize_);
   add(enableMaterializedViewQueryRewrite_);
   add(materializedViewPatternMatchNumAssignments_);
   add(materializedViewPatternMatchNumReplacementPlans_);

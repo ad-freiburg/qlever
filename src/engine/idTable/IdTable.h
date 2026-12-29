@@ -334,6 +334,12 @@ class IdTable {
   size_t size() const { return numRows(); }
   bool empty() const { return numRows() == 0; }
 
+  // The number of rows for which memory is allocated (see `reserve`).
+  CPP_template(typename = void)(requires(!isView))
+  size_t capacityRows() const {
+    return data().empty() ? 0 : data()[0].capacity();
+  }
+
   // Return the number of columns.
   size_t numColumns() const {
     if constexpr (isDynamic) {

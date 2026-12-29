@@ -24,6 +24,10 @@ class Filter : public Operation {
  public:
   size_t getResultWidth() const override;
 
+ private:
+  // Tag for the second constructor below, which only `Filter` itself uses.
+  struct SubtreeIsPrepared {};
+
  public:
   // If `prefilterSubtree` is false, the prefilters of the `expression` are not
   // applied to the `subtree`, because the caller already did that (see
@@ -32,6 +36,13 @@ class Filter : public Operation {
          std::shared_ptr<QueryExecutionTree> subtree,
          sparqlExpression::SparqlExpressionPimpl expression,
          bool prefilterSubtree = true);
+
+  // Like the above, but for a `subtree` that already contains the `EXISTS`
+  // joins and the prefilters of `expression` (a modified subtree of an
+  // existing `Filter`).
+  Filter(QueryExecutionContext* qec,
+         std::shared_ptr<QueryExecutionTree> subtree,
+         sparqlExpression::SparqlExpressionPimpl expression, SubtreeIsPrepared);
 
  private:
   qlm::string getCacheKeyImpl() const override;
@@ -73,6 +84,9 @@ class Filter : public Operation {
       qlm::vector<std::shared_ptr<QueryExecutionTree>> children) const override;
 
  private:
+  std::optional<TreeWithStreamedScan> copyPathToStreamedScan(
+      const Variable& variable) const override;
+
   [[nodiscard]] bool isDeterministicImpl() const override;
 
   std::unique_ptr<Operation> cloneImpl() const override;

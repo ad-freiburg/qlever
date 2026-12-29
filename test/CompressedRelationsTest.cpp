@@ -841,6 +841,35 @@ TEST(CompressedBlockMetadata, equalityAlsoConsidersTheBaseClass) {
   }
 }
 
+// Test that `CompressedBlockMetadata::numBytes` includes the memory allocated
+// by its vectors.
+TEST(CompressedBlockMetadata, numBytes) {
+  CompressedBlockMetadata block{{std::nullopt,
+                                 12,
+                                 {V(16), V(0), V(0), g},
+                                 {V(38), V(4), V(12), g},
+                                 std::nullopt,
+                                 false},
+                                0};
+  EXPECT_EQ(block.numBytes(), sizeof(CompressedBlockMetadata));
+  block.offsetsAndCompressedSize_ =
+      std::vector<CompressedBlockMetadata::OffsetAndCompressedSize>{{17, 42},
+                                                                    {3, 4}};
+  block.graphInfo_ = std::vector<Id>{g, g, g};
+  block.graphInfo_->shrink_to_fit();
+  EXPECT_EQ(block.numBytes(),
+            sizeof(CompressedBlockMetadata) +
+                2 * sizeof(CompressedBlockMetadata::OffsetAndCompressedSize) +
+                3 * sizeof(Id));
+  // The unused capacity is included.
+  block.graphInfo_->reserve(10);
+  EXPECT_EQ(block.numBytes(),
+            sizeof(CompressedBlockMetadata) +
+                2 * sizeof(CompressedBlockMetadata::OffsetAndCompressedSize) +
+                10 * sizeof(Id));
+}
+
+// _____________________________________________________________________________
 TEST(CompressedRelationReader, getBlocksForJoinWithColumn) {
   using SpecBlocksBounds = CompressedRelationReader::ScanSpecAndBlocksAndBounds;
   CompressedBlockMetadata block1{

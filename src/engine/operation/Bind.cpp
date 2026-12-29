@@ -302,3 +302,9 @@ Bind::makeTreeWithStrippedColumns(
   return columnStrippingHelpers::makeTreeWithOptionalStripOperation<Bind>(
       getExecutionContext(), requestedVariables, std::move(subtree), _bind);
 }
+
+// _____________________________________________________________________________
+std::optional<Operation::TreeWithStreamedScan> Bind::copyPathToStreamedScan(
+    const Variable& variable) const {
+  return copyPathToStreamedScanInChild(variable, {{_subtree}, allocator()}, 0);
+}

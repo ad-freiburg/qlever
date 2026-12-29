@@ -93,6 +93,9 @@ class Join : public Operation {
 
   std::optional<std::shared_ptr<QueryExecutionTree>> makeTreeWithBindColumn(
       const parsedQuery::Bind& bind) const override;
+
+  std::optional<TreeWithStreamedScan> copyPathToStreamedScan(
+      const Variable& variable) const override;
 };
 
 #endif  // QLEVER_SRC_ENGINE_OPERATION_JOIN_H

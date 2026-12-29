@@ -1467,6 +1467,28 @@ TEST(IdTable, fromColumns) {
   EXPECT_EQ(memoryOf(staticView.getColumn(1)), memoryOf(col1));
 }
 
+// Test that `capacityRows` is the number of rows for which memory is
+// allocated, for both layouts of the table.
+template <typename T>
+class IdTableCapacityTest : public testing::Test {};
+using CapacityTestTypes = testing::Types<IdTable, SplitColumnIdTable>;
+TYPED_TEST_SUITE(IdTableCapacityTest, CapacityTestTypes);
+
+TYPED_TEST(IdTableCapacityTest, capacityRows) {
+  TypeParam table{2, ad_utility::makeUnlimitedAllocator<Id>()};
+  EXPECT_EQ(table.capacityRows(), 0u);
+  table.reserve(10);
+  EXPECT_EQ(table.capacityRows(), 10u);
+  table.push_back({V(1), V(2)});
+  EXPECT_EQ(table.numRows(), 1u);
+  EXPECT_EQ(table.capacityRows(), 10u);
+  table.shrinkToFit();
+  EXPECT_EQ(table.capacityRows(), 1u);
+  // A table without columns has no memory.
+  TypeParam noColumns{0, ad_utility::makeUnlimitedAllocator<Id>()};
+  EXPECT_EQ(noColumns.capacityRows(), 0u);
+}
+
 // ____________________________________________________________________________
 // Typed test fixture for `subView`, covering the owned `IdTable`, an
 // `IdTableView<0>` and an `IdTable` with split columns.
