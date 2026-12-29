@@ -379,8 +379,13 @@ qlm::string GroupByImpl::getCacheKeyImpl() const {
 
   qlm::ostringstream os{allocator()};
   os << (isImplicitGroupBy_ ? "IMPLICIT_GROUP_BY " : "GROUP_BY ");
+  // Write the columns of the group-by variables in the input.
+  //
+  // NOTE: Their columns in the result are always the first ones. They would
+  // give the same key for a `GROUP BY ?a` over `?a <p> ?b` and over
+  // `?b <p> ?a`, which are the same scan with the same cache key.
   for (const auto& var : _groupByVariables) {
-    os << varMap.at(var).columnIndex_ << ", ";
+    os << varMapInput.at(var).columnIndex_ << ", ";
   }
   for (const auto& alias : _aliases) {
     os << alias._expression.getCacheKey(varMapInput) << " AS "
@@ -836,6 +841,8 @@ void GroupByImpl::processBlock(
     output(rowIdx, i) =
         evaluationContext._inputTable(blockStart, groupByCols[i]);
   }
+  // The blank nodes of the previous group must not be reused.
+  evaluationContext.labeledBlankNodesPerGroup_.clearBlankNodesKeepLabels();
   for (const Aggregate& aggregate : aggregates) {
     processGroup<OUT_WIDTH>(aggregate, evaluationContext, blockStart, blockEnd,
                             &output, rowIdx, aggregate._outCol, localVocab);
@@ -1918,6 +1925,7 @@ IdTable GroupByImpl::createResultFromHashMap(
   // Initialize evaluation context
   sparqlExpression::EvaluationContext evaluationContext =
       createEvaluationContext(*localVocab, result.asStaticView<0>());
+  evaluationContext._rowsAreGroups = true;
 
   ad_utility::Timer evaluationAndResultsTimer{ad_utility::Timer::Started};
   for (size_t i = 0; i < numberOfGroups; i += GROUP_BY_HASH_MAP_BLOCK_SIZE) {
@@ -1926,6 +1934,8 @@ IdTable GroupByImpl::createResultFromHashMap(
     evaluationContext._beginIndex = i;
     evaluationContext._endIndex =
         std::min(i + GROUP_BY_HASH_MAP_BLOCK_SIZE, numberOfGroups);
+    // The rows of the previous block are other groups.
+    evaluationContext.labeledBlankNodesPerGroup_.clear();
 
     for (auto& alias : aggregateAliases) {
       evaluateAlias(alias, &result, evaluationContext, aggregationData,
