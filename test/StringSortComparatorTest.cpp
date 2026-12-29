@@ -494,6 +494,12 @@ TEST(StringSortComparatorTest, IriWithoutClosingBracket) {
     EXPECT_TRUE(comp("<x/a", "<x/a>", L::TOTAL));
     EXPECT_FALSE(comp("<x/a>", "<x/a", L::TOTAL));
     EXPECT_TRUE(comp("<x/a", "<x/ab>", L::PRIMARY));
+
+    // The same holds when the word without the closing `>` is transformed
+    // first (as for the words that are searched in the vocabulary).
+    auto transformed = comp.extractAndTransformComparable("<x/a", L::TOTAL);
+    EXPECT_TRUE(comp(transformed, "<x/a>", L::TOTAL));
+    EXPECT_FALSE(comp("<x/a>", transformed, L::TOTAL));
   };
   test(TripleComponentComparatorNoICU(LocaleConfig{"en", "US", false}));
 #ifndef QLEVER_NO_UNICODE
