@@ -4782,13 +4782,15 @@ TEST(QueryPlanner, prefilterIndexScans) {
   // A group with 64 triples (the maximum) leaves no node id for a nested
   // group, and its scans are prefiltered like those of a smaller group. The
   // triples form two connected components, because a single component with a
-  // `FILTER` may have at most 63 triples.
+  // `FILTER` may have at most 63 triples. The second conjunct keeps the
+  // `Filter` above a join, so that only the seeds can be prefiltered.
   std::string triples;
   for (size_t i = 0; i < 32; ++i) {
     absl::StrAppend(&triples, "?x <p> ?o", i, " . ?y <p> ?z", i, " . ");
   }
   auto tree = h::parseAndPlan(
-      absl::StrCat("SELECT * { ", triples, "FILTER(?o0 > 3) }"), qec);
+      absl::StrCat("SELECT * { ", triples, "FILTER(?x >= <d> && ?o0 <= ?o1) }"),
+      qec);
   EXPECT_THAT(tree->getCacheKey(), HasSubstr("kept blocks"));
 
   [[maybe_unused]] const auto& rtp = setRuntimeParameterForTest<
