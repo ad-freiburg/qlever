@@ -109,6 +109,8 @@ TEST(PathSearchTest, cacheKeyContainsColumnsOfSubtree) {
 // Test that the cache key contains the settings `cartesian_` and
 // `numPathsPerTarget_`, because they change the result.
 TEST(PathSearchTest, cacheKeyContainsCartesianAndNumPathsPerTarget) {
+  // A search with the default settings (`cartesian_` is true and
+  // `numPathsPerTarget_` is not set) over a single edge.
   auto qec = getQec();
   PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
                                  IdColumn{V(0)},
@@ -127,10 +129,12 @@ TEST(PathSearchTest, cacheKeyContainsCartesianAndNumPathsPerTarget) {
         .getCacheKey();
   };
 
+  // The same search with `cartesian_` set to false has a different key.
   auto notCartesian = config;
   notCartesian.cartesian_ = false;
   EXPECT_NE(getKey(config), getKey(notCartesian));
 
+  // The same search with `numPathsPerTarget_` set has a different key.
   auto onePathPerTarget = config;
   onePathPerTarget.numPathsPerTarget_ = 1;
   EXPECT_NE(getKey(config), getKey(onePathPerTarget));
