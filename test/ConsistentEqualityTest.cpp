@@ -87,6 +87,16 @@ struct NoNotEqual {
   bool operator==(const NoNotEqual& other) const;
 };
 
+// A value with a strong `<=>` and an `==` with a `Strong` (in C++20), but
+// without a common reference with it, which `ql::ranges::equal` requires.
+struct ComparableWithStrong {
+  int value_;
+  bool operator==(const Strong& other) const;
+#ifndef QLEVER_CPP_17
+  ql::strong_ordering operator<=>(const Strong& other) const;
+#endif
+};
+
 // A value whose `compareThreeWay`, `<`, and `==` accept any type, like those of
 // `Id`.
 struct AnyCompare {
@@ -244,4 +254,11 @@ TEST(ConsistentEquality, areRowsWithConsistentEquality) {
   EXPECT_EQ((areRowsWithConsistentEquality<std::vector<NoNotEqual>,
                                            std::vector<NoNotEqual>>()),
             __cplusplus >= 202002L);
+  // Rows whose elements have a consistent equality in C++20, but no common
+  // reference, so that `ql::ranges::equal` cannot compare them.
+#ifndef QLEVER_CPP_17
+  EXPECT_TRUE((hasConsistentEquality<ComparableWithStrong, Strong>));
+#endif
+  EXPECT_FALSE((areRowsWithConsistentEquality<std::vector<ComparableWithStrong>,
+                                              std::vector<Strong>>()));
 }
