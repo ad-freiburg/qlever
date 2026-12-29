@@ -50,7 +50,9 @@
 //
 // If either limit is exceeded, the filter is disabled (see `disable()`), and a
 // warning is logged and passed to `addWarning` (see the constructor). This
-// keeps the memory bounded.
+// keeps the memory bounded. A single buffered table of the input doesn't count
+// against the limits, because the join side yields it next, so the join holds
+// it also without the filter.
 //
 // NOTE 1: Both sides must be consumed from the same thread or with proper
 // synchronization between the threads (as given by the lazy joins, which never
