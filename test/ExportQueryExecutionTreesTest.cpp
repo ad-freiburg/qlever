@@ -2605,6 +2605,20 @@ TEST(ExportQueryExecutionTrees, LowercaseLanguageTags) {
   EXPECT_EQ(run(false, "SELECT ?s { ?s <p> ?o FILTER(LANG(?o) = \"EN\") }"),
             "?s\n<b>\n");
 
+  // The rewrite is also applied for a tag with uppercase letters, so that such
+  // a filter does not need a scan of all the literals.
+  ad_utility::triple_component::setLowercaseLanguageTags(true);
+  auto parsedQuery = parseQuery(
+      "SELECT ?s { ?s <p> ?o FILTER(LANG(?o) IN (\"de\", \"EN\")) }");
+  EXPECT_TRUE(parsedQuery._rootGraphPattern._filters.empty());
+
+  // The same for a filter without a triple with a fixed predicate, which is
+  // rewritten to a triple with the internal predicate for the language tag.
+  EXPECT_EQ(run(true, "SELECT ?s { ?s ?p ?o FILTER(LANG(?o) = \"en\") }"),
+            "?s\n<b>\n");
+  EXPECT_EQ(run(true, "SELECT ?s { ?s ?p ?o FILTER(LANG(?o) = \"EN\") }"),
+            "?s\n");
+
   // `LANGMATCHES` is case-insensitive.
   EXPECT_EQ(run(true,
                 "SELECT ?s { ?s <p> ?o FILTER(LANGMATCHES(LANG(?o), "

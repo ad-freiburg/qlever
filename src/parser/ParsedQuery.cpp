@@ -5,6 +5,7 @@
 
 #include "parser/ParsedQuery.h"
 
+#include <absl/strings/str_cat.h>
 #include <absl/strings/str_join.h>
 
 #include <optional>
@@ -14,11 +15,9 @@
 #include <vector>
 
 #include "backports/StartsWithAndEndsWith.h"
-#include "backports/algorithm.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/SparqlExpressionPimpl.h"
 #include "global/RuntimeParameters.h"
-#include "rdfTypes/LanguageTag.h"
 #include "util/ParseException.h"
 #include "util/TransparentFunctors.h"
 
@@ -364,17 +363,6 @@ bool ParsedQuery::GraphPattern::addLanguageFilter(
     const Variable& variable,
     const ad_utility::HashSet<std::string>& langTags) {
   AD_CORRECTNESS_CHECK(!langTags.empty());
-  // If the language tags are lowercased (see `rdfTypes/LanguageTag.h`),
-  // `LANG(?x)` is lowercase, so `LANG(?x) = "en-GB"` is always false. The
-  // rewrite would however lowercase the tag and match `"x"@en-gb`, so leave
-  // such filters to the regular evaluation.
-  if (ad_utility::triple_component::lowercaseLanguageTags() &&
-      ql::ranges::any_of(langTags, [](const std::string& langTag) {
-        return ql::ranges::any_of(langTag,
-                                  [](char c) { return c >= 'A' && c <= 'Z'; });
-      })) {
-    return false;
-  }
   // Since most literals have an empty language tag we don't create extra
   // triples for them, so we can't use this optimization.
   if (langTags.contains("")) {
@@ -422,9 +410,17 @@ bool ParsedQuery::GraphPattern::addLanguageFilter(
     auto& predicate = std::get<PropertyPath>(triplePtr->p_);
     AD_CORRECTNESS_CHECK(predicate.isIri());
     std::vector<PropertyPath> predicates;
+    // Build the predicate `@tag@<p>` for each of the tags.
+    //
+    // NOTE: This deliberately does not use `Iri::withLanguageTag` (and
+    // `Iri::fromLangtag` below), which lowercase the tag on an index with
+    // lowercased language tags. On such an index, `LANG(?x) = "en-GB"` is
+    // always false, and the predicate `@en-GB@<p>` indeed does not occur.
     for (const std::string& langTag : langTags) {
-      predicates.push_back(
-          PropertyPath::fromIri(predicate.getIri().withLanguageTag(langTag)));
+      predicates.push_back(PropertyPath::fromIri(
+          ad_utility::triple_component::Iri::fromStringRepresentation(
+              absl::StrCat("@", langTag, "@",
+                           predicate.getIri().toStringRepresentation()))));
     }
     predicate = predicates.size() == 1
                     ? std::move(predicates[0])
@@ -448,12 +444,12 @@ bool ParsedQuery::GraphPattern::addLanguageFilter(
     std::vector<BasicGraphPattern> operations;
     for (const auto& langTag : langTags) {
       operations.push_back(
-          {{{SparqlTriple{
-                variable,
-                PropertyPath::fromIri(
-                    ad_utility::triple_component::Iri::fromIriref(
-                        LANGUAGE_PREDICATE)),
-                ad_utility::triple_component::Iri::fromLangtag(langTag)}},
+          {{{SparqlTriple{variable,
+                          PropertyPath::fromIri(
+                              ad_utility::triple_component::Iri::fromIriref(
+                                  LANGUAGE_PREDICATE)),
+                          ad_utility::triple_component::Iri::fromIriref(
+                              makeQleverInternalIri("@", langTag))}},
             allocator}});
     }
 
