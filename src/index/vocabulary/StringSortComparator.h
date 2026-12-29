@@ -517,13 +517,14 @@ class TripleComponentComparatorImpl {
       } else {
         langtag = "";
       }
-    } else if (first == '<' && !isPrefix && !legacyIriOrder_ &&
-               ql::ends_with(res, '>')) {
-      // Compare IRIs without their closing `>`, such that IRIs are sorted by
-      // their string (as SPARQL requires), e.g. `<a>` before `<a-b>`. With the
-      // `>`, the order would depend on how `>` compares to the next character
-      // (`-` here, see `legacyIriOrder_`).
-      res.remove_suffix(1);
+    } else if constexpr (!isPrefix) {
+      if (first == '<' && !legacyIriOrder_ && ql::ends_with(res, '>')) {
+        // Compare IRIs without their closing `>`, such that IRIs are sorted by
+        // their string (as SPARQL requires), e.g. `<a>` before `<a-b>`. With
+        // the `>`, the order would depend on how `>` compares to the next
+        // character (`-` here, see `legacyIriOrder_`).
+        res.remove_suffix(1);
+      }
     }
     if constexpr (std::is_same_v<SplitValType, SplitVal>) {
       return {first, locManager_.getSortKey(res, level), std::string{langtag},
