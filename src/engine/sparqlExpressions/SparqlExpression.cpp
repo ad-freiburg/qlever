@@ -203,6 +203,12 @@ bool SparqlExpression::worksOnAggregatedData(
   return context->_isPartOfGroupBy && !isInsideAggregate();
 }
 
+// _____________________________________________________________________________
+bool SparqlExpression::evaluatesSingleGroup(
+    const EvaluationContext* context) const {
+  return worksOnAggregatedData(context) && !context->_rowsAreGroups;
+}
+
 // ________________________________________________________________
 bool SparqlExpression::isExistsExpression() const { return false; }
 
