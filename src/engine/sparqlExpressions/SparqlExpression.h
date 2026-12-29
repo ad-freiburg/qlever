@@ -203,6 +203,12 @@ class SparqlExpression {
   // only has to produce a single (constant) value per group.
   bool worksOnAggregatedData(const EvaluationContext* context) const;
 
+  // Return true iff `worksOnAggregatedData` and all rows of the evaluation
+  // belong to a single group, so that the expression has to produce a single
+  // value for all of them. This is not the case in the hash map GROUP BY,
+  // which evaluates the aliases for a block of groups, one per row.
+  bool evaluatesSingleGroup(const EvaluationContext* context) const;
+
  private:
   virtual ql::span<SparqlExpression::Ptr> childrenImpl() = 0;
 

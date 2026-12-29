@@ -25,9 +25,13 @@ class Filter : public Operation {
   size_t getResultWidth() const override;
 
  public:
+  // If `prefilterSubtree` is false, the prefilters of the `expression` are not
+  // applied to the `subtree`, because the caller already did that (see
+  // `QueryPlanner::applyPrefiltersToIndexScans`).
   Filter(QueryExecutionContext* qec,
          std::shared_ptr<QueryExecutionTree> subtree,
-         sparqlExpression::SparqlExpressionPimpl expression);
+         sparqlExpression::SparqlExpressionPimpl expression,
+         bool prefilterSubtree = true);
 
  private:
   qlm::string getCacheKeyImpl() const override;
