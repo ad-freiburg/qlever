@@ -11,6 +11,7 @@
 #include "backports/algorithm.h"
 #include "global/Id.h"
 #include "util/Generator.h"
+#include "util/LexicographicLess.h"
 #include "util/Views.h"
 
 namespace ad_utility {
@@ -47,8 +48,7 @@ auto findSmallerUndefRangesForRowsWithoutUndef(
     [[maybe_unused]] bool& resultMightBeUnsorted) {
   using Row = typename std::iterator_traits<It>::value_type;
   assert(row.size() == (*begin).size());
-  assert(
-      ql::ranges::is_sorted(begin, end, ql::ranges::lexicographical_compare));
+  assert(ql::ranges::is_sorted(begin, end, ad_utility::lexicographicLess));
   assert((ql::ranges::all_of(row,
                              [](Id id) { return id != Id::makeUndefined(); })));
 
@@ -70,8 +70,8 @@ auto findSmallerUndefRangesForRowsWithoutUndef(
                       ql::views::transform(getIthMask);
   return std::move(permutations) |
          ql::views::transform([begin, end](const Row& row) {
-           auto rng = ql::ranges::equal_range(
-               begin, end, row, ql::ranges::lexicographical_compare);
+           auto rng = ql::ranges::equal_range(begin, end, row,
+                                              ad_utility::lexicographicLess);
            return ad_utility::IteratorRange{rng.begin(), rng.end()};
          }) |
          ql::views::join;
@@ -94,8 +94,7 @@ auto findSmallerUndefRangesForRowsWithUndefInLastColumns(
   const size_t numJoinColumns = row.size();
   assert(row.size() == (*begin).size());
   assert(numJoinColumns >= numLastUndefined);
-  assert(
-      ql::ranges::is_sorted(begin, end, ql::ranges::lexicographical_compare));
+  assert(ql::ranges::is_sorted(begin, end, ad_utility::lexicographicLess));
   const size_t numDefinedColumns = numJoinColumns - numLastUndefined;
   for (size_t i = 0; i < numDefinedColumns; ++i) {
     assert(row[i] != Id::makeUndefined());
@@ -133,7 +132,7 @@ auto findSmallerUndefRangesForRowsWithUndefInLastColumns(
   // equal.
   auto lessInDefinedColumns = [numDefinedColumns](const auto& a,
                                                   const auto& b) {
-    return ql::ranges::lexicographical_compare(
+    return ad_utility::lexicographicLess(
         a | ql::views::take(numDefinedColumns),
         b | ql::views::take(numDefinedColumns));
   };
@@ -155,13 +154,12 @@ CPP_template(typename It, typename RowT)(
 auto findSmallerUndefRangesArbitrary(const RowT& row, It begin, It end,
                                      bool& resultMightBeUnsorted) {
   assert(row.size() == (*begin).size());
-  assert(
-      ql::ranges::is_sorted(begin, end, ql::ranges::lexicographical_compare));
+  assert(ql::ranges::is_sorted(begin, end, ad_utility::lexicographicLess));
 
   // To only get smaller entries, we first find a suitable upper bound in the
   // input range. We use `std::lower_bound` because the input row itself is not
   // a valid match.
-  end = std::lower_bound(begin, end, row, ql::ranges::lexicographical_compare);
+  end = std::lower_bound(begin, end, row, ad_utility::lexicographicLess);
 
   const size_t numJoinColumns = row.size();
   auto isCompatible = [numJoinColumns, &row](const auto& otherIt) {

@@ -12,6 +12,7 @@
 #include "engine/operation/Sort.h"
 #include "engine/sparqlExpressions/ExistsExpression.h"
 #include "util/ChunkedForLoop.h"
+#include "util/LexicographicLess.h"
 #include "util/VectorWithMemoryLimit.h"
 #include "util/joinAlgorithms/IndexNestedLoopJoin.h"
 #include "util/joinAlgorithms/JoinAlgorithms.h"
@@ -224,9 +225,9 @@ Result ExistsJoin::computeResult(bool requestLaziness) {
     auto checkCancellationLambda = cancellationChecker();
     auto runZipperJoin = [&](auto findUndef) {
       [[maybe_unused]] auto numOutOfOrder = ad_utility::zipperJoinWithUndef(
-          joinColumnsLeft, joinColumnsRight,
-          ql::ranges::lexicographical_compare, noopRowAdder, findUndef,
-          findUndef, actionForNotExisting, checkCancellationLambda);
+          joinColumnsLeft, joinColumnsRight, ad_utility::lexicographicLess,
+          noopRowAdder, findUndef, findUndef, actionForNotExisting,
+          checkCancellationLambda);
     };
     if (isCheap) {
       runZipperJoin(ad_utility::noop);
