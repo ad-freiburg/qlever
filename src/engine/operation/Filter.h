@@ -29,9 +29,13 @@ class Filter : public Operation {
   struct SubtreeIsPrepared {};
 
  public:
+  // If `prefilterSubtree` is false, the prefilters of the `expression` are not
+  // applied to the `subtree`, because the caller already did that (see
+  // `QueryPlanner::applyPrefiltersToIndexScans`).
   Filter(QueryExecutionContext* qec,
          std::shared_ptr<QueryExecutionTree> subtree,
-         sparqlExpression::SparqlExpressionPimpl expression);
+         sparqlExpression::SparqlExpressionPimpl expression,
+         bool prefilterSubtree = true);
 
   // Like the above, but for a `subtree` that already contains the `EXISTS`
   // joins and the prefilters of `expression` (a modified subtree of an

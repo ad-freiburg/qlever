@@ -3,6 +3,7 @@
 // Authors: Hannah Bast <bast@cs.uni-freiburg.de,
 //          Christoph Ullinger <ullingec@cs.uni-freiburg.de>
 
+#include <absl/strings/str_cat.h>
 #include <gmock/gmock.h>
 #include <util/geo/Geo.h>
 
@@ -19,6 +20,7 @@
 
 namespace {
 
+using ad_utility::GeoPointOrWkt;
 using ad_utility::source_location;
 using ad_utility::WktDist;
 using ad_utility::WktGeometricRelation;
@@ -31,12 +33,12 @@ TEST(GeoSparqlHelpers, ParseWktPoint) {
   // Test that the given WKT point parses correctly (with all three of
   // parseWktPoint, wktLatitude, and wktLongitude).
   auto testParseWktPointCorrect = [](const std::string& point,
-                                     double expected_lng, double expected_lat) {
+                                     double expectedLng, double expectedLat) {
     auto [lng, lat] = parseWktPoint(point);
-    ASSERT_DOUBLE_EQ(expected_lng, lng);
-    ASSERT_DOUBLE_EQ(expected_lat, lat);
-    ASSERT_DOUBLE_EQ(expected_lng, WktLongitude()(GeoPoint(lat, lng)));
-    ASSERT_DOUBLE_EQ(expected_lat, WktLatitude()(GeoPoint(lat, lng)));
+    ASSERT_DOUBLE_EQ(expectedLng, lng);
+    ASSERT_DOUBLE_EQ(expectedLat, lat);
+    ASSERT_DOUBLE_EQ(expectedLng, WktLongitude()(GeoPoint(lat, lng)));
+    ASSERT_DOUBLE_EQ(expectedLat, WktLatitude()(GeoPoint(lat, lng)));
   };
 
   // Test that the given WKT point is invalid (with all three of
@@ -107,6 +109,69 @@ TEST(GeoSparqlHelpers, ParseWktPoint) {
 
   // The empty point has no coordinates.
   testWktPointInvalid("POINT EMPTY");
+}
+
+// Test that `WktLongitude` and `WktLatitude` return the coordinates in CRS84
+// for points in all supported coordinate reference systems, and NaN for
+// everything else.
+TEST(GeoSparqlHelpers, WktLongitudeLatitude) {
+  using ::testing::AllOf;
+  using ::testing::DoubleEq;
+  using ::testing::IsNan;
+  using ::testing::ResultOf;
+  using Input = std::optional<GeoPointOrWkt>;
+
+  // Check that the given input has the given longitude and latitude.
+  auto testCorrect = [](const Input& input, double expectedLng,
+                        double expectedLat) {
+    EXPECT_THAT(input, AllOf(ResultOf(WktLongitude(), DoubleEq(expectedLng)),
+                             ResultOf(WktLatitude(), DoubleEq(expectedLat))));
+  };
+
+  // Check that the given input has neither a longitude nor a latitude.
+  auto testInvalid = [](const Input& input) {
+    EXPECT_THAT(input, AllOf(ResultOf(WktLongitude(), IsNan()),
+                             ResultOf(WktLatitude(), IsNan())));
+  };
+
+  // Turn the given WKT into a literal as the expressions get it (with
+  // quotation marks and datatype).
+  auto lit = [](std::string_view wkt) {
+    return absl::StrCat(
+        "\"", wkt, "\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>");
+  };
+
+  // The same point in all supported coordinate reference systems.
+  testCorrect(lit("POINT(7 8)"), 7, 8);
+  testCorrect(lit("<http://www.opengis.net/def/crs/OGC/1.3/CRS84> POINT(7 8)"),
+              7, 8);
+  testCorrect(lit("<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(8 7)"), 7,
+              8);
+  testCorrect(lit("<http://www.opengis.net/def/crs/EPSG/0/3857> "
+                  "POINT(779236.435552915 893463.751012646)"),
+              7, 8);
+
+  // A `GeoPoint` is always in CRS84.
+  testCorrect(GeoPoint(8, 7), 7, 8);
+
+  // An unsupported or invalid coordinate reference system.
+  testInvalid(lit("<http://www.opengis.net/def/crs/EPSG/0/2154> POINT(7 8)"));
+  testInvalid(lit("<http://www.opengis.net/invalid> POINT(7 8)"));
+
+  // A point with a latitude or longitude out of range (after the projection
+  // to CRS84).
+  testInvalid(lit("<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(100 8)"));
+  testInvalid(lit("<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(8 200)"));
+  testInvalid(
+      lit("<http://www.opengis.net/def/crs/EPSG/0/3857> POINT(1e30 0)"));
+
+  // A geometry that is not a point, an empty point, an invalid point, and no
+  // value at all.
+  testInvalid(lit("POLYGON((1 2,3 4,1 4,1 2))"));
+  testInvalid(lit("POINT EMPTY"));
+  testInvalid(lit("POINT(7 abc)"));
+  testInvalid(lit("POINT(7 8"));
+  testInvalid(std::nullopt);
 }
 
 // _____________________________________________________________________________

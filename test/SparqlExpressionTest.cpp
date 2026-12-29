@@ -2370,6 +2370,15 @@ TEST(SparqlExpression, geoSparqlExpressions) {
   checkDist(D(0.0), v, v);
   checkLat(idOrLitOrStringVec({"NotAPoint", I(12)}), Ids{U, U});
   checkLong(idOrLitOrStringVec({D(4.2), "NotAPoint"}), Ids{U, U});
+
+  // The latitude and longitude of a WKT point in another CRS are returned in
+  // CRS84. A WKT literal that is not a point has neither.
+  auto wgs84PointAndLine = IdOrLocalVocabEntryVec{
+      geoLit("<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(26.5 24.25)"),
+      geoLit("LINESTRING(2 4, 8 8)")};
+  checkLat(wgs84PointAndLine, Ids{D(26.5), U});
+  checkLong(wgs84PointAndLine, Ids{D(24.25), U});
+
   checkIsGeoPoint(IdOrLocalVocabEntry{lit("NotAPoint")}, B(false));
   checkIsGeoPoint(U, U);
   checkCentroid(IdOrLocalVocabEntry{lit("NotAPoint")}, IdOrLocalVocabEntry{U});
