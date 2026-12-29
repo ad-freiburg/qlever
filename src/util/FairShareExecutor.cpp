@@ -15,6 +15,7 @@
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <utility>
 
 #include "backports/algorithm.h"
 #include "util/Algorithm.h"
@@ -270,6 +271,26 @@ size_t FairScheduler::pollOne() {
   AD_CONTRACT_CHECK(underlyingPoller_.pollOne_ != nullptr,
                     "The underlying executor of the `FairScheduler` is not "
                     "pollable");
+  // If the last call of this thread has run a task of this scheduler, first
+  // give the handlers of the underlying executor a turn. They may be needed
+  // for the work that the calling thread waits for (e.g. an operation of
+  // `boost::asio` that was not posted via this scheduler).
+  //
+  // NOTE: The calls alternate, because under steady load each of the two
+  // sources would starve the other one if it always came first. The handlers
+  // of the underlying executor include the workers of this scheduler, which
+  // choose their tasks without the slots that the calling thread could lend.
+  // If they always came first, a waiting task of a client at its limit could
+  // only continue after all the queued tasks of the other clients are done.
+  static thread_local bool lastCallRanTask = false;
+  if (std::exchange(lastCallRanTask, false)) {
+    if (size_t numHandlers =
+            underlyingPoller_.pollOne_(underlyingPoller_.context_);
+        numHandlers > 0) {
+      return numHandlers;
+    }
+  }
+
   // The tasks of this scheduler that the calling thread currently runs (if any)
   // are suspended while it polls, but `Client::numRunning_` still counts them.
   // We call the next task `B`. If this thread runs a suspended task `A` of the
@@ -313,20 +334,13 @@ size_t FairScheduler::pollOne() {
     return result;
   });
   if (!next.has_value()) {
-    // Only if this scheduler has no task that may run, run a handler of the
-    // underlying executor. It may be needed for the work that the calling
-    // thread waits for (e.g. an operation of `boost::asio` that was not posted
-    // via this scheduler).
-    //
-    // NOTE: The handlers of the underlying executor are not preferred, because
-    // they include the workers of this scheduler. These choose their tasks
-    // without the slots that the calling thread could lend, so a waiting task
-    // of a client at its limit could only continue after all the queued tasks
-    // of the other clients are done.
+    // This scheduler has no task that may run, so run a handler of the
+    // underlying executor.
     return underlyingPoller_.pollOne_(underlyingPoller_.context_);
   }
   auto& [client, task] = next.value();
   auto [seconds, exception] = runAndDestroy(this, *client, std::move(task));
+  lastCallRanTask = true;
   state_.withWriteLock(
       [this, &client = client, seconds = seconds, lentSlot](State& state) {
         state.recordFinishedTask(*client, seconds);

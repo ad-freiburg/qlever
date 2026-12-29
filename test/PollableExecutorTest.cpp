@@ -681,7 +681,7 @@ TEST(WaitOnExecutor, nothingIsPolledIfAlreadyReady) {
 
 // Test that a waiting task of a client at its limit continues soon after the
 // work it waits for is done, although another client always has more tasks
-// queued. The waiting thread runs the tasks of the scheduler, and not the
+// queued. The waiting thread runs the tasks of the scheduler, and not only the
 // workers that are queued in the underlying pool, so it can lend its slot to
 // the task that it waits for.
 TEST(WaitOnExecutor, waitingTaskIsNotStarvedByOtherClient) {
@@ -725,9 +725,8 @@ TEST(WaitOnExecutor, waitingTaskIsNotStarvedByOtherClient) {
 // even if a worker of its scheduler runs on top of it while the scheduler
 // always has more tasks queued. Such a worker only runs a single task, so the
 // waiting task doesn't have to wait until the queue is empty. A worker runs on
-// top of a waiting task if the task waits on the underlying pool (or if the
-// scheduler had no task to run when the task polled it, see
-// `FairScheduler::pollOne`).
+// top of a waiting task if the task waits on the underlying pool (or when the
+// scheduler polls the underlying pool, see `FairScheduler::pollOne`).
 TEST(WaitOnExecutor, workerOnTopOfWaitingTaskRunsOneTask) {
   ThreadPool pool{1};
   // With a second slot, the scheduler posts a second worker to the pool, which
@@ -794,6 +793,43 @@ TEST(WaitOnExecutor, lentSlotIsNotLentAgain) {
   pool.join();
   EXPECT_EQ(limitedClient->numRunning_, 0u);
   EXPECT_EQ(otherClient->numRunning_, 0u);
+}
+
+// Test that a task that waits for a handler of the underlying pool (which was
+// not posted via the scheduler) continues soon after that handler is queued,
+// although the scheduler always has more tasks queued. The waiting thread
+// alternates between the tasks of the scheduler and the handlers of the
+// underlying pool, see `FairScheduler::pollOne`.
+TEST(WaitOnExecutor, waitForHandlerOfUnderlyingPoolIsNotStarved) {
+  ThreadPool pool{1};
+  // With a single slot, no worker of the scheduler is queued in the pool while
+  // the waiting task runs, so the handler is the only one of the pool.
+  PollableExecutor executor = makeFairShareClient(pool.get_executor(), 1);
+
+  // A stream of tasks, each of which posts the next one.
+  constexpr size_t numStreamTasks = 1000;
+  std::atomic<size_t> numRun = 0;
+  std::function<void()> streamTask = [&]() {
+    if (++numRun < numStreamTasks) {
+      net::post(executor, streamTask);
+    }
+  };
+
+  // The waiting task starts the stream, then posts a handler directly to the
+  // pool and waits for it on the scheduler.
+  size_t numRunWhenWaitReturned = runOnExecutorAndWait(executor, [&]() {
+    net::post(executor, streamTask);
+    auto future =
+        net::post(pool.get_executor(), net::use_future([]() { return 5; }));
+    EXPECT_EQ(ad_utility::getFutureOnExecutor(executor, std::move(future)), 5);
+    return numRun.load();
+  });
+
+  // The wait returns after the first task of the stream, and the others all
+  // run eventually.
+  EXPECT_EQ(numRunWhenWaitReturned, 1u);
+  pool.join();
+  EXPECT_EQ(numRun, numStreamTasks);
 }
 
 // Test that many queued handlers that all wait for another handler neither
