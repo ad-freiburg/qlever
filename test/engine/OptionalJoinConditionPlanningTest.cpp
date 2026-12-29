@@ -350,12 +350,11 @@ QueryExecutionContext* getQecWithS5() {
 }
 
 // Return true iff the `qet` contains an `IndexScan` that has been prefiltered
-// by a `Filter` above it. Such a scan is the only operation in these plans that
-// can't store its result in the cache, see `Operation::canResultBeCached`.
+// by a `Filter` above it.
 bool containsPrefilteredIndexScan(const QueryExecutionTree& qet) {
   const auto& operation = *qet.getRootOperation();
-  if (dynamic_cast<const IndexScan*>(&operation) != nullptr &&
-      !operation.canResultBeCached()) {
+  const auto* scan = dynamic_cast<const IndexScan*>(&operation);
+  if (scan != nullptr && scan->isPrefilteredForTesting()) {
     return true;
   }
   return ql::ranges::any_of(operation.getChildren(),
