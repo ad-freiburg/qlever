@@ -309,8 +309,9 @@ TEST(GeoVocabularyTest, InvalidGeometryInfoVersion) {
 }
 
 // Test that a geoinfo file of version 5, whose padding bytes may hold arbitrary
-// content, is read with the source CRS zeroed, the serialization type `WKT` and
-// no geometry store ID.
+// content, is read with the source CRS zeroed, the serialization type `WKT`, no
+// geometry store ID, the WKT type from the upper 4 bits of the centroid, and
+// the lower 60 bits of the centroid.
 TEST(GeoVocabularyTest, ReadVersion5) {
   // Write a `GeoVocabulary` of the current version.
   const std::string filename = absl::StrCat(gtestCurrentTestName(), ".dat");
@@ -332,8 +333,9 @@ TEST(GeoVocabularyTest, ReadVersion5) {
   }
 
   // Turn the geoinfo file into one of version 5: its records are the first
-  // `geometryInfoSize(5)` bytes of the current ones, and the bytes `[28, 32)`
-  // of a valid record could contain arbitrary content.
+  // `geometryInfoSize(5)` bytes of the current ones, the WKT type (now byte 31)
+  // is in the upper 4 bits of the centroid (the bytes `[16, 24)`), and the
+  // bytes `[28, 32)` of a valid record could contain arbitrary content.
   const std::string geoInfoFilename = AnyGeoVocab::getGeoInfoFilename(filename);
   auto contents = qlever::util::readBinaryFile(geoInfoFilename);
   constexpr size_t recordSize = 48;
@@ -349,15 +351,23 @@ TEST(GeoVocabularyTest, ReadVersion5) {
         recordSize);
     if (std::any_of(record.begin(), record.end(),
                     [](char c) { return c != 0; })) {
+      uint64_t centroid;
+      std::memcpy(&centroid, record.data() + 16, sizeof(centroid));
+      // Keep the lower 60 bits of the centroid, which are all of its bits with
+      // the legacy layout, and put the WKT type above them.
+      centroid = (centroid & bitMaskForLowerBits(60)) |
+                 (uint64_t{static_cast<uint8_t>(record[31])} << 60);
+      std::memcpy(record.data() + 16, &centroid, sizeof(centroid));
       std::fill(record.begin() + 28, record.begin() + 32, '\xab');
     }
     contents5 += record;
   }
   qlever::util::writeFileAtomically(geoInfoFilename, contents5);
 
-  // Read the version 5 file. The fields in the bytes `[28, 32)` must be zero:
-  // the source CRS "not computed" and the serialization type `WKT`. The
-  // geometry is not in the geometry store, which version 5 did not have.
+  // Read the version 5 file. The fields in the bytes `[28, 31)` must be zero:
+  // the source CRS "not computed" and the serialization type `WKT`. The WKT
+  // type is restored. The geometry is not in the geometry store, which version
+  // 5 did not have.
   AnyGeoVocab geoVocab;
   geoVocab.open(filename);
   using Bytes = std::array<uint8_t, sizeof(GeometryInfo)>;
@@ -370,7 +380,15 @@ TEST(GeoVocabularyTest, ReadVersion5) {
       EXPECT_EQ(actual.value().getRequestedInfo<SourceCrsType>(), std::nullopt);
       EXPECT_EQ(actual.value().getGeometryStoreId(), std::nullopt);
       auto expectedBytes = absl::bit_cast<Bytes>(expected.value());
-      std::fill(expectedBytes.begin() + 28, expectedBytes.begin() + 32, 0);
+      std::fill(expectedBytes.begin() + 28, expectedBytes.begin() + 31, 0);
+      // The centroid keeps its lower 60 bits. With the split layout, the 60-bit
+      // points of a real version 5 file are not converted (see
+      // `GeometryInfo::fromSerialized` and the test
+      // `GeometryInfoTest.FromSerializedBeforeVersion8`).
+      uint64_t centroid;
+      std::memcpy(&centroid, expectedBytes.data() + 16, sizeof(centroid));
+      centroid &= bitMaskForLowerBits(60);
+      std::memcpy(expectedBytes.data() + 16, &centroid, sizeof(centroid));
       EXPECT_EQ(absl::bit_cast<Bytes>(actual.value()), expectedBytes);
     }
   }

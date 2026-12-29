@@ -3034,7 +3034,14 @@ TEST(MaterializedViewsSpatialJoinTest, BoundingBoxBindRewrite) {
     auto res = qet.getResult();
     const auto& runtimeInfo = qet.getRootOperation()->runtimeInfo().details_;
     ASSERT_TRUE(runtimeInfo.contains("num-geoms-dropped-by-prefilter"));
-    EXPECT_EQ(runtimeInfo.at("num-geoms-dropped-by-prefilter"), 3);
+    // `<m1>` and the invalid `<m4>` are dropped. With 60-bit points, `<m3>` is
+    // also dropped, although it intersects itself.
+    //
+    // TODO<pas-kes> `<m3>` is a corner of the prefilter box, and because of
+    // rounding errors, it is slightly outside of it. It should never be
+    // dropped.
+    EXPECT_EQ(runtimeInfo.at("num-geoms-dropped-by-prefilter"),
+              GeoPoint::numDataBits == 64 ? 2 : 3);
   }
 
   // Return true iff the children of the `SpatialJoin` of the

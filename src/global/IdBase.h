@@ -255,7 +255,11 @@ class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
   }
 
   // Create an `Id` for a GeoPoint object (representing a POINT from WKT).
+  //
+  // NOTE: In a build with the split layout, this does not compile for the
+  // legacy `ValueId`, because its payload is too small for the 64-bit points.
   static Derived makeFromGeoPoint(GeoPoint p) {
+    static_assert(Derived::numDataBits >= GeoPoint::numDataBits);
     return Derived::fromBits(Datatype::GeoPoint, p.toBitRepresentation());
   }
 
@@ -431,7 +435,6 @@ class IdBase : public IdReadMixin<Derived, Derived, PayloadTypeT> {
     static_assert(Derived::numDataBits <= 8 * sizeof(PayloadType));
     static_assert(Derived::numDatatypeBits <= 8 * sizeof(DatatypeType));
     static_assert(Derived::numVocabIndexBits <= Derived::numDataBits);
-    static_assert(Derived::numDataBits >= GeoPoint::numDataBits);
     return true;
   }
 

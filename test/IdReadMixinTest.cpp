@@ -29,6 +29,8 @@
 #include "global/FoldedValueId.h"
 #include "global/Id.h"
 #include "index/LocalVocabEntry.h"
+#include "rdfTypes/GeoPoint.h"
+#include "util/BitUtils.h"
 #include "util/LocalVocabEntryTestHelpers.h"
 
 namespace {
@@ -43,8 +45,13 @@ using IdTypes =
 TYPED_TEST_SUITE(IdReadMixinTest, IdTypes);
 
 // One `Id` of each datatype, in the order of `Datatype`.
+//
+// NOTE: The bits of the `GeoPoint` are cut off to the payload, because in a
+// build with the split layout, they do not fit into the legacy `ValueId`.
 template <typename Id>
 std::vector<Id> idsOfAllDatatypes() {
+  auto geoPointBits = GeoPoint{50.0, 7.8}.toBitRepresentation() &
+                      ad_utility::bitMaskForLowerBits(Id::numDataBits);
   return {Id::makeUndefined(),
           Id::makeFromBool(true),
           Id::makeFromInt(-42),
@@ -54,7 +61,7 @@ std::vector<Id> idsOfAllDatatypes() {
           Id::makeFromSecondaryVocabIndex(SecondaryVocabIndex::make(5)),
           Id::makeFromTextRecordIndex(TextRecordIndex::make(5)),
           Id::makeFromDate(DateYearOrDuration{Date{2026, 12, 8}}),
-          Id::makeFromGeoPoint(GeoPoint{50.0, 7.8}),
+          Id::fromBits(Datatype::GeoPoint, geoPointBits),
           Id::makeFromWordVocabIndex(WordVocabIndex::make(5)),
           Id::makeFromBlankNodeIndex(BlankNodeIndex::make(5)),
           Id::makeFromEncodedVal(5),
@@ -137,8 +144,12 @@ TYPED_TEST(IdReadMixinTest, toDebugString) {
   test(Id::makeFromDate(
            DateYearOrDuration{123456, DateYearOrDuration::Type::Year}),
        "D:123456");
-  test(Id::makeFromGeoPoint(GeoPoint{50.0, 50.0}),
-       "G:POINT(50.000000 50.000000)");
+  // In a build with the split layout, a point does not fit into the legacy
+  // `ValueId`.
+  if constexpr (Id::numDataBits >= GeoPoint::numDataBits) {
+    test(Id::makeFromGeoPoint(GeoPoint{50.0, 50.0}),
+         "G:POINT(50.000000 50.000000)");
+  }
   // The payload is printed as an unsigned number, also if it uses all bits.
   test(makeVocabId<Id>(Id::maxIndex), "V:" + std::to_string(Id::maxIndex));
   // The largest `Id` has a datatype that does not exist, which neither the

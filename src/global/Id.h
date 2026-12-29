@@ -35,6 +35,9 @@ using Score = float;
 // this header because of an include cycle, so the two must be the same type.
 static_assert(std::is_same_v<IdBitRepresentation, Id::T>);
 
+// An encoded `GeoPoint` uses the whole payload of an `Id`.
+static_assert(Id::numDataBits == GeoPoint::numDataBits);
+
 // `Id`s are copied around a lot, in particular in bulk (see the `IdTable`
 // class, in particular `IdTable::insertAtEnd`). Only for trivially copyable
 // types do the compilers turn such a bulk copy into a single `std::memmove`
