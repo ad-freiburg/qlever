@@ -594,6 +594,83 @@ struct ParseGeoPointOrWktVisitor {
 
 static constexpr ParseGeoPointOrWktVisitor parseGeoPointOrWkt;
 
+// The two coordinates of a point in the default CRS.
+enum class Coordinate { Longitude, Latitude };
+
+// Helper to extract the longitude or latitude (in the default CRS) from an
+// instance of the `GeoPointOrWkt` variant. The result is NaN if there is no
+// value, or if the value is a WKT literal that is not a valid `POINT` in a
+// supported CRS, or a point outside of the valid range of longitudes and
+// latitudes.
+template <Coordinate C>
+struct CoordinateFromGeoPointOrWktVisitor {
+  double operator()(const GeoPoint& point) const {
+    if constexpr (C == Coordinate::Longitude) {
+      return point.getLng();
+    } else {
+      static_assert(C == Coordinate::Latitude);
+      return point.getLat();
+    }
+  }
+
+  // The WKT literal is given with quotation marks and datatype (`getCRSType`
+  // skips the opening quotation mark).
+  //
+  // NOTE: This does not use `parseWkt`, so that a geometry that is not a
+  // `POINT` (for example, a large polygon) is recognized by its type and not
+  // parsed in full.
+  double operator()(const std::string& wkt) const {
+    constexpr bool strict = true;
+    constexpr double nanValue = std::numeric_limits<double>::quiet_NaN();
+
+    // Determine the CRS and the geometry type. There is no result for an
+    // unsupported CRS or for a geometry that is not a `POINT`.
+    auto c = wkt.c_str();
+    auto crsType = getCRSType(c, &c);
+    if (crsType == CRSType::UNSUPPORTED) {
+      return nanValue;
+    }
+    if (getWKTType(c, &c) != WKTType::POINT) {
+      return nanValue;
+    }
+
+    // Parse the point and project it to the default CRS. Invalid WKT throws
+    // (strict mode), `POINT EMPTY` yields a point with sentinel coordinates,
+    // and the constructor of `GeoPoint` throws for coordinates out of range.
+    auto projFunc = [](const Point<double>& p, CRSType sourceCrs) {
+      return projectToCRS(p, sourceCrs, defaultCrs);
+    };
+    try {
+      auto point = pointFromWKTProj<double>(c, &c, projFunc, crsType, strict);
+      return point.empty() ? nanValue
+                           : (*this)(GeoPoint{point.getY(), point.getX()});
+    } catch (...) {
+      return nanValue;
+    }
+  }
+
+  double operator()(const GeoPointOrWkt& geoPointOrWkt) const {
+    return std::visit(
+        [](const auto& value) {
+          return CoordinateFromGeoPointOrWktVisitor<C>{}(value);
+        },
+        geoPointOrWkt);
+  }
+
+  template <typename T>
+  double operator()(const std::optional<T>& geoPointOrWkt) const {
+    if (!geoPointOrWkt.has_value()) {
+      return std::numeric_limits<double>::quiet_NaN();
+    }
+    return CoordinateFromGeoPointOrWktVisitor<C>{}(geoPointOrWkt.value());
+  }
+};
+
+static constexpr CoordinateFromGeoPointOrWktVisitor<Coordinate::Longitude>
+    longitudeFromGeoPointOrWkt;
+static constexpr CoordinateFromGeoPointOrWktVisitor<Coordinate::Latitude>
+    latitudeFromGeoPointOrWkt;
+
 // Helper to get the CRS of a `GeoPointOrWkt` variant. A `GeoPoint` is always
 // in the default CRS. For a WKT literal (with quotation marks and datatype),
 // the CRS is given by the IRI at its start, or it is the default CRS if there
