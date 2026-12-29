@@ -826,7 +826,6 @@ TEST_P(RuntimeJoinFilterTest, innerJoinDoesNotForwardToRightChild) {
 // Test that the filter is not forwarded through an `OPTIONAL` with a
 // condition.
 TEST_P(RuntimeJoinFilterTest, notForwardedThroughOptionalJoinWithCondition) {
-  // An `OPTIONAL` with a condition fully materializes its left child.
   checkSameResult(
       [this]() {
         sparqlExpression::SparqlExpressionPimpl condition{
@@ -840,6 +839,22 @@ TEST_P(RuntimeJoinFilterTest, notForwardedThroughOptionalJoinWithCondition) {
                                                            std::move(inner));
       },
       Expect::NotFiltered);
+}
+
+// Test that an `OPTIONAL` with a condition, which is computed lazily if its
+// single join column has no UNDEF, restricts a scan in its right child.
+TEST_P(RuntimeJoinFilterTest, optionalJoinWithCondition) {
+  checkSameResult(
+      [this]() {
+        sparqlExpression::SparqlExpressionPimpl condition{
+            std::make_shared<sparqlExpression::IdExpression>(
+                Id::makeFromBool(true)),
+            "true"};
+        return ad_utility::makeExecutionTree<OptionalJoin>(
+            qec_, left(), trueFilter(scan("<p>", "?y")), true,
+            std::move(condition));
+      },
+      Expect::FewerBlocks);
 }
 
 // Test that nothing is restricted if subtrees are pinned in the cache.
