@@ -370,6 +370,10 @@ addLinkAndDiscoverTest(ConcurrencyLimitedExecutorTest)
 
 addLinkAndDiscoverTest(FairShareExecutorTest)
 
+addLinkAndDiscoverTest(PollableExecutorTest)
+
+addLinkAndDiscoverTest(ThreadNameTest)
+
 addLinkAndDiscoverTest(SetOfIntervalsTest sparqlExpressions)
 
 addLinkAndDiscoverTestNoLibs(TypeTraitsTest)
