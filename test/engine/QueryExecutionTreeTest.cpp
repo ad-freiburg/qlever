@@ -8,6 +8,7 @@
 #include "../util/IdTableHelpers.h"
 #include "../util/IndexTestHelpers.h"
 #include "../util/OperationTestHelpers.h"
+#include "../util/RuntimeParametersTestHelpers.h"
 #include "../util/VariableToColumnMapTestHelpers.h"
 #include "./ValuesForTesting.h"
 #include "engine/QueryExecutionTree.h"
@@ -17,6 +18,7 @@
 #include "engine/operation/Sort.h"
 #include "engine/operation/StripColumns.h"
 #include "engine/operation/Union.h"
+#include "util/ParseException.h"
 
 using namespace ad_utility::testing;
 
@@ -32,6 +34,38 @@ TEST(QueryExecutionTree, getVariableColumn) {
   EXPECT_THAT(qet->getVariableColumnOrNullopt(x), ::testing::Optional(0u));
   EXPECT_EQ(qet->getVariableColumnOrNullopt(y), std::nullopt);
   EXPECT_ANY_THROW(qet->getVariableColumn(y));
+}
+
+// Test that a tree that is deeper than `query-execution-tree-max-depth` cannot
+// be constructed (the recursion over a much deeper tree overflows the stack),
+// and that the exception has the type that the server reports as HTTP 400.
+TEST(QueryExecutionTree, depthLimit) {
+  using Vars = std::vector<std::optional<Variable>>;
+  auto* qec = ad_utility::testing::getQec();
+  auto makeLeaf = [&qec]() {
+    return ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, makeIdTableFromVector({{1}}), Vars{Variable{"?a"}});
+  };
+  auto tooDeep = ::testing::HasSubstr(
+      "The query execution tree is deeper than the maximum of 50 levels");
+
+  // A left-deep tree of `Union`s with the maximal depth.
+  auto cleanup = setRuntimeParameterForTest<
+      &RuntimeParameters::queryExecutionTreeMaxDepth_>(50);
+  auto tree = makeLeaf();
+  for (size_t depth = 2; depth <= 50; ++depth) {
+    tree = ad_utility::makeExecutionTree<Union>(qec, tree, makeLeaf());
+  }
+
+  // The depth of a tree is determined by its deepest child.
+  EXPECT_NO_THROW(
+      ad_utility::makeExecutionTree<Union>(qec, makeLeaf(), makeLeaf()));
+  AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+      ad_utility::makeExecutionTree<Union>(qec, tree, makeLeaf()), tooDeep,
+      InvalidSparqlQueryException);
+  AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+      ad_utility::makeExecutionTree<Union>(qec, makeLeaf(), tree), tooDeep,
+      InvalidSparqlQueryException);
 }
 
 // _____________________________________________________________________________

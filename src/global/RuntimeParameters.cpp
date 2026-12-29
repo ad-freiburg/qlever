@@ -38,6 +38,9 @@ RuntimeParameters::RuntimeParameters() {
   add(groupByHashMapEnabled_);
   add(groupByDisableIndexScanOptimizations_);
   add(serviceMaxValueRows_);
+  add(sparqlMaxNestingDepth_);
+  add(sparqlMaxOperandsPerExpression_);
+  add(queryExecutionTreeMaxDepth_);
   add(serviceMaxRedirects_);
   add(queryPlanningBudget_);
   add(throwOnUnboundVariables_);

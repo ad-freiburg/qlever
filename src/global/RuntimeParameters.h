@@ -119,6 +119,31 @@ struct RuntimeParameters {
   Bool groupByDisableIndexScanOptimizations_{
       false, "group-by-disable-index-scan-optimizations"};
   SizeT serviceMaxValueRows_{10'000, "service-max-value-rows"};
+
+  // The following three limits bound the depth of the recursion when a SPARQL
+  // query or update is parsed, planned, and executed. A request that exceeds
+  // one of them is rejected with an error message.
+  //
+  // NOTE: Raise these limits only moderately. Without them, a deeply nested
+  // or very long request overflows the stack of its thread, which crashes the
+  // process. The defaults need only a fraction of `SERVER_THREAD_STACK_SIZE`.
+
+  // Maximum nesting depth of group graph patterns, expressions, property
+  // paths, blank node property lists, collections, and triple terms, counted
+  // together (see `NestingLimitParser`).
+  SizeT sparqlMaxNestingDepth_{200, "sparql-max-nesting-depth"};
+  // Maximum number of operands of the chains of binary operators (`||`, `&&`,
+  // `+`, `-`, `*`, `/`) in an expression, added up over the chains that are
+  // nested in each other. Such a chain becomes a tree with one level for each
+  // operand. This is also the maximum number of elements of a negated
+  // property set (which becomes a chain of `&&`).
+  SizeT sparqlMaxOperandsPerExpression_{2000,
+                                        "sparql-max-operands-per-expression"};
+  // Maximum depth of a `QueryExecutionTree`, which is also the maximum number
+  // of operands of the chains of `UNION`s and of alternatives of a property
+  // path, added up over the chains that are nested in each other. The
+  // computation of a result needs about 8 KB of stack for each level.
+  SizeT queryExecutionTreeMaxDepth_{500, "query-execution-tree-max-depth"};
   SizeT serviceMaxRedirects_{1, "service-max-redirects"};
   SizeT queryPlanningBudget_{1500, "query-planning-budget"};
   Bool throwOnUnboundVariables_{false, "throw-on-unbound-variables"};

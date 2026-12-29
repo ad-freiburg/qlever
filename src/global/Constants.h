@@ -29,6 +29,19 @@ constexpr inline ad_utility::MemorySize DEFAULT_PARSER_BUFFER_SIZE = 10_MB;
 // Maximum recursive nesting of RDF 1.2 triple terms accepted by the RDF parser.
 constexpr inline size_t MAX_TRIPLE_TERM_NESTING_DEPTH = 128;
 
+// A language filter is only turned into a property path with one alternative
+// for each language or into a `UNION` with one operand for each language when
+// it has at most this many languages (both become trees with one level for
+// each language, and the planner and the query execution recurse over them).
+constexpr inline size_t MAX_LANGUAGES_FOR_LANGUAGE_FILTER_OPTIMIZATION = 200;
+
+// The stack size of the threads of the server. Parsing, planning, and
+// executing a query are recursive, and the defaults of the runtime parameters
+// that limit the depth of this recursion (see `sparqlMaxNestingDepth_` in
+// `RuntimeParameters.h`) need only a fraction of this size. The memory of a
+// stack is only used when it is touched, so a large value costs nothing.
+constexpr inline ad_utility::MemorySize SERVER_THREAD_STACK_SIZE = 64_MB;
+
 constexpr inline ad_utility::MemorySize DEFAULT_MEM_FOR_QUERIES = 4_GB;
 
 constexpr inline uint64_t MAX_NOF_ROWS_IN_RESULT = 1'000'000;

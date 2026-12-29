@@ -6,6 +6,8 @@
 
 #include "engine/QueryExecutionTree.h"
 
+#include <absl/strings/str_cat.h>
+
 #include <array>
 #include <memory>
 #include <string>
@@ -21,6 +23,7 @@
 #include "engine/operation/StripColumns.h"
 #include "global/RuntimeParameters.h"
 #include "util/Algorithm.h"
+#include "util/ParseException.h"
 
 using std::string;
 
@@ -34,6 +37,26 @@ QueryExecutionTree::QueryExecutionTree(QueryExecutionContext* const qec,
   // obtain the memory limited allocator of the query.
   AD_CONTRACT_CHECK(qec_ != nullptr);
   AD_CONTRACT_CHECK(rootOperation_ != nullptr);
+  // Compute the depth of this tree and throw an exception if it is too deep
+  // (many functions recurse over the tree, in particular, the computation of
+  // the result, so a tree that is too deep would overflow the stack). The
+  // exception has the same type as for the limits of the parser, so that the
+  // server answers with the same HTTP status.
+  for (const QueryExecutionTree* child : rootOperation_->getChildren()) {
+    if (child != nullptr) {
+      depth_ = std::max(depth_, child->depth_ + 1);
+    }
+  }
+  if (auto maxDepth = getRuntimeParameter<
+          &RuntimeParameters::queryExecutionTreeMaxDepth_>();
+      depth_ > maxDepth) {
+    throw InvalidSparqlQueryException{absl::StrCat(
+        "The query execution tree is deeper than the maximum of ", maxDepth,
+        " levels. This happens for a query with too many chained or nested "
+        "parts, for example, hundreds of `UNION`s, `OPTIONAL`s, or "
+        "alternatives in a property path. The maximum can be changed with the "
+        "runtime parameter `query-execution-tree-max-depth`")};
+  }
   resultWidth_ = rootOperation_->getResultWidth();
   cacheKey_ = rootOperation_->getCacheKey();
   if (!readFromCache()) {

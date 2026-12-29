@@ -14,7 +14,7 @@ wget http://www.antlr.org/download/antlr-4.13.2-complete.jar
 ```
 * Inside this directory, Run ANTLR
 ```
-java -jar ./antlr-4.13.2-complete.jar -Dlanguage=Cpp SparqlAutomatic.g4
+java -jar ./antlr-4.13.2-complete.jar -Dlanguage=Cpp -visitor SparqlAutomatic.g4
 ```
 
 * If necessary, adapt the `SparqlQleverVisitor.h/.cpp` (one folder above)

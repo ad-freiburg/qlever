@@ -1574,8 +1574,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
     TriplesBlockContext(antlr4::ParserRuleContext* parent,
                         size_t invokingState);
     virtual size_t getRuleIndex() const override;
-    TriplesSameSubjectPathContext* triplesSameSubjectPath();
-    TriplesBlockContext* triplesBlock();
+    std::vector<TriplesSameSubjectPathContext*> triplesSameSubjectPath();
+    TriplesSameSubjectPathContext* triplesSameSubjectPath(size_t i);
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;
@@ -1930,8 +1930,8 @@ class SparqlAutomaticParser : public antlr4::Parser {
     ConstructTriplesContext(antlr4::ParserRuleContext* parent,
                             size_t invokingState);
     virtual size_t getRuleIndex() const override;
-    TriplesSameSubjectContext* triplesSameSubject();
-    ConstructTriplesContext* constructTriples();
+    std::vector<TriplesSameSubjectContext*> triplesSameSubject();
+    TriplesSameSubjectContext* triplesSameSubject(size_t i);
 
     virtual void enterRule(antlr4::tree::ParseTreeListener* listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener* listener) override;

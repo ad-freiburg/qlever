@@ -25,11 +25,12 @@ struct ResultOfParseAndRemainingText {
 };
 
 // A class that combines a SPARQL parser + visitor. It is templated on the
-// `Visitor`. The most common usage is the `ParserAndVisitor` class in
+// `Visitor` and on the `Parser`, which is `SparqlAutomaticParser` or a subclass
+// of it. The most common usage is the `ParserAndVisitor` class in
 // `SparqlParserHelpers.h`, the only other usage currently is in `Variable.cpp`
 // where a custom visitor is used to check valid variable names without
 // depending on the rather larger `SparqlQleverVisitor`.
-template <typename Visitor>
+template <typename Visitor, typename Parser = SparqlAutomaticParser>
 struct ParserAndVisitorBase {
  private:
   std::string input_;
@@ -40,7 +41,7 @@ struct ParserAndVisitorBase {
       errorListener_{};
 
  public:
-  SparqlAutomaticParser parser_{&tokens_};
+  Parser parser_{&tokens_};
   Visitor visitor_;
   explicit ParserAndVisitorBase(std::string input, Visitor visitor = {})
       : input_{std::move(input)}, visitor_{std::move(visitor)} {
