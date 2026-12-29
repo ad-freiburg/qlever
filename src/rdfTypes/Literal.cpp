@@ -17,6 +17,7 @@
 #include "backports/algorithm.h"
 #include "backports/shift.h"
 #include "global/Constants.h"
+#include "rdfTypes/LanguageTag.h"
 #include "rdfTypes/RdfEscaping.h"
 #include "util/OverloadCallOperator.h"
 
@@ -221,6 +222,7 @@ void Literal::addLanguageTag(std::string_view languageTag) {
   } else {
     absl::StrAppend(&storage(), "@"sv, languageTag);
   }
+  lowercaseLanguageTagInPlace(storage(), beginOfSuffix() + 1, storage().size());
 }
 
 // ____________________________________________________________________________

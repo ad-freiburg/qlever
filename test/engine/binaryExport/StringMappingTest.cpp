@@ -15,6 +15,7 @@
 #include "../../util/LocalVocabTestHelpers.h"
 #include "engine/binaryExport/StringMapping.h"
 #include "global/Id.h"
+#include "index/ExportIds.h"
 #include "index/IndexImpl.h"
 #include "index/vocabulary/SecondaryVocabulary.h"
 
@@ -201,6 +202,29 @@ TEST(TransmittedStringRewriter, encodesIris) {
   EXPECT_EQ(rewriter(StringMapping::makeTransmittedId(0)),
             index.encodedIriManager().encode("<http://example.org/42>"));
   EXPECT_TRUE(localVocab.empty());
+}
+
+// Test that the language tags of transmitted strings are lowercased iff this
+// index lowercases them (the other instance may not).
+TEST(TransmittedStringRewriter, lowercasesLanguageTags) {
+  for (bool lowercase : {true, false}) {
+    ad_utility::testing::TestIndexConfig config{
+        "<s> <p> \"x\"@en-gb . <s> <p> \"x\"@en-GB ."};
+    config.lowercaseLanguageTags = lowercase;
+    const auto& index = ad_utility::testing::getQec(config)->getIndex();
+    LocalVocab localVocab = makeLocalVocab();
+    TransmittedStringRewriter rewriter{
+        {"\"x\"@en-GB", "@en-GB@<p>", "\"X\"^^<http://Y>"}, index, localVocab};
+    auto toString = [&](size_t i) {
+      auto literalOrIri = ql::exportIds::idToLiteralOrIri(
+          index, rewriter(StringMapping::makeTransmittedId(i)), localVocab,
+          true);
+      return literalOrIri.value().toStringRepresentation();
+    };
+    EXPECT_EQ(toString(0), lowercase ? "\"x\"@en-gb" : "\"x\"@en-GB");
+    EXPECT_EQ(toString(1), lowercase ? "@en-gb@<p>" : "@en-GB@<p>");
+    EXPECT_EQ(toString(2), "\"X\"^^<http://Y>");
+  }
 }
 
 // Test that a transmitted string that is not the representation of an IRI or

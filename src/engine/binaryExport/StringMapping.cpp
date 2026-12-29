@@ -19,6 +19,7 @@
 #include "index/Index.h"
 #include "index/TripleComponentConversions.h"
 #include "parser/TripleComponent.h"
+#include "rdfTypes/LanguageTag.h"
 
 namespace qlever::binary_export {
 
@@ -120,6 +121,9 @@ Id stringToLocalId(std::string representation, const Index& index,
         "The result in QLever's binary export format contains a malformed "
         "string"};
   }
+  // The other instance may not lowercase the language tags like this one.
+  ad_utility::triple_component::lowercaseLanguageTagOfStringRepresentation(
+      representation);
   TripleComponent tripleComponent{
       ad_utility::triple_component::LiteralOrIri::fromStringRepresentation(
           std::move(representation))};

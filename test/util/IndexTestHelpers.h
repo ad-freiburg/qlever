@@ -165,6 +165,10 @@ struct TestIndexConfig {
   // Build the geometry store of the geo vocabulary (see
   // `GeoVocabulary::setBuildGeometryStore`).
   bool buildGeometryStore = false;
+  // Whether the language tags of the index are lowercased (see
+  // `rdfTypes/LanguageTag.h`). This is also a process-wide setting, which
+  // `getQec` sets according to the index that it returns.
+  bool lowercaseLanguageTags = false;
 
   // A very typical use case is to only specify the turtle input, and leave all
   // the other members as the default. We therefore have a dedicated constructor
@@ -197,7 +201,7 @@ struct TestIndexConfig {
                            hasWordNormalization, hasWordRestrictPredicates,
                            secondaryVocabWords, numThreads, parseInParallel,
                            additionalSettings, geoPointEncoding,
-                           buildGeometryStore)
+                           buildGeometryStore, lowercaseLanguageTags)
   QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(
       TestIndexConfig, turtleInput, loadAllPermutations, permutations,
       usePatterns, usePrefixCompression, rowsPerBlock, createTextIndex,
@@ -206,7 +210,7 @@ struct TestIndexConfig {
       encodedPrefixesWithoutAngleBrackets, encodedIriPatterns,
       addHasWordTriples, hasWordNormalization, hasWordRestrictPredicates,
       secondaryVocabWords, numThreads, parseInParallel, additionalSettings,
-      geoPointEncoding, buildGeometryStore)
+      geoPointEncoding, buildGeometryStore, lowercaseLanguageTags)
 };
 
 // Create a test index at the given `indexBasename` and with the given `config`.

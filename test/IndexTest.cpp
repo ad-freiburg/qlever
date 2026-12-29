@@ -37,6 +37,7 @@
 #include "index/SortConfig.h"
 #include "index/vocabulary/VocabularyType.h"
 #include "rdfTypes/GeoCellGrid.h"
+#include "rdfTypes/LanguageTag.h"
 #include "util/FilesystemHelpers.h"
 #include "util/HashSet.h"
 #include "util/IndexTestHelpers.h"
@@ -1955,6 +1956,124 @@ TEST(IndexImpl, applyConfigurationGeoPointEncoding) {
   configuration["geo-point-encoding"] = "lng-major";
   AD_EXPECT_THROW_WITH_MESSAGE(apply(configuration),
                                ::testing::HasSubstr("lng-major"));
+}
+
+// Test that lowercasing the language tags is taken from the critical setting
+// `language-tag-case` of the index, that an index without the setting does not
+// lowercase them, and that only an index with lowercased language tags is
+// refused by a version of QLever that does not know the setting.
+TEST(IndexImpl, applyConfigurationLowercaseLanguageTags) {
+  using namespace ad_utility::triple_component;
+  absl::Cleanup restore{[previous = lowercaseLanguageTags()] {
+    setLowercaseLanguageTags(previous);
+  }};
+  auto apply = [](const nlohmann::json& configuration) {
+    IndexImpl indexImpl{ad_utility::makeUnlimitedAllocator<Id>()};
+    auto [cleanup, logStream] = setGlobalLoggingStreamToStringStream();
+    indexImpl.applyConfiguration(configuration);
+  };
+  auto configuration = minimalValidConfiguration();
+
+  const auto& setting = qlever::languageTagCaseSetting;
+
+  // The setting of the configuration is used. Only `lowercase` differs from the
+  // legacy value, so only then the index gets the index format version that
+  // older versions of QLever refuse, and a version of QLever that does not
+  // know the setting refuses the index.
+  for (bool lowercase : {true, false}) {
+    qlever::setCriticalSetting(configuration, setting,
+                               lowercase ? "lowercase" : "keep");
+    apply(configuration);
+    EXPECT_EQ(lowercaseLanguageTags(), lowercase);
+    EXPECT_EQ(qlever::indexFormatVersionForConfiguration(configuration),
+              lowercase ? qlever::indexFormatVersionWithCriticalSettings
+                        : qlever::indexFormatVersion);
+    auto errorOfVersionWithoutSetting = qlever::checkCriticalSettings(
+        configuration, ql::span<const qlever::CriticalSetting>{});
+    if (lowercase) {
+      EXPECT_THAT(errorOfVersionWithoutSetting,
+                  ::testing::Optional(::testing::HasSubstr(
+                      "\"language-tag-case\" = \"lowercase\"")));
+    } else {
+      EXPECT_EQ(errorOfVersionWithoutSetting, std::nullopt);
+    }
+  }
+
+  // Without the setting, the language tags are not lowercased, also if they
+  // were before.
+  setLowercaseLanguageTags(true);
+  configuration.erase(qlever::CRITICAL_SETTINGS_KEY);
+  apply(configuration);
+  EXPECT_FALSE(lowercaseLanguageTags());
+
+  // An unknown value of the setting is refused.
+  configuration[qlever::CRITICAL_SETTINGS_KEY][setting.name_] = {
+      {qlever::CRITICAL_SETTING_VALUE_KEY, "uppercase"},
+      {qlever::CRITICAL_SETTING_LEGACY_VALUE_KEY, "keep"}};
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      apply(configuration),
+      ::testing::HasSubstr("which this version of QLever does not support"));
+}
+
+// Test that an index that is built with lowercased language tags contains only
+// lowercase language tags (for the literals and the internal entities of the
+// language filter), and records this in its configuration.
+TEST(IndexImpl, buildIndexWithLowercaseLanguageTags) {
+  using namespace ad_utility::triple_component;
+  absl::Cleanup restore{[previous = lowercaseLanguageTags()] {
+    setLowercaseLanguageTags(previous);
+  }};
+
+  // One language tag with and one without uppercase letters.
+  const std::string kg = "<s> <p> \"x\"@en-GB . <s> <p> \"y\"@de .";
+  auto hasId = [](const Index& index, TripleComponent tc) {
+    return toValueId(tc, index).has_value();
+  };
+  auto literal = [](std::string_view s) {
+    return TripleComponent{
+        TripleComponent::Literal::fromStringRepresentation(std::string{s})};
+  };
+  auto iri = [](std::string s) {
+    // The language-tagged predicates (`@en@<p>`) are no valid IRIREFs.
+    return TripleComponent{
+        ql::starts_with(s, '@')
+            ? TripleComponent::Iri::fromStringRepresentation(std::move(s))
+            : TripleComponent::Iri::fromIriref(std::move(s))};
+  };
+
+  // The index contains the literals, the language tags, and the
+  // language-tagged predicates either all in lowercase or all unchanged.
+  for (bool lowercase : {true, false}) {
+    ad_utility::testing::TestIndexConfig config{kg};
+    config.lowercaseLanguageTags = lowercase;
+    const Index& index = getQec(config)->getIndex();
+    EXPECT_EQ(lowercaseLanguageTags(), lowercase);
+    EXPECT_EQ(qlever::getCriticalSetting(index.getImpl().configurationJson(),
+                                         qlever::languageTagCaseSetting),
+              lowercase ? "lowercase" : "keep");
+    EXPECT_EQ(hasId(index, literal("\"x\"@en-gb")), lowercase);
+    EXPECT_EQ(hasId(index, literal("\"x\"@en-GB")), !lowercase);
+    EXPECT_TRUE(hasId(index, literal("\"y\"@de")));
+    EXPECT_EQ(hasId(index, iri(makeQleverInternalIri("@en-gb"))), lowercase);
+    EXPECT_EQ(hasId(index, iri(makeQleverInternalIri("@en-GB"))), !lowercase);
+    EXPECT_EQ(hasId(index, iri("@en-gb@<p>")), lowercase);
+    EXPECT_EQ(hasId(index, iri("@en-GB@<p>")), !lowercase);
+  }
+
+  // The `languages-internal` setting is lowercased like the literals.
+  for (bool lowercase : {true, false}) {
+    ad_utility::testing::TestIndexConfig config{kg};
+    config.lowercaseLanguageTags = lowercase;
+    config.additionalSettings = {{"languages-internal", R"(["en-GB", "de"])"}};
+    const Index& index = getQec(config)->getIndex();
+    using Tags = std::vector<std::string>;
+    Tags expected = lowercase ? Tags{"en-gb", "de"} : Tags{"en-GB", "de"};
+    EXPECT_EQ(index.getImpl()
+                  .configurationJson()
+                  .at("languages-internal")
+                  .get<Tags>(),
+              expected);
+  }
 }
 
 // Test that an index is refused iff it has a critical setting that this version

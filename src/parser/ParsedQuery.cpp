@@ -5,6 +5,7 @@
 
 #include "parser/ParsedQuery.h"
 
+#include <absl/strings/str_cat.h>
 #include <absl/strings/str_join.h>
 
 #include <optional>
@@ -414,9 +415,17 @@ bool ParsedQuery::GraphPattern::addLanguageFilter(
     auto& predicate = std::get<PropertyPath>(triplePtr->p_);
     AD_CORRECTNESS_CHECK(predicate.isIri());
     std::vector<PropertyPath> predicates;
+    // Build the predicate `@tag@<p>` for each of the tags.
+    //
+    // NOTE: This deliberately does not use `Iri::withLanguageTag` (and
+    // `Iri::fromLangtag` below), which lowercase the tag on an index with
+    // lowercased language tags. On such an index, `LANG(?x) = "en-GB"` is
+    // always false, and the predicate `@en-GB@<p>` indeed does not occur.
     for (const std::string& langTag : langTags) {
-      predicates.push_back(
-          PropertyPath::fromIri(predicate.getIri().withLanguageTag(langTag)));
+      predicates.push_back(PropertyPath::fromIri(
+          ad_utility::triple_component::Iri::fromStringRepresentation(
+              absl::StrCat("@", langTag, "@",
+                           predicate.getIri().toStringRepresentation()))));
     }
     predicate = predicates.size() == 1
                     ? std::move(predicates[0])
@@ -440,12 +449,12 @@ bool ParsedQuery::GraphPattern::addLanguageFilter(
     std::vector<BasicGraphPattern> operations;
     for (const auto& langTag : langTags) {
       operations.push_back(
-          {{{SparqlTriple{
-                variable,
-                PropertyPath::fromIri(
-                    ad_utility::triple_component::Iri::fromIriref(
-                        LANGUAGE_PREDICATE)),
-                ad_utility::triple_component::Iri::fromLangtag(langTag)}},
+          {{{SparqlTriple{variable,
+                          PropertyPath::fromIri(
+                              ad_utility::triple_component::Iri::fromIriref(
+                                  LANGUAGE_PREDICATE)),
+                          ad_utility::triple_component::Iri::fromIriref(
+                              makeQleverInternalIri("@", langTag))}},
             allocator}});
     }
 
