@@ -557,6 +557,22 @@ TEST_P(RuntimeJoinFilterTest, stripColumns) {
       Expect::FewerBlocks);
 }
 
+// Test that a `StripColumns` restricts nothing if its child contains no scan.
+TEST_P(RuntimeJoinFilterTest, stripColumnsWithoutScan) {
+  checkSameResult(
+      [this]() {
+        auto values = ad_utility::makeExecutionTree<ValuesForTesting>(
+            qec_, makeIdTable({iri("<a>"), iri("<b>")}),
+            std::vector<std::optional<V>>{V{"?x"}}, false,
+            std::vector<ColumnIndex>{0});
+        auto right = ad_utility::makeExecutionTree<StripColumns>(
+            qec_, std::move(values), std::set<Variable>{V{"?x"}});
+        return ad_utility::makeExecutionTree<OptionalJoin>(qec_, left(),
+                                                           std::move(right));
+      },
+      Expect::NotFiltered);
+}
+
 // A `Bind` that is rebuilt differently from what `cloneWithNewChildren` is
 // asked for: with its old child, with another target variable, or with another
 // sort order.
