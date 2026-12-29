@@ -750,17 +750,21 @@ class QueryPlanner {
 
   // Apply the prefilters of `filters` to the seed scans of this group graph
   // pattern's own triples (the first `numTripleNodes` node ids), once, before
-  // the dynamic programming starts. A prefiltered scan is semantically
-  // interchangeable with the original one within the group, because every
-  // filter is applied to each final plan of the group at the latest at its
-  // end, and prefiltering only drops blocks without matching rows. Doing it
-  // here instead of in the `Filter` of every candidate plan evaluates each
-  // prefilter once per scan, not once per candidate, and gives the dynamic
-  // programming the prefiltered size estimates from the first round on. The
-  // `Filter`s on top of these scans skip the prefilters (see
-  // `SubtreePlan::idsOfPrefilteredFilters_`). The
+  // the dynamic programming starts. The `Filter`s on top of these scans then
+  // skip the prefilters (see `SubtreePlan::idsOfPrefilteredFilters_`). The
   // plans of nested groups (`OPTIONAL`, `MINUS`, subqueries) are left alone,
   // and so are filters with a substitute (see `seedFilterSubstitutes`).
+  //
+  // NOTE 1: A prefiltered scan is interchangeable with the original one
+  // within the group, because every filter is applied to each final plan of
+  // the group at the latest at its end, and prefiltering only drops blocks
+  // without matching rows.
+  //
+  // NOTE 2: Doing it here instead of in the `Filter` of every candidate plan
+  // evaluates each prefilter once per scan, not once per candidate. It also
+  // prefilters the scans below a `Filter` that is applied above a join, and
+  // gives the dynamic programming the prefiltered size estimates from the
+  // first round on.
   void applyPrefiltersToIndexScans(
       SubtreePlanVec& seeds, size_t numTripleNodes,
       const FiltersAndOptionalSubstitutes& filters) const;

@@ -576,17 +576,19 @@ std::pair<bool, size_t> IndexScan::computeSizeEstimate() const {
   }
 
   // For a scan with a fixed first column and two variables (think `?s <p> ?o`
-  // in the PSO permutation), the number of rows is stored in the per-relation
-  // metadata, if the relation is large enough to have such an entry. Use it,
-  // as summing up the block sizes is linear in the number of blocks of the
-  // relation, which can be large. If a block of the relation has located
-  // triples, the estimate is the same, but marked as inexact. This is also
-  // what the general case computes, because it counts the located triples of a
-  // block as inserted and as deleted at the same time (see
-  // `LocatedTriplesPerBlock::numTriples`). A prefiltered scan subtracts the
-  // rows of the dropped blocks, see `sizeEstimateFromDroppedBlocks`. Small
-  // relations that share a block with other relations (and hence have no
-  // metadata entry) use the general case.
+  // in the PSO permutation), use the number of rows from the per-relation
+  // metadata, if the relation is large enough to have such an entry. A
+  // prefiltered scan subtracts the rows of the dropped blocks (see
+  // `sizeEstimateFromDroppedBlocks`). Small relations that share a block with
+  // other relations (and hence have no metadata entry) use the general case.
+  //
+  // NOTE 1: Summing up the block sizes would be linear in the number of blocks
+  // of the relation, which can be large.
+  //
+  // NOTE 2: If a block of the relation has located triples, the estimate is
+  // the same, but marked as inexact. This is also what the general case
+  // computes, because it counts the located triples of a block as inserted and
+  // as deleted at the same time (see `LocatedTriplesPerBlock::numTriples`).
   if (numVariables() != 2) {
     return sumOfBlockEstimates();
   }

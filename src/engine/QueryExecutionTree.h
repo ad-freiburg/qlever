@@ -42,9 +42,14 @@ class QueryExecutionTree {
   // `IndexScan::appendKeptBlocksToCacheKey`). Materialized views are stored
   // and looked up by this key.
   //
-  // NOTE: Replacing a tree with dropped blocks by a view of the unfiltered
-  // tree is correct, because the `Filter` of each prefilter is always applied
+  // NOTE 1: Replacing a tree with dropped blocks by a view of the unfiltered
+  // tree is correct for a prefilter, because its `Filter` is always applied
   // further up (see `QueryPlanner::applyPrefiltersToIndexScans`).
+  //
+  // NOTE 2: An `OrderBy` with a `LIMIT` also drops blocks of its child scan
+  // (see `OrderBy::onLimitOffsetChanged`). The `OrderBy` and every tree above
+  // it have the same result without that restriction, and the scan itself is
+  // not replaced, because no view matched it before the restriction either.
   const qlm::string& getCacheKeyWithoutKeptBlocks() const;
 
   // True while this thread computes a `getCacheKeyWithoutKeptBlocks`. The
