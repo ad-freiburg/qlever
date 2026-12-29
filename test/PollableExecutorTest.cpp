@@ -754,6 +754,48 @@ TEST(WaitOnExecutor, workerOnTopOfWaitingTaskRunsOneTask) {
   EXPECT_EQ(numRun, numStreamTasks);
 }
 
+// Test that a slot that is already lent is not lent a second time. A task that
+// runs in a lent slot can itself wait and run a task of another client, which
+// then finds no slot to borrow and is counted on its own.
+TEST(WaitOnExecutor, lentSlotIsNotLentAgain) {
+  ThreadPool pool{1};
+  auto scheduler =
+      std::make_shared<ad_utility::FairScheduler>(pool.get_executor(), 1);
+  // A client with limit 1 for the two nested waiting tasks, and a client
+  // without a limit for the innermost task.
+  auto limitedClient = ad_utility::FairScheduler::makeClient(
+      ad_utility::FairShareClass::Foreground, 1);
+  auto otherClient = ad_utility::FairScheduler::makeClient(
+      ad_utility::FairShareClass::Foreground);
+  PollableExecutor limited =
+      ad_utility::FairShareExecutor{scheduler, limitedClient};
+  PollableExecutor other =
+      ad_utility::FairShareExecutor{scheduler, otherClient};
+
+  // The outer task lends its slot to the middle task of the same client, which
+  // waits for the innermost task of the other client.
+  size_t numRunningOfOther = 0;
+  int result = runOnExecutorAndWait(limited, [&]() {
+    auto middle = net::post(
+        limited, net::use_future([&]() {
+          auto innermost = net::post(other, net::use_future([&]() {
+                                       numRunningOfOther =
+                                           otherClient->numRunning_;
+                                       return 5;
+                                     }));
+          return ad_utility::getFutureOnExecutor(limited, std::move(innermost));
+        }));
+    return ad_utility::getFutureOnExecutor(limited, std::move(middle));
+  });
+  EXPECT_EQ(result, 5);
+  EXPECT_EQ(numRunningOfOther, 1u);
+
+  // All the slots are given back in the end.
+  pool.join();
+  EXPECT_EQ(limitedClient->numRunning_, 0u);
+  EXPECT_EQ(otherClient->numRunning_, 0u);
+}
+
 // Test that many queued handlers that all wait for another handler neither
 // overflow the stack nor deadlock. The single thread of the pool nests all
 // these waits, see `maxPollingNestingDepth`.
