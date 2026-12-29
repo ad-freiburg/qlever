@@ -28,7 +28,13 @@ inline const ad_utility::HashMap<std::string, Id>& specialIds() {
         {S{HAS_PREDICATE_PREDICATE}, Id::fromBits(Datatype::Undefined, 1)},
         {S{HAS_PATTERN_PREDICATE}, Id::fromBits(Datatype::Undefined, 2)},
         {S{DEFAULT_GRAPH_IRI}, Id::fromBits(Datatype::Undefined, 3)},
-        {S{QLEVER_INTERNAL_GRAPH_IRI}, Id::fromBits(Datatype::Undefined, 4)}};
+        {S{QLEVER_INTERNAL_GRAPH_IRI}, Id::fromBits(Datatype::Undefined, 4)},
+        {S{TRIPLE_TERM_SUBJECT_PREDICATE},
+         Id::fromBits(Datatype::Undefined, 5)},
+        {S{TRIPLE_TERM_PREDICATE_PREDICATE},
+         Id::fromBits(Datatype::Undefined, 6)},
+        {S{TRIPLE_TERM_OBJECT_PREDICATE},
+         Id::fromBits(Datatype::Undefined, 7)}};
 
     // Perform the following checks: All the special IDs are unique, all of them
     // have the `Undefined` datatype, but none of them is equal to the "actual"

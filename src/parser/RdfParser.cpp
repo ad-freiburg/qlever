@@ -1279,6 +1279,7 @@ void RdfStreamParser<T>::initialize(const qlever::InputFileSpecification& spec,
                                     ad_utility::MemorySize blocksize) {
   this->clear();
   this->setInputName(spec.filename());
+  this->baseIri() = initialBaseIriFromSpec(spec);
   // Make sure that a block of data ends with a newline. This is important for
   // two reasons:
   //
@@ -1393,6 +1394,8 @@ bool RdfParallelParsingState<Parser>::parseHeaderStep(
   if (!declarationParser_.has_value()) {
     declarationParser_.emplace(encodedIriManager_);
     declarationParser_.value().setInputName(inputName_);
+    // Start with the initial base IRI (see the constructor).
+    declarationParser_.value().header() = header_;
   }
   auto& declarationParser = declarationParser_.value();
   std::string_view remainder;
@@ -1452,6 +1455,34 @@ TripleComponent defaultGraphFromSpec(
         spec.defaultGraph_.value());
   }
   return qlever::specialIds().at(DEFAULT_GRAPH_IRI);
+}
+
+// _____________________________________________________________________________
+std::optional<qlever::util::ParsedIri> initialBaseIriFromSpec(
+    const qlever::InputFileSpecification& spec) {
+  const auto& baseIri = spec.baseIri_;
+  if (!baseIri.has_value()) {
+    return std::nullopt;
+  }
+  // Angle brackets are not allowed in an IRI. Without this check, the
+  // `<http` of `<http://ex/>` would be taken as the scheme, and every resolved
+  // IRI would start with `<<http://ex/`.
+  const auto& iri = baseIri->iriWithoutAngleBrackets();
+  if (iri.find_first_of("<>") != std::string::npos) {
+    throw std::runtime_error(absl::StrCat(
+        "The base IRI \"", iri, "\" of the input \"", spec.filename(),
+        "\" contains `<` or `>`. Specify the base IRI without angle brackets, "
+        "for example `http://example.org/` instead of "
+        "`<http://example.org/>`"));
+  }
+  // Like a base IRI that is declared in the input (see `setBaseIriOrThrow`),
+  // the initial base IRI must be absolute.
+  if (!baseIri->hasScheme()) {
+    throw std::runtime_error(absl::StrCat(
+        "The base IRI ", baseIri->toIriString(), " of the input \"",
+        spec.filename(), "\" is not an absolute IRI (it has no scheme)"));
+  }
+  return baseIri;
 }
 
 // Create an `RdfStreamParser` for a single file of an
