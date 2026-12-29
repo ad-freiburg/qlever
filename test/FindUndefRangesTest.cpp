@@ -176,7 +176,8 @@ TEST(JoinAlgorithms, findSmallerUndefRangesForRowsWithUndefInLastColumns) {
 // correct rows when the defined columns contain `Id`s of type
 // `LocalVocabIndex` (their bits are a pointer and determine neither their order
 // nor their equality).
-TEST(JoinAlgorithms, findSmallerUndefRangesForRowsWithUndefInLastColumnsLocal) {
+TEST(JoinAlgorithms,
+     findSmallerUndefRangesForRowsWithUndefInLastColumnsLocalVocab) {
   // The word `<x>` from two local vocabularies (two equal `Id`s with different
   // bits) and the word `<y>`.
   using namespace ad_utility::testing;
