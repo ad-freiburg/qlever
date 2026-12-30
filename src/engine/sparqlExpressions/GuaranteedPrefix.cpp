@@ -17,6 +17,29 @@
 namespace sparqlExpression::detail {
 
 // _____________________________________________________________________________
+bool canStringOfDatatypeStartWith(Datatype datatype, std::string_view prefix) {
+  AD_CONTRACT_CHECK(!prefix.empty());
+  auto firstCharIsOneOf = [&prefix](std::string_view chars) {
+    return chars.find(prefix[0]) != std::string_view::npos;
+  };
+  switch (datatype) {
+    case Datatype::Bool:
+      return firstCharIsOneOf("tf01");
+    case Datatype::Int:
+      return firstCharIsOneOf("-0123456789");
+    case Datatype::Double:
+      // Also `NaN`, `INF`, and `-INF`.
+      return firstCharIsOneOf("-0123456789NI");
+    case Datatype::GeoPoint:
+      return firstCharIsOneOf("P");
+    case Datatype::BlankNodeIndex:
+      return firstCharIsOneOf("_");
+    default:
+      return true;
+  }
+}
+
+// _____________________________________________________________________________
 std::optional<GuaranteedPrefix> GuaranteedPrefix::fromChildOrNullopt(
     const SparqlExpression& child, std::string prefix,
     bool irisCanMatchWithoutStr, bool literalsWithDatatypeCanMatchWithoutStr,
@@ -234,6 +257,12 @@ ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
   // of the blocks (local vocab entries, encoded IRIs, numbers, WKT literals of
   // a geo vocabulary, ...) are left to `evaluateOnId`.
   auto evaluate = [&](Id id) {
+    // Inside of `STR()`, values of some datatypes can be told not to start
+    // with the prefix without computing their string.
+    if (childIsStrExpression_ &&
+        !canStringOfDatatypeStartWith(id.getDatatype(), prefix_)) {
+      return Id::makeFromBool(false);
+    }
     if (id.getDatatype() == Datatype::VocabIndex) {
       auto index = id.getVocabIndex();
       for (const auto& block : blocks) {

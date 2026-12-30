@@ -14,6 +14,7 @@
 
 #include <absl/functional/bind_front.h>
 
+#include "engine/sparqlExpressions/GuaranteedPrefix.h"
 #include "global/ValueIdComparators.h"
 #include "index/IndexImpl.h"
 #include "util/ConstexprMap.h"
@@ -592,18 +593,20 @@ BlockMetadataRanges PrefixRegexExpression::evaluateOnStr(
       Id::makeFromVocabIndex(vocab.getRangeOfIris().second)});
 
   // Values of all other datatypes can also have a string that starts with the
-  // prefix, for example, the number 123 for the prefix "12".
-  static constexpr std::array otherDatatypes{Datatype::Bool,
-                                             Datatype::Int,
-                                             Datatype::Double,
-                                             Datatype::SecondaryVocabIndex,
-                                             Datatype::TextRecordIndex,
-                                             Datatype::Date,
-                                             Datatype::GeoPoint,
-                                             Datatype::WordVocabIndex,
-                                             Datatype::BlankNodeIndex,
-                                             Datatype::EncodedVal,
-                                             Datatype::TripleTermIndex};
+  // prefix, for example, the number 123 for the prefix "12". Some datatypes
+  // can be excluded by the first character of the prefix.
+  std::vector<Datatype> otherDatatypes;
+  for (auto datatype :
+       {Datatype::Bool, Datatype::Int, Datatype::Double,
+        Datatype::SecondaryVocabIndex, Datatype::TextRecordIndex,
+        Datatype::Date, Datatype::GeoPoint, Datatype::WordVocabIndex,
+        Datatype::BlankNodeIndex, Datatype::EncodedVal,
+        Datatype::TripleTermIndex}) {
+    if (sparqlExpression::detail::canStringOfDatatypeStartWith(datatype,
+                                                               prefix)) {
+      otherDatatypes.push_back(datatype);
+    }
+  }
   return getUnionOfBlockRanges(
       result,
       getRangesForDatatypes(idRange, blockRange, false, otherDatatypes));
@@ -641,7 +644,7 @@ BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
         vocab.getLocaleManager().usesCodepointOrder() &&
         !vocab.getCaseComparator().usesLegacyVocabularyOrder();
     if (isNegated_ || getTotalComplement || caseInsensitive_ ||
-        !rangesAreExact) {
+        prefix.empty() || !rangesAreExact) {
       return {BlockMetadataRange{blockRange.begin(), blockRange.end()}};
     }
     return evaluateOnStr(index, prefix, idRange, blockRange);

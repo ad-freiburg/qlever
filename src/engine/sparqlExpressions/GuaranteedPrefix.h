@@ -36,6 +36,12 @@ namespace sparqlExpression::detail {
 // every entry that starts with the prefix, but also others (e.g. "ABC" for
 // "abc"). The actual function therefore still has to be evaluated on all
 // values that are not rejected.
+// Return false if no value with the given `datatype` has a string (as returned
+// by `STR()`) that starts with the non-empty `prefix`, judged by the first
+// character of the prefix alone. For example, no integer starts with `a`. For
+// datatypes of which the strings are not that simple, always return true.
+bool canStringOfDatatypeStartWith(Datatype datatype, std::string_view prefix);
+
 class GuaranteedPrefix {
  private:
   Variable variable_;
