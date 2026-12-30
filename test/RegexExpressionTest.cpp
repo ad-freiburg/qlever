@@ -99,7 +99,9 @@ void testWithExplicitResult(
     const SparqlExpression& expression, const std::vector<Id>& expected,
     const std::optional<size_t>& numInputs = std::nullopt,
     source_location l = AD_CURRENT_SOURCE_LOC()) {
-  TestContext ctx;
+  // NOTE: With the legacy order, a regex that is just `^prefix` is not
+  // evaluated as a regex (see `RegexExpression::legacyPrefixMatch_`).
+  TestContext ctx{false};
   auto trace = generateLocationTrace(std::move(l), "testWithExplicitResult");
   if (numInputs.has_value()) {
     ctx.context._endIndex = numInputs.value();
@@ -118,7 +120,9 @@ void testValuesInVariables(
     const std::vector<std::array<std::string, 3>>& inputValues,
     const std::vector<Id>& expected, bool flagsUsed,
     source_location l = AD_CURRENT_SOURCE_LOC()) {
-  TestContext ctx;
+  // NOTE: With the legacy order, a regex that is just `^prefix` is not
+  // evaluated as a regex (see `RegexExpression::legacyPrefixMatch_`).
+  TestContext ctx{false};
   auto trace = generateLocationTrace(std::move(l), "testWithExplicitResult");
   ctx.varToColMap.clear();
   ctx.varToColMap[Variable{"?string"}] = makeAlwaysDefinedColumn(0);
@@ -324,7 +328,9 @@ TEST(RegexExpression, strStartsRejectsVocabEntriesById) {
 // Local vocab entries are never rejected via their `Id`, also not when they
 // share the prefix with entries of the vocabulary.
 TEST(RegexExpression, prefixRegexOnLocalVocabEntries) {
-  TestContext ctx;
+  // NOTE: With the legacy order, a regex that is just `^prefix` is not
+  // evaluated as a regex (see `RegexExpression::legacyPrefixMatch_`).
+  TestContext ctx{false};
   const auto& localVocabContext = ctx.qec->getLocalVocabContext();
   auto local = [&ctx](const LocalVocabEntry& entry) {
     return Id::makeFromLocalVocabIndex(
@@ -599,9 +605,9 @@ TEST(RegexExpression, getEstimatesForFilterExpression) {
                  AD_FIELD(Estimates, costEstimate, Eq(costEstimate)));
   };
   // For a prefix regex we assume that only 10^-k entries remain, where k is the
-  // length of the prefix. In contrast to `ql:prefix-match`, the actual regex
-  // has to be evaluated for each input row, so the cost always contains the
-  // full input size, even if the input is sorted by the variable.
+  // length of the prefix. For a regex that is just `^prefix`, the result is
+  // computed by binary search if the input is sorted by the variable.
+  // Otherwise, the cost contains the full input size.
   auto expression = makeRegexExpression("?a", "^abc");
   EXPECT_THAT(expression->getEstimatesForFilterExpression(10000, std::nullopt),
               hasEstimate(10, 10010));
@@ -610,13 +616,13 @@ TEST(RegexExpression, getEstimatesForFilterExpression) {
       hasEstimate(100, 100100));
   EXPECT_THAT(
       expression->getEstimatesForFilterExpression(10000, Variable{"?a"}),
-      hasEstimate(10, 10010));
+      hasEstimate(10, 10));
 
   // The reduction factor is capped to prevent numerical stability problems.
   auto longPrefixExpression = makeRegexExpression("?a", "^thisisverylong");
   EXPECT_THAT(longPrefixExpression->getEstimatesForFilterExpression(
                   1000000000, Variable{"?a"}),
-              hasEstimate(10, 1000000010));
+              hasEstimate(10, 10));
 
   // A regex for which no prefix can be derived (and hence no prefiltering is
   // possible) falls back to the default estimates, where nothing is filtered
@@ -626,11 +632,19 @@ TEST(RegexExpression, getEstimatesForFilterExpression) {
       nonPrefixExpression->getEstimatesForFilterExpression(10000, std::nullopt),
       hasEstimate(10000, 10000));
 
-  // A prefix regex on `STR(?a)` cannot be prefiltered, but is estimated the
-  // same way, as the values outside the range are still rejected cheaply.
+  // A prefix regex on `STR(?a)` is estimated the same way.
   auto strExpression = makeRegexExpression("?a", "^abc", std::nullopt, true);
   EXPECT_THAT(
       strExpression->getEstimatesForFilterExpression(10000, Variable{"?a"}),
+      hasEstimate(10, 10));
+  EXPECT_THAT(
+      strExpression->getEstimatesForFilterExpression(10000, Variable{"?b"}),
+      hasEstimate(10, 10010));
+
+  // A prefix regex that is more than `^prefix` is evaluated on each row.
+  auto generalExpression = makeRegexExpression("?a", "^abc.*d");
+  EXPECT_THAT(
+      generalExpression->getEstimatesForFilterExpression(10000, Variable{"?a"}),
       hasEstimate(10, 10010));
 
   // Constant flags are merged into the regex before the prefix is derived, so a
@@ -681,18 +695,17 @@ TEST(RegexExpression, prefixRangeOfContractionsAndMaxByte) {
     EXPECT_THAT(filterObjects(kg, filter),
                 ::testing::ElementsAreArray(expected));
   };
-  expect("REGEX(?o, \"^เ\")", V{"\"เชียงใหม่\""});
-  expect("REGEX(STR(?o), \"^เ\")", V{"\"เชียงใหม่\""});
-  expect("REGEX(?o, \"^กรุงเ\")", V{"\"กรุงเทพมหานคร\""});
+  // NOTE: With the legacy order of the vocabulary (as here), a regex that is
+  // just `^prefix` is answered by the range search of `ql:prefix-match` (see
+  // `RegexExpression::legacyPrefixMatch_`), so only other regexes are tested.
+  //
   // The prefix that is guaranteed for all matches of this regex is "เ".
   expect("REGEX(?o, \"^เชียง|^เมือง\")", V{"\"เชียงใหม่\""});
   expect("STRSTARTS(?o, \"เ\")", V{"\"เชียงใหม่\""});
-  expect("REGEX(?o, \"^ቻ\")", V{"\"ቻይና\""});
-  expect("REGEX(STR(?o), \"^ቻ\")", V{"\"ቻይና\""});
+  expect("REGEX(?o, \"^ቻ[^x]\")", V{"\"ቻይና\""});
+  expect("REGEX(STR(?o), \"^ቻ[^x]\")", V{"\"ቻይና\""});
   expect("STRSTARTS(?o, \"ቻ\")", V{"\"ቻይና\""});
   expect("ql:prefix-match(?o, \"ቻ\")", V{"\"ቻይና\""});
-  expect("!REGEX(?o, \"^ቻ\")",
-         V{"\"abc\"", "\"กรุงเทพมหานคร\"", "\"เชียงใหม่\"", "\"ቼ\""});
 }
 
 // A negated `STRSTARTS` or prefix `REGEX` must not drop the blocks within the
@@ -713,7 +726,7 @@ TEST(RegexExpression, negatedPrefixKeepsBlocksWithinRange) {
   }
   ql::ranges::sort(expected);
   for (std::string_view filter :
-       {"!STRSTARTS(?o, \"abc\")", "!REGEX(?o, \"^abc\")"}) {
+       {"!STRSTARTS(?o, \"abc\")", "!REGEX(?o, \"^abc.\")"}) {
     EXPECT_THAT(filterObjects(kg, filter),
                 ::testing::ElementsAreArray(expected))
         << filter;

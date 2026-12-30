@@ -24,6 +24,7 @@
 #include "engine/sparqlExpressions/GuaranteedPrefix.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
+#include "engine/sparqlExpressions/PrefixMatchExpression.h"
 #include "engine/sparqlExpressions/RegexHelpers.h"
 #include "engine/sparqlExpressions/SimpleLiteralHelpers.h"
 #include "engine/sparqlExpressions/SparqlExpressionValueGetters.h"
@@ -60,6 +61,48 @@ void ensureIsValidFlagIfConstant(const SparqlExpression& expression) {
   if (auto flags = getConstantLiteralContent(expression)) {
     ensureIsValidRegexFlags(flags.value());
   }
+}
+
+// If the `regex` is `^` followed by characters without a special meaning
+// (where special characters can be escaped by a backslash), return these
+// characters. Return `std::nullopt` otherwise.
+//
+// NOTE: This decides for which regexes the range search of
+// `PrefixMatchExpression` is used with the legacy order of the vocabulary (see
+// `RegexExpression::legacyPrefixMatch_`). It must therefore not be changed.
+static std::optional<std::string> getPrefixOfLegacyPrefixRegex(
+    std::string regex) {
+  if (!ql::starts_with(regex, '^')) {
+    return std::nullopt;
+  }
+  bool escaped = false;
+  // The positions of the backslashes that escape a special character.
+  std::vector<size_t> escapePositions;
+  for (size_t i = 1; i < regex.size(); i++) {
+    if (regex[i] == '\\') {
+      if (!escaped) {
+        escapePositions.push_back(i);
+      }
+      // Correctly deal with consecutive backslashes.
+      escaped = !escaped;
+      continue;
+    }
+    char c = regex[i];
+    constexpr std::string_view regexSpecialChars = "[]^$.|?*+()";
+    bool isControlChar = regexSpecialChars.find(c) != std::string_view::npos;
+    // An unescaped special character or an escaped other character (like
+    // `\d`) is not part of a literal prefix.
+    if (escaped != isControlChar) {
+      return std::nullopt;
+    }
+    escaped = false;
+  }
+  for (auto it = escapePositions.rbegin(); it != escapePositions.rend(); ++it) {
+    regex.erase(regex.begin() + *it);
+  }
+  // Also remove the leading `^`.
+  regex.erase(regex.begin());
+  return regex;
 }
 
 // Return true iff the `regex` is `^` followed by exactly the characters of
@@ -131,16 +174,38 @@ class RegexExpression : public RegexExpressionBase {
   // See `RegexPrefixInfo`, `std::nullopt` if the regex has no guaranteed prefix
   // or is not applied to a plain variable.
   std::optional<RegexPrefixInfo> prefixInfo_;
+  // If the regex is just `^prefix` without flags (see
+  // `getPrefixOfLegacyPrefixRegex`), the range search for that prefix. With
+  // the legacy order of the vocabulary, it is used instead of the actual
+  // regex. It is fast, but it also matches strings that only start with the
+  // prefix on the primary level of the collation (for example, "Ábc" for
+  // `^abc`).
+  //
+  // TODO: Evaluate the actual regex also with the legacy order. This makes the
+  // result correct, but regexes with many matches become slower.
+  std::unique_ptr<PrefixMatchExpression> legacyPrefixMatch_;
 
  public:
   RegexExpression(Ptr child, Ptr regex,
-                  std::optional<RegexPrefixInfo> prefixInfo)
+                  std::optional<RegexPrefixInfo> prefixInfo,
+                  std::unique_ptr<PrefixMatchExpression> legacyPrefixMatch)
       : RegexExpressionBase(std::move(child), std::move(regex)),
-        prefixInfo_{std::move(prefixInfo)} {}
+        prefixInfo_{std::move(prefixInfo)},
+        legacyPrefixMatch_{std::move(legacyPrefixMatch)} {}
 
   // Evaluate the actual regex on all values that are not rejected by
   // `GuaranteedPrefix::evaluateOrNullopt`.
   ExpressionResult evaluate(EvaluationContext* context) const override {
+    if (legacyPrefixMatch_ && context->_qec.getIndex()
+                                  .getVocab()
+                                  .getCaseComparator()
+                                  .usesLegacyVocabularyOrder()) {
+      // NOTE: A `GROUP BY` can replace the expression of the variable among
+      // the children of this expression, so use that one.
+      const SparqlExpression& child = *children()[0];
+      return legacyPrefixMatch_->evaluateForChild(
+          child.isStrExpression() ? *child.children()[0] : child, context);
+    }
     if (!prefixInfo_.has_value()) {
       return RegexExpressionBase::evaluate(context);
     }
@@ -159,8 +224,11 @@ class RegexExpression : public RegexExpressionBase {
   }
 
   std::vector<PrefilterExprVariablePair> getPrefilterExpressionForMetadata(
-      [[maybe_unused]] const LocalVocabContext& context,
-      bool isNegated) const override {
+      const LocalVocabContext& context, bool isNegated) const override {
+    if (legacyPrefixMatch_ && context.hasLegacyVocabularyOrder()) {
+      return legacyPrefixMatch_->getPrefilterExpressionForMetadata(context,
+                                                                   isNegated);
+    }
     if (!prefixInfo_.has_value()) {
       return {};
     }
@@ -171,12 +239,18 @@ class RegexExpression : public RegexExpressionBase {
   // where k is the length of that prefix, and cap to reasonable maximal values
   // to prevent numerical stability problems.
   //
-  // NOTE: Unlike for `PrefixMatchExpression`, each input row has to be looked
-  // at, so the cost always includes the full input size (even if the input is
-  // sorted by the variable).
+  // NOTE: In general, each input row has to be looked at, so the cost includes
+  // the full input size. Only for a regex that is just `^prefix`, the result
+  // for an input that is sorted by the variable is computed by binary search
+  // (with the legacy order by `legacyPrefixMatch_`, otherwise by
+  // `GuaranteedPrefix::evaluateWithExactRanges`).
   Estimates getEstimatesForFilterExpression(
       uint64_t inputSize,
       const std::optional<Variable>& firstSortedVariable) const override {
+    if (legacyPrefixMatch_) {
+      return legacyPrefixMatch_->getEstimatesForFilterExpression(
+          inputSize, firstSortedVariable);
+    }
     if (!prefixInfo_.has_value()) {
       return RegexExpressionBase::getEstimatesForFilterExpression(
           inputSize, firstSortedVariable);
@@ -298,6 +372,27 @@ SparqlExpression::Ptr makeRegexExpression(SparqlExpression::Ptr string,
   // evaluated by `RegexExpression`; the prefix only restricts which blocks and
   // values it is evaluated on.
   auto prefixInfo = detail::getRegexPrefixInfo(*string, *regex, flags.get());
+  // The range search that replaces the regex with the legacy order of the
+  // vocabulary (see `RegexExpression::legacyPrefixMatch_`). It gets a copy of
+  // the variable (in `STR()` if the first argument is).
+  std::unique_ptr<PrefixMatchExpression> legacyPrefixMatch;
+  if (!flags && prefixInfo.has_value()) {
+    auto regexString = detail::getConstantLiteralContent(*regex);
+    auto prefix = regexString.has_value()
+                      ? detail::getPrefixOfLegacyPrefixRegex(
+                            std::string{regexString.value()})
+                      : std::nullopt;
+    if (prefix.has_value()) {
+      const Variable& variable = prefixInfo.value().prefix_.variable();
+      SparqlExpression::Ptr child =
+          std::make_unique<VariableExpression>(variable);
+      if (prefixInfo.value().prefix_.childIsStrExpression()) {
+        child = makeStrExpression(std::move(child));
+      }
+      legacyPrefixMatch = std::make_unique<PrefixMatchExpression>(
+          std::move(child), std::move(prefix.value()), variable);
+    }
+  }
   if (flags) {
     if (auto literal = detail::getLiteralFromLiteralExpression(flags.get())) {
       detail::ensureIsSimpleLiteral(literal.value(), "REGEX");
@@ -309,7 +404,8 @@ SparqlExpression::Ptr makeRegexExpression(SparqlExpression::Ptr string,
                                                     std::move(flags));
   }
   return std::make_unique<detail::RegexExpression>(
-      std::move(string), std::move(regex), std::move(prefixInfo));
+      std::move(string), std::move(regex), std::move(prefixInfo),
+      std::move(legacyPrefixMatch));
 }
 
 }  // namespace sparqlExpression
