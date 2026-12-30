@@ -1734,7 +1734,8 @@ void IndexImpl::writeConfiguration() const {
   // Record the order of the vocabulary (see `qlever::vocabularyOrderSetting`).
   // This is a critical setting, so it has to be set before the index format
   // version, which depends on it.
-  setVocabularyOrder(configuration, legacyVocabularyOrder_);
+  setVocabularyOrder(configuration, legacyVocabularyOrder_,
+                     collationForLanguageTags_);
   configuration["index-format-version"] =
       qlever::indexFormatVersionForConfiguration(configuration);
   // Record the encoding of the geo points, which is the encoding of the index
@@ -1929,10 +1930,15 @@ void IndexImpl::applyGeoPointEncoding() {
 
 // ___________________________________________________________________________
 void IndexImpl::setVocabularyOrder(nlohmann::json& configuration,
-                                   bool legacyOrder) {
+                                   bool legacyOrder,
+                                   bool collationForLanguageTags) {
   const auto& setting = qlever::vocabularyOrderSetting;
+  AD_CONTRACT_CHECK(!(legacyOrder && collationForLanguageTags));
   qlever::setCriticalSetting(configuration, setting,
-                             legacyOrder ? setting.legacyValue_ : "codepoint");
+                             legacyOrder ? setting.legacyValue_
+                             : collationForLanguageTags
+                                 ? "collation-for-language-tags"
+                                 : "codepoint");
 }
 
 // ___________________________________________________________________________
@@ -1992,13 +1998,16 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
   // from before the setting existed) have the legacy order of the vocabulary
   // (see `legacyVocabularyOrder_`). The value was already checked by
   // `checkIndexFormatVersion` above.
+  auto vocabularyOrder = qlever::getCriticalSetting(
+      configurationJson_, qlever::vocabularyOrderSetting);
   legacyVocabularyOrder_ =
-      qlever::getCriticalSetting(configurationJson_,
-                                 qlever::vocabularyOrderSetting) ==
-      qlever::vocabularyOrderSetting.legacyValue_;
-  AD_CORRECTNESS_CHECK(legacyVocabularyOrder_ || codepointOrder_,
-                       "An index with `vocabulary-order: codepoint` must have "
-                       "`has-icu-support: false`");
+      vocabularyOrder == qlever::vocabularyOrderSetting.legacyValue_;
+  collationForLanguageTags_ = vocabularyOrder == "collation-for-language-tags";
+  AD_CORRECTNESS_CHECK(
+      legacyVocabularyOrder_ || codepointOrder_ != collationForLanguageTags_,
+      "An index with `vocabulary-order: codepoint` must have "
+      "`has-icu-support: false`, and one with `vocabulary-order: "
+      "collation-for-language-tags` must have `has-icu-support: true`");
 
   if (configurationJson_.find("prefixes-external") !=
       configurationJson_.end()) {
@@ -2015,8 +2024,12 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
     std::string lang{configurationJson_["locale"]["language"]};
     std::string country{configurationJson_["locale"]["country"]};
     bool ignorePunctuation{configurationJson_["locale"]["ignore-punctuation"]};
-    LocaleConfig localeConfig{lang, country, ignorePunctuation, codepointOrder_,
-                              legacyVocabularyOrder_};
+    LocaleConfig localeConfig{lang,
+                              country,
+                              ignorePunctuation,
+                              codepointOrder_,
+                              legacyVocabularyOrder_,
+                              collationForLanguageTags_};
     vocab_.setLocale(localeConfig);
     textVocab_.setLocale(localeConfig);
   } else {
@@ -2386,9 +2399,22 @@ void IndexImpl::readIndexBuilderSettings() {
     // new order. In particular, an index built without ICU and without that
     // request is sorted by codepoints in the legacy way, so that older
     // versions of QLever without ICU still load it correctly.
-    legacyVocabularyOrder_ = !codepointOrderForIndexBuilding_;
-    LocaleConfig localeConfig{lang, country, ignorePunctuation, codepointOrder_,
-                              legacyVocabularyOrder_};
+    collationForLanguageTags_ = collationForLanguageTagsForIndexBuilding_;
+    if (collationForLanguageTags_ &&
+        (codepointOrderForIndexBuilding_ || !ad_utility::useICUDefault)) {
+      throw std::runtime_error{
+          "The vocabulary order `collation-for-language-tags` cannot be "
+          "combined with the codepoint order, and it needs a QLever binary "
+          "with ICU support"};
+    }
+    legacyVocabularyOrder_ =
+        !codepointOrderForIndexBuilding_ && !collationForLanguageTags_;
+    LocaleConfig localeConfig{lang,
+                              country,
+                              ignorePunctuation,
+                              codepointOrder_,
+                              legacyVocabularyOrder_,
+                              collationForLanguageTags_};
     vocab_.setLocale(localeConfig);
     textVocab_.setLocale(localeConfig);
     configurationJson_["locale"]["language"] = lang;
@@ -2398,7 +2424,8 @@ void IndexImpl::readIndexBuilderSettings() {
     // by `writeConfiguration`), because the configuration is also used
     // directly, for example, as the metadata of a blob.
     configurationJson_[HAS_ICU_SUPPORT_KEY] = !codepointOrder_;
-    setVocabularyOrder(configurationJson_, legacyVocabularyOrder_);
+    setVocabularyOrder(configurationJson_, legacyVocabularyOrder_,
+                       collationForLanguageTags_);
   }
 
   if (j.find("languages-internal") != j.end()) {
@@ -3011,6 +3038,7 @@ void IndexImpl::loadConfigFromOldIndex(const std::string& newName,
   // (`writeConfiguration` writes it).
   codepointOrder_ = other.codepointOrder_;
   legacyVocabularyOrder_ = other.legacyVocabularyOrder_;
+  collationForLanguageTags_ = other.collationForLanguageTags_;
   writeConfiguration();
 }
 

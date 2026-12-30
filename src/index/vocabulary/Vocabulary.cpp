@@ -57,15 +57,19 @@ void Vocabulary<S, C, I>::computePrefixRanges() {
   // it does not harm to do it for all vocabularies.
   prefixRangesIris_ = prefixRanges("<");
   prefixRangesLiterals_ = prefixRanges("\"");
-  // The literals with a datatype can form a block of their own right after
-  // the other literals (see `literalWithDatatypeMarker`). With the legacy
-  // order, that block is empty.
+  // The literals with a datatype and those with a language tag can form
+  // blocks of their own right after the other literals (see
+  // `literalWithDatatypeMarker` and `literalWithLanguageTagMarker`). A block
+  // that the order of this vocabulary does not have is empty.
   if constexpr (std::is_same_v<C, TripleComponentComparator>) {
-    auto withoutDatatype = prefixRangesLiterals_.ranges()[0];
+    auto plain = prefixRangesLiterals_.ranges()[0];
     auto withDatatype = prefixRangesOfLiteralsWithDatatype("").ranges()[0];
-    AD_CORRECTNESS_CHECK(withoutDatatype.second == withDatatype.first);
+    auto withLanguageTag =
+        prefixRangesOfLiteralsWithLanguageTag("").ranges()[0];
+    AD_CORRECTNESS_CHECK(plain.second == withDatatype.first);
+    AD_CORRECTNESS_CHECK(withDatatype.second == withLanguageTag.first);
     prefixRangesLiterals_ =
-        PrefixRanges{{std::pair{withoutDatatype.first, withDatatype.second}}};
+        PrefixRanges{{std::pair{plain.first, withLanguageTag.second}}};
   }
 }
 
@@ -322,6 +326,25 @@ auto Vocabulary<S, C, I>::prefixRangesOfLiteralsWithDatatype(
   if constexpr (std::is_same_v<C, TripleComponentComparator>) {
     return prefixRanges(absl::StrCat(
         std::string_view{&C::literalWithDatatypeMarker, 1}, contentPrefix));
+  } else {
+    // A vocabulary of plain words has no literals.
+    return PrefixRanges{{std::pair{I::make(size()), I::make(size())}}};
+  }
+}
+
+// ___________________________________________________________________________
+template <typename S, typename C, typename I>
+auto Vocabulary<S, C, I>::prefixRangesOfLiteralsWithLanguageTag(
+    std::string_view contentPrefix) const -> Vocabulary<S, C, I>::PrefixRanges {
+  if constexpr (std::is_same_v<C, TripleComponentComparator>) {
+    if (getCaseComparator().usesCollationForLanguageTags()) {
+      return prefixRanges(
+          absl::StrCat(std::string_view{&C::literalWithLanguageTagMarker, 1},
+                       contentPrefix));
+    }
+    // An empty range right after the literals with a datatype.
+    auto end = prefixRangesOfLiteralsWithDatatype("").ranges()[0].second;
+    return PrefixRanges{{std::pair{end, end}}};
   } else {
     // A vocabulary of plain words has no literals.
     return PrefixRanges{{std::pair{I::make(size()), I::make(size())}}};

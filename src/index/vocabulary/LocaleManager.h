@@ -134,7 +134,7 @@ class LocaleManagerBase {
     }
   };
 
- protected:
+ public:
   // Compare `a` and `b` by their Unicode codepoints. This is the order of the
   // `LocaleManagerNoICU` and of a `LocaleManagerICU` that was constructed with
   // `codepointOrder == true`. It has no collation levels (all levels compare
@@ -181,6 +181,13 @@ struct LocaleConfig {
   // of all indexes built before, with the ICU collation as well as with the
   // codepoint order. Only the `TripleComponentComparatorImpl` uses this.
   bool legacyVocabularyOrder_ = true;
+  // If true, only the literals with a language tag are compared according to
+  // the locale, and they form a block of their own. All other words are
+  // compared by their Unicode codepoints (see
+  // `TripleComponentComparatorImpl::collationForLanguageTags_`). This needs
+  // ICU and excludes `codepointOrder_` and `legacyVocabularyOrder_`. Only the
+  // `TripleComponentComparatorImpl` uses this.
+  bool collationForLanguageTags_ = false;
 };
 
 #ifndef QLEVER_NO_UNICODE

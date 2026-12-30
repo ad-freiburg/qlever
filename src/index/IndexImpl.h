@@ -302,6 +302,15 @@ class IndexImpl {
   // (which includes an index without the setting).
   bool legacyVocabularyOrder_ = true;
 
+  // If true, the vocabulary has the order `collation-for-language-tags` (see
+  // `qlever::vocabularyOrderSetting`). This needs ICU and excludes
+  // `codepointOrder_` and `legacyVocabularyOrder_`.
+  bool collationForLanguageTags_ = false;
+
+  // The setting for `collationForLanguageTags_` that was requested for the
+  // index build (see `setCollationForLanguageTagsForIndexBuilding`).
+  bool collationForLanguageTagsForIndexBuilding_ = false;
+
   // Compiled regexes for IRIs that should be treated as blank nodes during
   // index building (only relevant during index building). Set (and compiled
   // from their string representation) via `setBlankNodeIriRegexes`.
@@ -552,6 +561,14 @@ class IndexImpl {
     codepointOrderForIndexBuilding_ = codepointOrder;
   }
 
+  // Sort only the literals with a language tag by the ICU collation of the
+  // locale, and all other words by their codepoints (see
+  // `collationForLanguageTags_`). This excludes
+  // `setCodepointOrderForIndexBuilding` and is not possible without ICU.
+  void setCollationForLanguageTagsForIndexBuilding(bool value) {
+    collationForLanguageTagsForIndexBuilding_ = value;
+  }
+
   // Return whether an index that is built with the requested `codepointOrder`
   // by a binary with ICU (`binaryHasIcu`) or without uses the codepoint order.
   // Without ICU, the codepoint order is always used.
@@ -559,9 +576,11 @@ class IndexImpl {
 
   // Set the critical setting `qlever::vocabularyOrderSetting` in the
   // `configuration` of an index according to `legacyOrder` (see
-  // `legacyVocabularyOrder_`).
+  // `legacyVocabularyOrder_`) and `collationForLanguageTags` (see
+  // `collationForLanguageTags_`).
   static void setVocabularyOrder(nlohmann::json& configuration,
-                                 bool legacyOrder);
+                                 bool legacyOrder,
+                                 bool collationForLanguageTags);
 
   // Return whether a binary with ICU (`binaryHasIcu`) or without uses the
   // codepoint order for an index with the given `configuration`. Throw if the

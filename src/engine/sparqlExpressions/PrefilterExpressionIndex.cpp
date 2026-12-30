@@ -572,8 +572,15 @@ BlockMetadataRanges PrefixRegexExpression::evaluateOnStr(
   // between that word and the first word of the range (which can start with
   // the prefix). A range that extends to the end of the vocabulary has no
   // upper bound for the same reason.
-  bool rangesAreExact = vocab.getLocaleManager().usesCodepointOrder() &&
-                        !vocab.getCaseComparator().usesLegacyVocabularyOrder();
+  const auto& comparator = vocab.getCaseComparator();
+  bool rangesAreExact = comparator.hasExactPrefixRanges('"');
+  std::vector<std::string> coveringPrefixes;
+  if (!rangesAreExact || comparator.usesCollationForLanguageTags()) {
+    for (const auto& coveringPrefix :
+         vocab.getLocaleManager().getPrefixesCoveringExtensions(prefix)) {
+      coveringPrefixes.emplace_back(coveringPrefix);
+    }
+  }
   std::vector<std::pair<VocabIndex, VocabIndex>> ranges;
   auto addRange = [&ranges](const auto& prefixRanges) {
     ranges.push_back(prefixRanges.ranges().front());
@@ -584,10 +591,16 @@ BlockMetadataRanges PrefixRegexExpression::evaluateOnStr(
     addRange(vocab.prefixRanges(absl::StrCat("<", prefix)));
   } else {
     // NOTE: With the legacy order, all literals are in the first range.
-    for (const auto& coveringPrefix :
-         vocab.getLocaleManager().getPrefixesCoveringExtensions(prefix)) {
+    for (const auto& coveringPrefix : coveringPrefixes) {
       addRange(vocab.prefixRanges(absl::StrCat("\"", coveringPrefix)));
       addRange(vocab.prefixRanges(absl::StrCat("<", coveringPrefix)));
+    }
+  }
+  // Literals with a language tag that are sorted by collation have ranges of
+  // their own.
+  if (comparator.usesCollationForLanguageTags()) {
+    for (const auto& coveringPrefix : coveringPrefixes) {
+      addRange(vocab.prefixRangesOfLiteralsWithLanguageTag(coveringPrefix));
     }
   }
   for (auto [lower, upper] : ranges) {
@@ -652,8 +665,13 @@ BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
       getValueIdFromIdOrLocalVocabEntry(smallestIri(index), localVocab);
   std::string_view prefix = prefixLiteral_.getContent();
   if (caseInsensitive_) {
-    prefix = vocab.getLocaleManager().getLongestPrefixWithCaseInvariantSortKey(
-        prefix);
+    // The case-invariant prefix is the one of the collation. It is not valid
+    // for words that are compared by codepoints, so no block is skipped then.
+    prefix =
+        vocab.getCaseComparator().usesCollationForLanguageTags()
+            ? std::string_view{}
+            : vocab.getLocaleManager().getLongestPrefixWithCaseInvariantSortKey(
+                  prefix);
     // An empty prefix restricts nothing, so all blocks are kept.
     if (prefix.empty()) {
       return {BlockMetadataRange{blockRange.begin(), blockRange.end()}};
@@ -663,9 +681,7 @@ BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
   // On `STR(?var)`, blocks are only skipped in the non-negated case. With an
   // order by codepoints, the case-invariant prefix from above is not valid.
   if (appliedToStr_) {
-    bool rangesAreExact =
-        vocab.getLocaleManager().usesCodepointOrder() &&
-        !vocab.getCaseComparator().usesLegacyVocabularyOrder();
+    bool rangesAreExact = vocab.getCaseComparator().hasExactPrefixRanges('"');
     if (isNegated_ || getTotalComplement || prefix.empty() ||
         (caseInsensitive_ && rangesAreExact)) {
       return {BlockMetadataRange{blockRange.begin(), blockRange.end()}};
@@ -711,6 +727,10 @@ BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
       ranges.push_back(vocab.prefixRangesOfLiteralsWithDatatype(coveringPrefix)
                            .ranges()
                            .front());
+      ranges.push_back(
+          vocab.prefixRangesOfLiteralsWithLanguageTag(coveringPrefix)
+              .ranges()
+              .front());
     }
     for (auto [lowerVocabIndex, upperVocabIndex] : ranges) {
       result = detail::logicalOps::getUnionOfBlockRanges(

@@ -2334,7 +2334,7 @@ TEST(IndexImpl, criticalSettings) {
     // change the index format version.
     indexImpl.legacyVocabularyOrder_ = true;
     auto expected = configuration;
-    IndexImpl::setVocabularyOrder(expected, true);
+    IndexImpl::setVocabularyOrder(expected, true, false);
     indexImpl.writeConfiguration();
     nlohmann::json written;
     ad_utility::makeIfstream(basename + CONFIGURATION_FILE) >> written;

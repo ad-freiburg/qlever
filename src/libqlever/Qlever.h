@@ -187,6 +187,11 @@ struct IndexBuilderConfig : CommonConfig {
   // always used, so `false` has no effect then.
   bool codepointOrder_ = false;
 
+  // If set to true, only the literals with a language tag are sorted by the
+  // ICU collation of the locale, and all other IRIs and literals by their
+  // Unicode codepoints. This excludes `codepointOrder_` and needs ICU.
+  bool collationForLanguageTags_ = false;
+
   // If set to true, the WKT literals are parsed into a persistent geometry
   // store at index build, such that spatial joins do not have to parse them
   // again (only with a geo split vocabulary, see `GeoVocabulary`).

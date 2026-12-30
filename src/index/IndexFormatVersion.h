@@ -141,10 +141,13 @@ struct CriticalSetting {
 // compared without their closing `>`, and literals with a datatype form a
 // block of their own (see `TripleComponentComparatorImpl`).
 //
-// NOTE: Further orders (for example, the collation only for literals with a
-// language tag) become further values of this setting.
-inline constexpr std::array<std::string_view, 2> vocabularyOrderValues{
-    "legacy", "codepoint"};
+// With `collation-for-language-tags`, the order is that of `codepoint`,
+// except that the literals with a language tag form a block of their own, in
+// which they are sorted by the ICU collation of the locale.
+//
+// NOTE: Further orders become further values of this setting.
+inline constexpr std::array<std::string_view, 3> vocabularyOrderValues{
+    "legacy", "codepoint", "collation-for-language-tags"};
 inline constexpr CriticalSetting vocabularyOrderSetting{
     "vocabulary-order", "legacy", vocabularyOrderValues};
 

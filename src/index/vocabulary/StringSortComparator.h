@@ -163,7 +163,11 @@ class TripleComponentComparatorImpl {
   // `std::runtime_error` if the locale cannot be constructed.
   explicit TripleComponentComparatorImpl(const LocaleConfig& config)
       : locManager_(config),
-        legacyVocabularyOrder_(config.legacyVocabularyOrder_) {}
+        legacyVocabularyOrder_(config.legacyVocabularyOrder_),
+        collationForLanguageTags_(config.collationForLanguageTags_) {
+    AD_CONTRACT_CHECK(!collationForLanguageTags_ ||
+                      (!legacyVocabularyOrder_ && !config.codepointOrder_));
+  }
 
   /// Construct according to the default locale in "../global/Constants.h"
   TripleComponentComparatorImpl() = default;
@@ -383,11 +387,20 @@ class TripleComponentComparatorImpl {
       return res;  // different data types, decide on the datatype
     }
 
-    if (int res =
-            // this correctly dispatches between SortKeys (already transformed)
-            // and string_views (not-transformed, perform unicode collation)
-        locManager_.compare(a.transformedVal_, b.transformedVal_, level);
-        res != 0 || level != Level::TOTAL) {
+    // Sort keys are already transformed and compared bytewise. Strings are
+    // compared according to the locale or by codepoints (see
+    // `comparesByCodepoints`).
+    auto compareValues = [&]() {
+      if constexpr (std::is_same_v<A, std::string_view>) {
+        if (collationForLanguageTags_ &&
+            a.firstOriginalChar_ != literalWithLanguageTagMarker) {
+          return LocaleManagerBase::compareByCodepoints(a.transformedVal_,
+                                                        b.transformedVal_);
+        }
+      }
+      return locManager_.compare(a.transformedVal_, b.transformedVal_, level);
+    };
+    if (int res = compareValues(); res != 0 || level != Level::TOTAL) {
       return res;  // actual value differs
     }
 
@@ -434,7 +447,7 @@ class TripleComponentComparatorImpl {
     }
     // Every string of the same datatype is an extension, so the bound is the
     // first string of the next datatype. The `firstOriginalChar_` is either ",
-    // `literalWithDatatypeMarker`, < or @.
+    // `literalWithDatatypeMarker`, `literalWithLanguageTagMarker`, < or @.
     AD_CONTRACT_CHECK(
         static_cast<unsigned char>(transformed.firstOriginalChar_) <
         std::numeric_limits<unsigned char>::max());
@@ -469,6 +482,33 @@ class TripleComponentComparatorImpl {
   // ranges. With the legacy order, these literals are sorted among the others
   // by their content (and no word starts with this character).
   static constexpr char literalWithDatatypeMarker = '#';
+
+  // With `collationForLanguageTags_`, literals with a language tag (like
+  // `"abc"@en`) are compared as if they started with this character instead of
+  // the quotation mark. They hence come after all other literals and before
+  // all IRIs, and the range of `$ab` contains the literals with a language tag
+  // whose content starts with `ab` according to the locale (and maybe more,
+  // like for all literals with the legacy order).
+  static constexpr char literalWithLanguageTagMarker = '$';
+
+  // Return true iff the literals with a language tag form a block of their
+  // own (see `literalWithLanguageTagMarker`).
+  [[nodiscard]] bool usesCollationForLanguageTags() const {
+    return collationForLanguageTags_;
+  }
+
+  // Return true iff the words of which the comparison starts with
+  // `firstChar` (one of ", `literalWithDatatypeMarker`,
+  // `literalWithLanguageTagMarker`, <) are compared by their codepoints and
+  // such that the range of a prefix contains exactly the words that start
+  // with it.
+  [[nodiscard]] bool hasExactPrefixRanges(char firstChar) const {
+    if (legacyVocabularyOrder_) {
+      return false;
+    }
+    return collationForLanguageTags_ ? firstChar != literalWithLanguageTagMarker
+                                     : locManager_.usesCodepointOrder();
+  }
 
   // Return true iff IRIs are compared including their closing `>` (see
   // `legacyVocabularyOrder_`).
@@ -508,6 +548,14 @@ class TripleComponentComparatorImpl {
   // `<a-b>` comes before `<a>`), and all literals are sorted by their content,
   // which ends at the first quotation mark that is not preceded by a backslash.
   bool legacyVocabularyOrder_ = true;
+
+  // If true, the words are compared like with `legacyVocabularyOrder_ == false`
+  // and a locale manager that compares by codepoints, except for the literals
+  // with a language tag. Those form a block of their own (see
+  // `literalWithLanguageTagMarker`), in which they are compared according to
+  // the locale. This is where SPARQL leaves the order to the implementation,
+  // and where a collation makes sense, because the language is known.
+  bool collationForLanguageTags_ = false;
 
   /* Split a string into its components to prepare collation.
    * SplitValType = SplitVal will transform the inner string according to the
@@ -554,11 +602,16 @@ class TripleComponentComparatorImpl {
       // literals (see `literalWithDatatypeMarker`).
       if (!legacyVocabularyOrder_ && ql::starts_with(langtag, "^^")) {
         first = literalWithDatatypeMarker;
+      } else if (collationForLanguageTags_ && ql::starts_with(langtag, "@")) {
+        first = literalWithLanguageTagMarker;
       }
-    } else if (isPrefix && !legacyVocabularyOrder_ &&
-               first == literalWithDatatypeMarker) {
-      // The prefix of the content of a literal with a datatype (see
-      // `literalWithDatatypeMarker`).
+    } else if (isPrefix && ((!legacyVocabularyOrder_ &&
+                             first == literalWithDatatypeMarker) ||
+                            (collationForLanguageTags_ &&
+                             first == literalWithLanguageTagMarker))) {
+      // The prefix of the content of a literal with a datatype or with a
+      // language tag (see `literalWithDatatypeMarker` and
+      // `literalWithLanguageTagMarker`).
       res.remove_prefix(1);
     } else if constexpr (!isPrefix) {
       if (first == '<' && !legacyVocabularyOrder_ && ql::ends_with(res, '>')) {
@@ -570,8 +623,12 @@ class TripleComponentComparatorImpl {
       }
     }
     if constexpr (std::is_same_v<SplitValType, SplitVal>) {
-      return {first, locManager_.getSortKey(res, level), std::string{langtag},
-              std::string{a}};
+      bool byCodepoints =
+          collationForLanguageTags_ && first != literalWithLanguageTagMarker;
+      return {first,
+              byCodepoints ? LocaleManagerBase::getCodepointSortKey(res)
+                           : locManager_.getSortKey(res, level),
+              std::string{langtag}, std::string{a}};
     } else if constexpr (std::is_same_v<SplitValType, SplitValNonOwning>) {
       return {first, res, langtag, a};
     } else {

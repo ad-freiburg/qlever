@@ -242,6 +242,12 @@ class Vocabulary {
   PrefixRanges prefixRangesOfLiteralsWithDatatype(
       std::string_view contentPrefix) const;
 
+  // The same for the literals with a language tag. The result is empty unless
+  // these literals form a block of their own (see
+  // `TripleComponentComparatorImpl::literalWithLanguageTagMarker`).
+  PrefixRanges prefixRangesOfLiteralsWithLanguageTag(
+      std::string_view contentPrefix) const;
+
   [[nodiscard]] const LocaleManager& getLocaleManager() const {
     return getCaseComparator().getLocaleManager();
   }

@@ -86,10 +86,15 @@ std::optional<ExpressionResult> GuaranteedPrefix::evaluateOrNullopt(
   }
   const auto& vocab = context->_qec.getIndex().getVocab();
   const auto& localeManager = vocab.getLocaleManager();
+  const auto& comparator = vocab.getCaseComparator();
   if (functionIsExactlyThePrefixCheck && !caseInsensitive_ &&
-      localeManager.usesCodepointOrder() &&
-      !vocab.getCaseComparator().usesLegacyVocabularyOrder()) {
+      comparator.hasExactPrefixRanges('"')) {
     return evaluateWithExactRanges(context, evaluateOnId);
+  }
+  // The case-invariant prefix below is the one of the collation. It is not
+  // valid for the words that are compared by codepoints.
+  if (caseInsensitive_ && comparator.usesCollationForLanguageTags()) {
+    return std::nullopt;
   }
   std::string_view prefix =
       caseInsensitive_
@@ -111,6 +116,9 @@ std::optional<ExpressionResult> GuaranteedPrefix::evaluateOrNullopt(
     // Empty unless the literals with a datatype form a block of their own.
     literalRanges.push_back(
         vocab.prefixRangesOfLiteralsWithDatatype(coveringPrefix));
+    // The same for the literals with a language tag.
+    literalRanges.push_back(
+        vocab.prefixRangesOfLiteralsWithLanguageTag(coveringPrefix));
     if (irisCanMatch_) {
       iriRanges.push_back(
           vocab.prefixRanges(absl::StrCat("<", coveringPrefix)));
@@ -169,34 +177,56 @@ ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
     return range.first.get() <= index.get() && index.get() < range.second.get();
   };
 
-  // The vocabulary consists of three consecutive blocks: the literals without
-  // a datatype, the literals with a datatype, and the IRIs. For each block,
-  // the entries that start with the prefix form one range. If the function
+  // The vocabulary consists of four consecutive blocks: the literals without
+  // a datatype or language tag, the literals with a datatype, the literals
+  // with a language tag (empty unless the vocabulary sorts them by collation,
+  // otherwise they are in the first block), and the IRIs. For each block, the
+  // entries that start with the prefix are in `matches_`. If the function
   // cannot be true for the entries of a block, it is UNDEF for all of them,
-  // and the block has no such range.
+  // and `matches_` is `std::nullopt`. If the block is `exact_`, exactly the
+  // entries in `matches_` start with the prefix (and it is one range),
+  // otherwise each entry in `matches_` has to be checked.
   struct Block {
     Range block_;
-    std::optional<Range> matches_;
+    std::optional<std::vector<Range>> matches_;
+    bool exact_ = true;
   };
   auto firstRange = [](const auto& prefixRanges) {
     return prefixRanges.ranges()[0];
   };
-  std::array<Block, 3> blocks{
+  const auto& comparator = vocab.getCaseComparator();
+  std::vector<Range> matchesWithLanguageTag;
+  if (comparator.usesCollationForLanguageTags()) {
+    for (const auto& coveringPrefix :
+         vocab.getLocaleManager().getPrefixesCoveringExtensions(prefix_)) {
+      matchesWithLanguageTag.push_back(firstRange(
+          vocab.prefixRangesOfLiteralsWithLanguageTag(coveringPrefix)));
+    }
+  } else {
+    matchesWithLanguageTag.push_back(
+        firstRange(vocab.prefixRangesOfLiteralsWithLanguageTag("")));
+  }
+  using Matches = std::optional<std::vector<Range>>;
+  std::array<Block, 4> blocks{
       Block{firstRange(vocab.prefixRanges("\"")),
-            firstRange(vocab.prefixRanges(absl::StrCat("\"", prefix_)))},
+            std::vector{
+                firstRange(vocab.prefixRanges(absl::StrCat("\"", prefix_)))}},
       Block{firstRange(vocab.prefixRangesOfLiteralsWithDatatype("")),
             literalsWithDatatypeCanMatch_
-                ? std::optional{firstRange(
-                      vocab.prefixRangesOfLiteralsWithDatatype(prefix_))}
+                ? Matches{{firstRange(
+                      vocab.prefixRangesOfLiteralsWithDatatype(prefix_))}}
                 : std::nullopt},
+      Block{firstRange(vocab.prefixRangesOfLiteralsWithLanguageTag("")),
+            std::move(matchesWithLanguageTag),
+            !comparator.usesCollationForLanguageTags()},
       Block{vocab.getRangeOfIris(),
-            irisCanMatch_ ? std::optional{firstRange(
-                                vocab.prefixRanges(absl::StrCat("<", prefix_)))}
+            irisCanMatch_ ? Matches{{firstRange(vocab.prefixRanges(
+                                absl::StrCat("<", prefix_)))}}
                           : std::nullopt}};
 
   // If the input is sorted by the variable and all its values are from
-  // consecutive blocks for which the function is `true` or `false`, the result
-  // is a set of intervals, computed with two binary searches per block.
+  // consecutive exact blocks for which the function is `true` or `false`, the
+  // result is a set of intervals, computed with two binary searches per block.
   //
   // NOTE: Local vocab entries need extra care. Those right before the first
   // word of a range can start with the prefix or not, and the same holds for
@@ -206,21 +236,33 @@ ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
           context->getSortedAlwaysDefinedColumnOrNullopt(variable_);
       sortedColumn.has_value() && context->size() > 0) {
     const auto& column = sortedColumn.value();
-    size_t numBlocks = 0;
-    while (numBlocks < blocks.size() &&
-           blocks[numBlocks].matches_.has_value() &&
-           (numBlocks == 0 || blocks[numBlocks].block_.first ==
-                                  blocks[numBlocks - 1].block_.second)) {
-      ++numBlocks;
-    }
-    auto isInFirstBlocks = [&](Id id) {
-      return numBlocks > 0 && id.getDatatype() == Datatype::VocabIndex &&
-             contains(Range{blocks[0].block_.first,
-                            blocks[numBlocks - 1].block_.second},
-                      id.getVocabIndex());
+    // The blocks that contain the first and the last value of the column,
+    // and all blocks between them.
+    auto blockOf = [&](Id id) -> std::optional<size_t> {
+      if (id.getDatatype() != Datatype::VocabIndex) {
+        return std::nullopt;
+      }
+      for (size_t i = 0; i < blocks.size(); ++i) {
+        if (contains(blocks[i].block_, id.getVocabIndex())) {
+          return i;
+        }
+      }
+      return std::nullopt;
     };
-    if (isInFirstBlocks(*column.begin()) &&
-        isInFirstBlocks(*(column.begin() + (context->size() - 1)))) {
+    auto firstBlock = blockOf(*column.begin());
+    auto lastBlock = blockOf(*(column.begin() + (context->size() - 1)));
+    bool allBlocksAreDecidedByRanges =
+        firstBlock.has_value() && lastBlock.has_value();
+    if (allBlocksAreDecidedByRanges) {
+      for (size_t i = firstBlock.value(); i <= lastBlock.value(); ++i) {
+        allBlocksAreDecidedByRanges =
+            allBlocksAreDecidedByRanges && blocks[i].exact_ &&
+            blocks[i].matches_.has_value() &&
+            (i == firstBlock.value() ||
+             blocks[i].block_.first == blocks[i - 1].block_.second);
+      }
+    }
+    if (allBlocksAreDecidedByRanges) {
       ad_utility::SetOfIntervals::Vec intervals;
       using Iterator = decltype(column.begin());
       auto addInterval = [&](Iterator from, Iterator to) {
@@ -253,8 +295,8 @@ ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
       // (so that the local vocab entries between two ranges are evaluated only
       // once).
       Iterator handledUntil = column.begin();
-      for (const auto& block : blocks | ql::views::take(numBlocks)) {
-        const auto& [first, last] = block.matches_.value();
+      for (size_t i = firstBlock.value(); i <= lastBlock.value(); ++i) {
+        const auto& [first, last] = blocks[i].matches_.value().at(0);
         auto lower =
             ql::ranges::lower_bound(column, Id::makeFromVocabIndex(first));
         auto upper =
@@ -279,9 +321,16 @@ ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
       auto index = id.getVocabIndex();
       for (const auto& block : blocks) {
         if (contains(block.block_, index)) {
-          return block.matches_.has_value()
-                     ? Id::makeFromBool(contains(block.matches_.value(), index))
-                     : Id::makeUndefined();
+          if (!block.matches_.has_value()) {
+            return Id::makeUndefined();
+          }
+          bool isCandidate = ql::ranges::any_of(
+              block.matches_.value(),
+              [&](const Range& range) { return contains(range, index); });
+          if (!isCandidate || block.exact_) {
+            return Id::makeFromBool(isCandidate);
+          }
+          return evaluateOnId(id);
         }
       }
       return evaluateOnId(id);
