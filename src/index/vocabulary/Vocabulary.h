@@ -235,6 +235,13 @@ class Vocabulary {
   // Get prefix ranges for the given prefix.
   PrefixRanges prefixRanges(std::string_view prefix) const;
 
+  // Get the prefix ranges of the literals with a datatype whose content starts
+  // with `contentPrefix`. With the legacy order, the result is empty and the
+  // literals with a datatype are in the ranges of `prefixRanges` (see
+  // `TripleComponentComparatorImpl::literalWithDatatypeMarker`).
+  PrefixRanges prefixRangesOfLiteralsWithDatatype(
+      std::string_view contentPrefix) const;
+
   [[nodiscard]] const LocaleManager& getLocaleManager() const {
     return getCaseComparator().getLocaleManager();
   }

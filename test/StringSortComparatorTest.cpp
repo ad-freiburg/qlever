@@ -163,10 +163,12 @@ TEST(StringSortComparatorTest, GeoCellGridOrder) {
   std::string iri = "<zzz>";
 
   // Without a grid, all keys are 0 and the order is lexicographic, where
-  // `w12` comes before `w3`.
+  // `w12` comes before `w3`. Both have a datatype, so they come after `lit`
+  // (see `literalWithDatatypeMarker`).
   EXPECT_EQ(comp.geoSortKey(w3), 0u);
   EXPECT_TRUE(comp(w12, w3));
-  EXPECT_TRUE(comp(w3, lit));
+  EXPECT_TRUE(comp(lit, w3));
+  EXPECT_TRUE(comp(w3, iri));
 
   ad_utility::GeoCellGrid grid{2};
   comp.setGeoCellGrid(grid);
@@ -505,6 +507,117 @@ TEST(StringSortComparatorTest, IriWithoutClosingBracket) {
 #ifndef QLEVER_NO_UNICODE
   test(TripleComponentComparatorImpl<LocaleManagerICU>(
       LocaleConfig{"en", "US", false}));
+#endif  // QLEVER_NO_UNICODE
+}
+
+// Test that the range of a literal prefix contains exactly the literals whose
+// content starts with the prefix, also when the prefix or the literals contain
+// quotation marks and backslashes (the content of a literal is stored
+// unescaped). With the legacy order, such prefixes and literals are cut at the
+// first quotation mark that is not preceded by a backslash.
+TEST(StringSortComparatorTest, LiteralPrefixWithQuotesAndBackslashes) {
+  using L = LocaleManagerBase::Level;
+  // Return true iff `word` is in the range of `prefix` according to `c`.
+  auto inRange = [](const auto& c, std::string_view word,
+                    std::string_view prefix) {
+    auto lower = c.getSortKeyOfPrefix(prefix, L::PRIMARY);
+    auto upper =
+        c.transformToFirstPossibleBiggerValueOrNullopt(prefix, L::PRIMARY)
+            .value();
+    return !c(word, lower, L::PRIMARY) && c(word, upper, L::PRIMARY);
+  };
+  // Literals with the contents `x"y`, `x"z`, `x\`, and `x\"y\`.
+  std::string quoteY = R"("x"y"@en)";
+  std::string quoteZ = R"("x"z")";
+  std::string backslash = R"("x\")";
+  std::string backslashQuote = R"("x\"y\"@en)";
+
+  auto test = [&](const auto& comp, const auto& legacyComp) {
+    // A prefix with a quotation mark is not cut at the quotation mark.
+    EXPECT_TRUE(inRange(comp, quoteY, R"("x"y)"));
+    EXPECT_FALSE(inRange(comp, quoteZ, R"("x"y)"));
+    EXPECT_TRUE(inRange(legacyComp, quoteZ, R"("x"y)"));
+
+    // The content of a literal ends at its last quotation mark, also after a
+    // backslash.
+    EXPECT_TRUE(inRange(comp, backslash, R"("x\)"));
+    EXPECT_FALSE(inRange(comp, backslash, R"("x\")"));
+    EXPECT_TRUE(inRange(comp, backslashQuote, R"("x\"y)"));
+    EXPECT_TRUE(comp(backslash, backslashQuote, L::PRIMARY));
+    EXPECT_TRUE(inRange(legacyComp, backslash, R"("x\")"));
+  };
+  using NoIcu = TripleComponentComparatorNoICU;
+  test(NoIcu(LocaleConfig{"en", "US", false}),
+       NoIcu(LocaleConfig{"en", "US", false, true, true}));
+#ifndef QLEVER_NO_UNICODE
+  using Icu = TripleComponentComparatorImpl<LocaleManagerICU>;
+  test(Icu(LocaleConfig{"en", "US", false, true}),
+       Icu(LocaleConfig{"en", "US", false, true, true}));
+#endif  // QLEVER_NO_UNICODE
+}
+
+// Test that literals with a datatype come after all other literals and before
+// all IRIs, and that the ranges of the prefixes `"ab` and `#ab` contain exactly
+// the literals without and with a datatype whose content starts with `ab`.
+// With the legacy order, all literals are sorted by their content.
+TEST(StringSortComparatorTest, LiteralsWithDatatypeFormTheirOwnBlock) {
+  using L = LocaleManagerBase::Level;
+  // Return true iff `word` is in the range of `prefix` according to `c`.
+  auto inRange = [](const auto& c, std::string_view word,
+                    std::string_view prefix) {
+    auto lower = c.getSortKeyOfPrefix(prefix, L::PRIMARY);
+    auto upper =
+        c.transformToFirstPossibleBiggerValueOrNullopt(prefix, L::PRIMARY)
+            .value();
+    return !c(word, lower, L::PRIMARY) && c(word, upper, L::PRIMARY);
+  };
+  std::string plain = R"("abc")";
+  std::string withLanguage = R"("abc"@en)";
+  std::string withDatatype = R"("abc"^^<http://example.org/type>)";
+
+  auto test = [&](const auto& comp, const auto& legacyComp) {
+    // The block of the literals with a datatype is between the other literals
+    // and the IRIs.
+    for (auto level : {L::PRIMARY, L::TOTAL}) {
+      EXPECT_TRUE(comp(R"("b")", R"("a"^^<t>)", level));
+      EXPECT_TRUE(comp(R"("b"@en)", R"("a"^^<t>)", level));
+      EXPECT_TRUE(comp(R"("b"^^<t>)", "<a>", level));
+      EXPECT_TRUE(comp(R"("a"^^<t>)", R"("b"^^<t>)", level));
+      EXPECT_TRUE(legacyComp(R"("a"^^<t>)", R"("b")", level));
+    }
+
+    // Each of the two prefixes addresses exactly one of the two blocks.
+    EXPECT_TRUE(inRange(comp, plain, R"("ab)"));
+    EXPECT_TRUE(inRange(comp, withLanguage, R"("ab)"));
+    EXPECT_FALSE(inRange(comp, withDatatype, R"("ab)"));
+    EXPECT_TRUE(inRange(comp, withDatatype, "#ab"));
+    EXPECT_FALSE(inRange(comp, plain, "#ab"));
+    EXPECT_FALSE(inRange(comp, withDatatype, "#b"));
+
+    // All literals are in the range of the two empty prefixes together, no IRI
+    // is.
+    EXPECT_TRUE(inRange(comp, plain, "\""));
+    EXPECT_FALSE(inRange(comp, withDatatype, "\""));
+    EXPECT_TRUE(inRange(comp, withDatatype, "#"));
+    EXPECT_FALSE(inRange(comp, "<abc>", "#"));
+
+    // With the legacy order, the range of `"ab` contains all three literals,
+    // and the range of `#ab` is empty.
+    EXPECT_TRUE(inRange(legacyComp, withDatatype, R"("ab)"));
+    EXPECT_TRUE(inRange(legacyComp, withDatatype, "\""));
+    EXPECT_FALSE(inRange(legacyComp, withDatatype, "#ab"));
+    EXPECT_FALSE(inRange(legacyComp, withDatatype, "#"));
+    EXPECT_FALSE(inRange(legacyComp, "<abc>", "#"));
+  };
+  using NoIcu = TripleComponentComparatorNoICU;
+  test(NoIcu(LocaleConfig{"en", "US", false}),
+       NoIcu(LocaleConfig{"en", "US", false, true, true}));
+#ifndef QLEVER_NO_UNICODE
+  using Icu = TripleComponentComparatorImpl<LocaleManagerICU>;
+  test(Icu(LocaleConfig{"en", "US", false}),
+       Icu(LocaleConfig{"en", "US", false, false, true}));
+  test(Icu(LocaleConfig{"en", "US", false, true}),
+       Icu(LocaleConfig{"en", "US", false, true, true}));
 #endif  // QLEVER_NO_UNICODE
 }
 

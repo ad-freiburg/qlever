@@ -433,8 +433,8 @@ class TripleComponentComparatorImpl {
       return transformed;
     }
     // Every string of the same datatype is an extension, so the bound is the
-    // first string of the next datatype. The `firstOriginalChar_` is either "
-    // or < or @.
+    // first string of the next datatype. The `firstOriginalChar_` is either ",
+    // `literalWithDatatypeMarker`, < or @.
     AD_CONTRACT_CHECK(
         static_cast<unsigned char>(transformed.firstOriginalChar_) <
         std::numeric_limits<unsigned char>::max());
@@ -453,6 +453,22 @@ class TripleComponentComparatorImpl {
     AD_CONTRACT_CHECK(level == Level::PRIMARY);
     return extractComparable<SplitVal, true>(s, Level::PRIMARY);
   }
+
+  // Literals with a datatype (like `"abc"^^<http://example.org/type>`) are
+  // compared as if they started with this character instead of the quotation
+  // mark. They hence come after all literals without a datatype (with or
+  // without a language tag) and before all IRIs. The prefix of the content of
+  // such literals is written with this character as well: the range of `#ab`
+  // contains exactly the literals with a datatype whose content starts with
+  // `ab`, and the range of `"ab` exactly the other literals whose content
+  // starts with `ab`.
+  //
+  // NOTE: A function like `STRSTARTS` is an error for a literal with a
+  // datatype (other than `xsd:string`, which is never stored), but not inside
+  // of `STR()`. With a block of their own, both cases are a constant number of
+  // ranges. With the legacy order, these literals are sorted among the others
+  // by their content (and no word starts with this character).
+  static constexpr char literalWithDatatypeMarker = '#';
 
   // Return true iff IRIs are compared including their closing `>` (see
   // `legacyVocabularyOrder_`).
@@ -502,16 +518,29 @@ class TripleComponentComparatorImpl {
   [[nodiscard]] SplitValType extractComparable(
       std::string_view a, [[maybe_unused]] const Level level) const {
     std::string_view res = a;
-    const char first = a.empty() ? char{0} : a[0];
+    char first = a.empty() ? char{0} : a[0];
     std::string_view langtag;
     if (first == '"') {
       // only remove the first character in case of literals that always start
       // with a quotation mark. For all other types we need this. <TODO> rework
       // the vocabulary's data type to remove ALL of those hacks
       res.remove_prefix(1);
-      // In the case of prefix filters we might also have
-      // Literals that do not have the closing quotation mark
-      auto endPos = ad_utility::findLiteralEnd(res, "\"");
+      // Find the closing quotation mark. The content of a literal is stored
+      // unescaped, so it is the last quotation mark of the word, and the
+      // prefix of a literal (see `isPrefix`) has none.
+      //
+      // NOTE: The legacy order searches for the first quotation mark that is
+      // not preceded by a backslash, also in a prefix. This cuts a prefix that
+      // contains a quotation mark, and it sorts a literal like `"a\"` (the
+      // content is `a\`) as if its content were `a\"`.
+      auto endPos = legacyVocabularyOrder_
+                        ? ad_utility::findLiteralEnd(res, "\"")
+                        : res.rfind('"');
+      if constexpr (isPrefix) {
+        if (!legacyVocabularyOrder_) {
+          endPos = std::string::npos;
+        }
+      }
       if (endPos != std::string::npos) {
         // this should also be fine if there is no langtag (endPos == size()
         // according to cppreference.com
@@ -520,6 +549,16 @@ class TripleComponentComparatorImpl {
       } else {
         langtag = "";
       }
+      // Literals with a datatype form a block of their own after all other
+      // literals (see `literalWithDatatypeMarker`).
+      if (!legacyVocabularyOrder_ && ql::starts_with(langtag, "^^")) {
+        first = literalWithDatatypeMarker;
+      }
+    } else if (isPrefix && !legacyVocabularyOrder_ &&
+               first == literalWithDatatypeMarker) {
+      // The prefix of the content of a literal with a datatype (see
+      // `literalWithDatatypeMarker`).
+      res.remove_prefix(1);
     } else if constexpr (!isPrefix) {
       if (first == '<' && !legacyVocabularyOrder_ && ql::ends_with(res, '>')) {
         // Compare IRIs without their closing `>`, such that IRIs are sorted by

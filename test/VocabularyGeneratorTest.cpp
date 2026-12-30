@@ -92,24 +92,26 @@ class MergeVocabularyTest : public ::testing::Test {
     path1_ = partialVocabularyWordsFilename(basePath_, 1);
 
     // these will be the contents of partial vocabularies, second element of
-    // pair is the correct Id which is expected from mergeVocabulary
+    // pair is the correct Id which is expected from mergeVocabulary. The
+    // literals with a datatype come after the other literals (see
+    // `TripleComponentComparatorImpl::literalWithDatatypeMarker`).
     std::vector<TripleComponentWithIndex> words0{
         {"\"ape\"", false, 0},
         {"\"bla\"", true, 2},
         {"\"gorilla\"", false, 3},
+        {"\"monkey\"", false, 4},
         {"\"LINESTRING(1 2, 3 4)\""
          "^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
          true, 0},
-        {"\"monkey\"", false, 4},
         {"_:blank", false, 0},
         {"_:blunk", false, 1}};
     std::vector<TripleComponentWithIndex> words1{
         {"\"bear\"", false, 1},
         {"\"monkey\"", true, 4},
+        {"\"zebra\"", false, 5},
         {"\"POLYGON((1 2, 3 4))\""
          "^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
          true, 1},
-        {"\"zebra\"", false, 5},
         {"_:blunk", false, 1},
     };
 
