@@ -638,3 +638,53 @@ TEST(StringSortComparatorTest, GetSortKeyOfPrefixRequiresPrimaryLevel) {
   test(TripleComponentComparatorNoICU(
       LocaleConfig{"en", "US", false, false, false}));
 }
+
+#ifndef QLEVER_NO_UNICODE
+// Test that with `collationForLanguageTags_`, the literals with a language tag
+// form a block of their own, in which they are compared according to the
+// locale, and that all other words are compared by their codepoints.
+TEST(StringSortComparatorTest, CollationForLanguageTags) {
+  using L = LocaleManagerBase::Level;
+  TripleComponentComparatorImpl<LocaleManagerICU> comp{
+      LocaleConfig{"en", "US", false, false, false, true}};
+  EXPECT_TRUE(comp.usesCollationForLanguageTags());
+  EXPECT_FALSE(comp.usesLegacyVocabularyOrder());
+
+  // The four blocks in their order: literals without a datatype or language
+  // tag, literals with a datatype, literals with a language tag, IRIs. Only
+  // in the third block, `a` comes before `B`.
+  std::vector<std::string> expected{"\"B\"",      "\"a\"",      "\"ab\"",
+                                    "\"\u00e4\"", "\"B\"^^<t>", "\"a\"^^<t>",
+                                    "\"a\"@en",   "\"B\"@en",   "\"c\"@en",
+                                    "<B>",        "<a>",        "<a-b>"};
+  for (auto level : {L::PRIMARY, L::IDENTICAL, L::TOTAL}) {
+    for (size_t i = 0; i < expected.size(); ++i) {
+      for (size_t j = i + 1; j < expected.size(); ++j) {
+        EXPECT_TRUE(comp(expected[i], expected[j], level))
+            << expected[i] << " " << expected[j];
+        EXPECT_FALSE(comp(expected[j], expected[i], level))
+            << expected[j] << " " << expected[i];
+      }
+    }
+  }
+
+  // The range of a prefix is exact in all blocks but the third one.
+  EXPECT_TRUE(comp.hasExactPrefixRanges('"'));
+  EXPECT_TRUE(comp.hasExactPrefixRanges(comp.literalWithDatatypeMarker));
+  EXPECT_FALSE(comp.hasExactPrefixRanges(comp.literalWithLanguageTagMarker));
+  EXPECT_TRUE(comp.hasExactPrefixRanges('<'));
+
+  // The other two orders have no such block.
+  using Icu = TripleComponentComparatorImpl<LocaleManagerICU>;
+  EXPECT_FALSE(Icu(LocaleConfig{"en", "US", false, true})
+                   .usesCollationForLanguageTags());
+  EXPECT_TRUE(
+      Icu(LocaleConfig{"en", "US", false, true}).hasExactPrefixRanges('"'));
+  EXPECT_FALSE(Icu(LocaleConfig{"en", "US", false, false, true})
+                   .hasExactPrefixRanges('"'));
+
+  // The order cannot be combined with one of the other two.
+  EXPECT_ANY_THROW(Icu(LocaleConfig{"en", "US", false, true, false, true}));
+  EXPECT_ANY_THROW(Icu(LocaleConfig{"en", "US", false, false, true, true}));
+}
+#endif  // QLEVER_NO_UNICODE

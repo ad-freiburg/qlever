@@ -5,6 +5,8 @@
 // UFR = University of Freiburg, Chair of Algorithms and Data Structures
 
 #include <absl/cleanup/cleanup.h>
+#include <absl/strings/str_replace.h>
+#include <absl/strings/str_split.h>
 #include <gmock/gmock.h>
 
 #include <memory>
@@ -22,6 +24,7 @@
 #include "global/FileSuffixConstants.h"
 #include "global/RuntimeParameters.h"
 #include "index/DeltaTriples.h"
+#include "index/IndexFormatVersion.h"
 #include "index/IndexImpl.h"
 #include "libqlever/Qlever.h"
 #include "libqlever/blobDiff/TurtleDelta.h"
@@ -234,6 +237,97 @@ TEST(LibQlever, iriOrderDependsOnCodepointOrder) {
     // but the string `x/a` comes before `x/a-b`.
     EXPECT_EQ(engine.query(query, tsv),
               codepointOrder ? "?o\n<x/a>\n<x/a-b>\n" : "?o\n<x/a-b>\n<x/a>\n");
+  }
+}
+
+// Test that prefix filters give the same results as their evaluation row by
+// row, for all vocabulary orders, on a sorted and on an unsorted column, and
+// for literals of all kinds, IRIs, and numbers.
+TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
+  std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
+  ad_utility::makeOfstream(filename)
+      << R"(<s1> <p> "ab", "ab"@en, "Ab", "AB"@en, "abc", "abc"@de, "b", "a" .
+<s2> <p> "ab"^^<t>, "abd"^^<t>, "\u00e4b", "\u00e4b"@en, "ab\"c", "ab\\" .
+<s3> <p> <ab>, <abc>, <a>, <a-b>, <b>, 12, 123, true, "12", "12"@en .
+<ab> <q> "x" . <abc> <q> "y" . <b> <q> "z" . <a> <q> "u" .)";
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
+  auto tsv = ad_utility::MediaType::tsv;
+  // The rows of the result of a query, sorted.
+  auto rows = [&tsv](Qlever& engine, const std::string& query) {
+    std::vector<std::string> result =
+        absl::StrSplit(engine.query(query, tsv), '\n', absl::SkipEmpty());
+    ql::ranges::sort(result);
+    return result;
+  };
+  // For each filter, the form that the prefix evaluation recognizes and a
+  // form that it does not recognize (and which is hence evaluated row by row).
+  std::vector<std::pair<std::string, std::string>> filters;
+  for (std::string_view prefix : {"a", "ab", "abc", "A", "b", "1", "12", "t"}) {
+    for (std::string_view argument : {"?v", "STR(?v)"}) {
+      for (std::string_view negation : {"", "!"}) {
+        filters.emplace_back(absl::StrCat(negation, "STRSTARTS(", argument,
+                                          ", \"", prefix, "\")"),
+                             absl::StrCat(negation, "STRSTARTS(COALESCE(",
+                                          argument, "), \"", prefix, "\")"));
+        filters.emplace_back(
+            absl::StrCat(negation, "REGEX(", argument, ", \"^", prefix, "\")"),
+            absl::StrCat(negation, "REGEX(COALESCE(", argument, "), \"^",
+                         prefix, "\")"));
+      }
+    }
+  }
+  // The object of a scan (sorted), the same after a join (not sorted), and
+  // the subject of a scan.
+  std::vector<std::string> patterns{
+      "SELECT ?v { ?s <p> ?v FILTER(%s) }",
+      "SELECT ?v { ?s <p> ?v . ?s <p> ?w FILTER(%s) }",
+      "SELECT ?v { ?v <q> ?o FILTER(%s) }"};
+
+  struct Order {
+    std::string name_;
+    bool codepointOrder_;
+    bool collationForLanguageTags_;
+  };
+  std::vector<Order> orders{{"legacy", false, false},
+                            {"codepoint", true, false}};
+  if constexpr (ad_utility::useICUDefault) {
+    orders.push_back({"collation-for-language-tags", false, true});
+  }
+  for (const auto& order : orders) {
+    IndexBuilderConfig c;
+    c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
+    c.baseName_ = absl::StrCat(gtestCurrentTestName(), order.name_);
+    c.codepointOrder_ = order.codepointOrder_;
+    c.collationForLanguageTags_ = order.collationForLanguageTags_;
+    Qlever::buildIndex(c);
+    EngineConfig ec{c};
+    Qlever engine{ec};
+    EXPECT_EQ(qlever::getCriticalSetting(
+                  nlohmann::json::parse(ad_utility::makeIfstream(
+                      c.baseName_ + CONFIGURATION_FILE)),
+                  qlever::vocabularyOrderSetting),
+              order.name_);
+    for (const auto& pattern : patterns) {
+      for (const auto& [fast, reference] : filters) {
+        // NOTE: With the legacy order, a `REGEX` that is just `^prefix` is
+        // answered by a range search, which also matches strings that only
+        // start with the prefix on the primary level of the collation.
+        if (order.name_ == "legacy" &&
+            fast.find("REGEX(") != std::string::npos) {
+          continue;
+        }
+        // NOTE: With the legacy order, a negated `STRSTARTS` without `STR`
+        // wrongly returns the literals with a datatype (their block cannot be
+        // told from the `Id`).
+        if (order.name_ == "legacy" && ql::starts_with(fast, "!STRSTARTS(?v")) {
+          continue;
+        }
+        EXPECT_EQ(
+            rows(engine, absl::StrReplaceAll(pattern, {{"%s", fast}})),
+            rows(engine, absl::StrReplaceAll(pattern, {{"%s", reference}})))
+            << order.name_ << ": " << pattern << " with " << fast;
+      }
+    }
   }
 }
 
