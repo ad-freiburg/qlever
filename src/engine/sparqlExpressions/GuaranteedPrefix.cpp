@@ -152,6 +152,11 @@ ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
   // If the input is sorted by the variable and all its values are from
   // consecutive blocks for which the function is `true` or `false`, the result
   // is a set of intervals, computed with two binary searches per block.
+  //
+  // NOTE: Local vocab entries need extra care. Those right before the first
+  // word of a range can start with the prefix or not, and the same holds for
+  // those right before the first word after a range. They are evaluated one
+  // by one. All other values between the two bounds start with the prefix.
   if (auto sortedColumn =
           context->getSortedAlwaysDefinedColumnOrNullopt(variable_);
       sortedColumn.has_value() && context->size() > 0) {
@@ -172,16 +177,44 @@ ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
     if (isInFirstBlocks(*column.begin()) &&
         isInFirstBlocks(*(column.begin() + (context->size() - 1)))) {
       ad_utility::SetOfIntervals::Vec intervals;
+      using Iterator = decltype(column.begin());
+      auto addInterval = [&](Iterator from, Iterator to) {
+        size_t begin = from - column.begin();
+        size_t end = to - column.begin();
+        if (begin == end) {
+          return;
+        }
+        if (!intervals.empty() && intervals.back().second == begin) {
+          intervals.back().second = end;
+        } else {
+          intervals.emplace_back(begin, end);
+        }
+      };
+      auto addOneByOne = [&](Iterator from, Iterator to) {
+        for (auto it = from; it != to; ++it) {
+          if (evaluateOnId(*it) == Id::makeFromBool(true)) {
+            addInterval(it, it + 1);
+          }
+        }
+      };
+      auto beginOfLocalVocabEntriesBefore = [&](Iterator it, Iterator limit) {
+        while (it != limit &&
+               (it - 1)->getDatatype() == Datatype::LocalVocabIndex) {
+          --it;
+        }
+        return it;
+      };
       for (const auto& block : blocks | ql::views::take(numBlocks)) {
         const auto& [first, last] = block.matches_.value();
         auto lower =
             ql::ranges::lower_bound(column, Id::makeFromVocabIndex(first));
         auto upper =
             ql::ranges::lower_bound(column, Id::makeFromVocabIndex(last));
-        if (lower != upper) {
-          intervals.emplace_back(lower - column.begin(),
-                                 upper - column.begin());
-        }
+        auto upperLocal = beginOfLocalVocabEntriesBefore(upper, lower);
+        addOneByOne(beginOfLocalVocabEntriesBefore(lower, column.begin()),
+                    lower);
+        addInterval(lower, upperLocal);
+        addOneByOne(upperLocal, upper);
       }
       return ad_utility::SetOfIntervals{std::move(intervals), context->size()};
     }

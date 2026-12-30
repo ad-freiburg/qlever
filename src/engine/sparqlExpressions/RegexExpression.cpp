@@ -14,8 +14,10 @@
 #include <re2/re2.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -58,6 +60,35 @@ void ensureIsValidFlagIfConstant(const SparqlExpression& expression) {
   if (auto flags = getConstantLiteralContent(expression)) {
     ensureIsValidRegexFlags(flags.value());
   }
+}
+
+// Return true iff the `regex` is `^` followed by exactly the characters of
+// the `literal`, where each character is either written as is or escaped by a
+// backslash, and no character has a special meaning. For example,
+// `^http://a\.b` for the literal `http://a.b`.
+static bool isAnchoredLiteral(std::string_view regex,
+                              std::string_view literal) {
+  if (regex.empty() || regex[0] != '^') {
+    return false;
+  }
+  regex.remove_prefix(1);
+  static constexpr std::string_view specialChars = ".[]{}()*+?|^$";
+  std::string unescaped;
+  for (size_t i = 0; i < regex.size(); ++i) {
+    char c = regex[i];
+    if (c == '\\') {
+      // An escaped letter or digit is a character class or an assertion.
+      if (++i == regex.size() ||
+          !std::ispunct(static_cast<unsigned char>(regex[i]))) {
+        return false;
+      }
+      c = regex[i];
+    } else if (specialChars.find(c) != std::string_view::npos) {
+      return false;
+    }
+    unescaped.push_back(c);
+  }
+  return unescaped == literal;
 }
 
 // _____________________________________________________________________________
@@ -240,8 +271,7 @@ std::optional<RegexPrefixInfo> getRegexPrefixInfo(
   }
   bool isExactlyThePrefixCheck =
       flags == nullptr &&
-      constantRegex.value() ==
-          absl::StrCat("^", RE2::QuoteMeta(prefix.value().prefix()));
+      isAnchoredLiteral(constantRegex.value(), prefix.value().prefix());
   // Compile the regex the same way as `RegexValueGetter`.
   return RegexPrefixInfo{
       std::move(prefix.value()),
