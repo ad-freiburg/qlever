@@ -1678,12 +1678,14 @@ TEST(IndexImpl, loadConfigFromOldIndex) {
 // Test that the `has-icu-support` entry of the index configuration determines
 // the order of the vocabulary when the index is loaded.
 TEST(IndexImpl, icuSupportConfiguration) {
-  auto index = makeTestIndex("<a> <b> <c> .");
+  TestIndexConfig testIndexConfig{"<a> <b> <c> ."};
+  testIndexConfig.codepointOrder = false;
+  auto index = makeTestIndex(std::move(testIndexConfig));
   auto& indexImpl = index.getImpl();
   const auto& localeManager = indexImpl.getVocab().getLocaleManager();
 
-  // By default, a freshly built index is sorted by ICU collation iff the
-  // current binary has ICU support.
+  // An index that is built without the codepoint order is sorted by ICU
+  // collation iff the current binary has ICU support.
   ASSERT_TRUE(indexImpl.configurationJson().contains("has-icu-support"));
   EXPECT_EQ(indexImpl.configurationJson()["has-icu-support"],
             ad_utility::useICUDefault);
@@ -1839,9 +1841,10 @@ TEST(IndexImpl, iriOrderWithoutClosingBracket) {
 
 // Test that an index that is built without the codepoint order has the legacy
 // order that compares the full IRIs, and that it is loaded with it.
-TEST(IndexImpl, legacyVocabularyOrderIsDefault) {
+TEST(IndexImpl, legacyVocabularyOrder) {
   {
     TestIndexConfig config{"<s> <p> <x/a> . <s> <p> <x/a/b> ."};
+    config.codepointOrder = false;
     auto index = makeTestIndex(std::move(config));
     auto& impl = index.getImpl();
     // NOTE: `makeTestIndex` loads the index from disk, so this also checks that

@@ -290,7 +290,7 @@ class IndexImpl {
   // The setting for `codepointOrder_` that was requested for the index build
   // (only relevant during index building, see
   // `setCodepointOrderForIndexBuilding`).
-  bool codepointOrderForIndexBuilding_ = false;
+  bool codepointOrderForIndexBuilding_ = true;
 
   // If true, the vocabulary has the legacy order (see
   // `qlever::vocabularyOrderSetting`): IRIs are compared including their

@@ -112,6 +112,9 @@ if [ ${REBUILD_THE_INDEX} == "YES" ] || ! [ -f "${INDEX}.index.pso" ]; then
 	rm -f "$INDEX.*"
 	pushd "$BINARY_DIR"
 
+  # NOTE: The expected results of the queries (in particular, the order of
+  # strings and the number of strings in a range) are those for the vocabulary
+  # order `legacy`.
   if [ ${BUILD_TEXT_INDEX_SEPARATELY} == "NO" ]; then
     echo "Building index $INDEX"
     ./qlever-index -i "$INDEX" \
@@ -119,6 +122,7 @@ if [ ${REBUILD_THE_INDEX} == "YES" ] || ! [ -f "${INDEX}.index.pso" ]; then
         -f "$INPUT.nt" \
         -s "$PROJECT_DIR/e2e/e2e-build-settings.json" \
         --encode-as-id "STS-" \
+        --vocabulary-order legacy \
         -w "$INPUT.wordsfile.tsv" \
               -W \
         -d "$INPUT.docsfile.tsv" || bail "Building Index failed"
@@ -129,6 +133,7 @@ if [ ${REBUILD_THE_INDEX} == "YES" ] || ! [ -f "${INDEX}.index.pso" ]; then
         -f "$INPUT.nt" \
         -s "$PROJECT_DIR/e2e/e2e-build-settings.json" \
         --encode-as-id "STS-" \
+        --vocabulary-order legacy \
         || bail "Building Index failed"
     echo "Adding text index"
     ./qlever-index -A -i "$INDEX" \

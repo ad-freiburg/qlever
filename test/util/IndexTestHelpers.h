@@ -164,7 +164,7 @@ struct TestIndexConfig {
       ad_utility::GeoPointEncoding::ZOrder;
   // If true, the vocabulary is sorted by Unicode codepoints (see
   // `IndexImpl::setCodepointOrderForIndexBuilding`).
-  bool codepointOrder = false;
+  bool codepointOrder = true;
   // Build the geometry store of the geo vocabulary (see
   // `GeoVocabulary::setBuildGeometryStore`).
   bool buildGeometryStore = false;

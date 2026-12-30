@@ -2404,8 +2404,9 @@ void IndexImpl::readIndexBuilderSettings() {
         (codepointOrderForIndexBuilding_ || !ad_utility::useICUDefault)) {
       throw std::runtime_error{
           "The vocabulary order `collation-for-language-tags` cannot be "
-          "combined with the codepoint order, and it needs a QLever binary "
-          "with ICU support"};
+          "combined with the codepoint order (which is the default and has to "
+          "be switched off explicitly), and it needs a QLever binary with ICU "
+          "support"};
     }
     legacyVocabularyOrder_ =
         !codepointOrderForIndexBuilding_ && !collationForLanguageTags_;

@@ -40,8 +40,8 @@ struct TestContext {
       "<y> <is-a> <x> . "
       "<z> <is-a> _:blank . "
       "<z> <label> \"zz\"@en";
-  // The index of the `turtleInput`, with the vocabulary in the legacy order
-  // or sorted by codepoints.
+  // The index of the `turtleInput`, with the vocabulary sorted by codepoints
+  // or, for tests of the collation, in the legacy order.
   static QueryExecutionContext* makeQec(bool legacyVocabularyOrder) {
     ad_utility::testing::TestIndexConfig config{turtleInput};
     config.codepointOrder = !legacyVocabularyOrder;
@@ -66,7 +66,7 @@ struct TestContext {
   // vocab.
   Id notInVocabA, notInVocabB, notInVocabC, notInVocabD, notInVocabAelpha,
       notInVocabIri, notInVocabIriLit;
-  explicit TestContext(bool legacyVocabularyOrder = true)
+  explicit TestContext(bool legacyVocabularyOrder = false)
       : qec{makeQec(legacyVocabularyOrder)} {
     // First get some IDs for strings from the vocabulary to later reuse them.
     // Note the `u_` inserted for the blank node (see 'BlankNode.cpp').
@@ -135,7 +135,7 @@ struct TestContext {
   // Get a test context where the rows are the same as by default, but sorted by
   // `variable`
   static TestContext sortedBy(const Variable& variable,
-                              bool legacyVocabularyOrder = true) {
+                              bool legacyVocabularyOrder = false) {
     TestContext result{legacyVocabularyOrder};
     ColumnIndex columnIndex = result.varToColMap.at(variable).columnIndex_;
     std::sort(result.table.begin(), result.table.end(),

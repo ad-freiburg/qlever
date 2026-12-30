@@ -719,7 +719,7 @@ TEST(RegexExpression, prefixRangeOfContractionsAndMaxByte) {
   auto expect = [&kg](std::string_view filter, const V& expected,
                       source_location l = AD_CURRENT_SOURCE_LOC()) {
     auto trace = generateLocationTrace(l, filter);
-    EXPECT_THAT(filterObjects(kg, filter),
+    EXPECT_THAT(filterObjects(kg, filter, true),
                 ::testing::ElementsAreArray(expected));
   };
   // NOTE: With the legacy order of the vocabulary (as here), a regex that is
@@ -754,13 +754,13 @@ TEST(RegexExpression, negatedPrefixKeepsBlocksWithinRange) {
   ql::ranges::sort(expected);
   for (std::string_view filter :
        {"!STRSTARTS(?o, \"abc\")", "!REGEX(?o, \"^abc.\")"}) {
-    EXPECT_THAT(filterObjects(kg, filter),
+    EXPECT_THAT(filterObjects(kg, filter, true),
                 ::testing::ElementsAreArray(expected))
         << filter;
   }
   // The non-negated `STRSTARTS` is prefiltered and still finds all matches.
   EXPECT_THAT(
-      filterObjects(kg, "STRSTARTS(?o, \"ABC\")"),
+      filterObjects(kg, "STRSTARTS(?o, \"ABC\")", true),
       ::testing::ElementsAreArray(expected.begin(), expected.begin() + 8));
 }
 
@@ -783,9 +783,9 @@ TEST(RegexExpression, caseInsensitivePrefixWithVariantOutsideOfRange) {
     }
   }
   ql::ranges::sort(expected);
-  EXPECT_THAT(filterObjects(kg, "REGEX(?o, \"^x\xce\xb9\", \"i\")"),
+  EXPECT_THAT(filterObjects(kg, "REGEX(?o, \"^x\xce\xb9\", \"i\")", true),
               ::testing::ElementsAreArray(expected));
-  EXPECT_THAT(filterObjects(kg, "REGEX(STR(?o), \"^x\xce\xb9\", \"i\")"),
+  EXPECT_THAT(filterObjects(kg, "REGEX(STR(?o), \"^x\xce\xb9\", \"i\")", true),
               ::testing::ElementsAreArray(expected));
 }
 

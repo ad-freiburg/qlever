@@ -185,7 +185,7 @@ struct IndexBuilderConfig : CommonConfig {
   // NOTE: The index records this, and a server that loads the index then uses
   // the same order. Without ICU (`QLEVER_NO_UNICODE`), the codepoint order is
   // always used, so `false` has no effect then.
-  bool codepointOrder_ = false;
+  bool codepointOrder_ = true;
 
   // If set to true, only the literals with a language tag are sorted by the
   // ICU collation of the locale, and all other IRIs and literals by their

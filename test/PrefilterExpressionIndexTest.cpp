@@ -132,7 +132,14 @@ class PrefilterExpressionOnMetadataTest : public ::testing::Test {
  public:
   // Given that we depend on LocalVocab and Vocab values during evaluation an
   // active Index + global vocabulary is required.
-  QueryExecutionContext* qet = ad_utility::testing::getQec(turtleInput);
+  //
+  // NOTE: The blocks of these tests are written for the legacy order of the
+  // vocabulary (ICU collation), and several tests are about the collation.
+  QueryExecutionContext* qet = ad_utility::testing::getQec([] {
+    ad_utility::testing::TestIndexConfig config{turtleInput};
+    config.codepointOrder = false;
+    return config;
+  }());
   const LocalVocabContext& lvc = qet->getLocalVocabContext();
   // The prefiltering itself needs the vocabulary and therefore the `IndexImpl`.
   const IndexImpl& indexImpl = qet->getIndex().getImpl();
@@ -1670,6 +1677,7 @@ TEST_F(PrefilterExpressionOnMetadataTest, testPrefixRegexWithContractions) {
   ad_utility::testing::TestIndexConfig config{turtle};
   config.encodedPrefixesWithoutAngleBrackets =
       std::vector<std::string>{"http://ex/"};
+  config.codepointOrder = false;
   auto* qec = ad_utility::testing::getQec(std::move(config));
 
   // One block per word, in the order of the `Id`s of the words.

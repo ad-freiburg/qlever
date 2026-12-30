@@ -26,10 +26,14 @@
 namespace ad_utility::testing {
 
 // Return the values of `?o` (as in the TSV format, sorted) for the query
-// `SELECT ?o { ?s <p> ?o FILTER(filter) }` on the `kg`.
-inline std::vector<std::string> filterObjects(const std::string& kg,
-                                              std::string_view filter) {
-  auto* qec = getQec(kg);
+// `SELECT ?o { ?s <p> ?o FILTER(filter) }` on the `kg`, with the vocabulary
+// sorted by codepoints or (for tests of the collation) in the legacy order.
+inline std::vector<std::string> filterObjects(
+    const std::string& kg, std::string_view filter,
+    bool legacyVocabularyOrder = false) {
+  TestIndexConfig config{kg};
+  config.codepointOrder = !legacyVocabularyOrder;
+  auto* qec = getQec(std::move(config));
   auto cancellationHandle =
       std::make_shared<ad_utility::CancellationHandle<>>();
   auto query = parseQuery(absl::StrCat(

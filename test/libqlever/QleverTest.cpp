@@ -147,8 +147,8 @@ TEST(LibQlever, buildIndexAndRunQuery) {
 #endif
 }
 
-// Test that queries on an index built with `codepointOrder_` sort and filter
-// strings by their Unicode codepoints.
+// Test that queries on an index built with the default vocabulary order sort
+// and filter strings by their Unicode codepoints.
 TEST(LibQlever, codepointOrder) {
   // Four literals with the codepoint order "B" < "Z" < "a" < "b" (with the ICU
   // collation, the order would be "a" < "b" < "B" < "Z").
@@ -160,7 +160,6 @@ TEST(LibQlever, codepointOrder) {
   IndexBuilderConfig c;
   c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
   c.baseName_ = "LibQlever.codepointOrder";
-  c.codepointOrder_ = true;
   Qlever::buildIndex(c);
   EngineConfig ec{c};
   Qlever engine{ec};

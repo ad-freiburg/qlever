@@ -651,11 +651,16 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   // `GuaranteedPrefix::getPrefilterExpressionForMetadata`.
   evalAndEqualityCheck(notSprqlExpr(strStartsSprql(varX, L("\"de\""))));
   evalAndEqualityCheck(notSprqlExpr(regexSparql(varX, L("\"^prefix[0-9]\""))));
-  // NOTE: With the legacy order of the vocabulary (as here), a regex that is
-  // just `^prefix` is answered by the range search of `ql:prefix-match`, and
-  // is prefiltered like it (see `RegexExpression::legacyPrefixMatch_`).
-  evalAndEqualityCheck(notSprqlExpr(regexSparql(varX, L("\"^prefix\""))),
-                       pr(notExpr(prefixRegex(L("\"prefix\""))), varX));
+  evalAndEqualityCheck(notSprqlExpr(regexSparql(varX, L("\"^prefix\""))));
+  // NOTE: With the legacy order of the vocabulary, a regex that is just
+  // `^prefix` is answered by the range search of `ql:prefix-match`, and is
+  // prefiltered like it (see `RegexExpression::legacyPrefixMatch_`).
+  ad_utility::testing::TestIndexConfig legacyConfig;
+  legacyConfig.codepointOrder = false;
+  auto* legacyQec = ad_utility::testing::getQec(std::move(legacyConfig));
+  makeEvalAndEqualityCheck(legacyQec->getLocalVocabContext())(
+      notSprqlExpr(regexSparql(varX, L("\"^prefix\""))),
+      pr(notExpr(prefixRegex(L("\"prefix\""))), varX));
   // The dedicated `ql:prefix-match` function is prefiltered in the same way as
   // `STRSTARTS` (note that its argument is a plain prefix, not a regex). Unlike
   // `STRSTARTS`, it is also prefiltered when negated, as it is defined via the

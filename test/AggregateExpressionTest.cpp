@@ -148,8 +148,10 @@ TEST(AggregateExpression, sum) {
   testSumId({}, I(0));
 
   auto testMaxString = testAggregate<MaxExpression, IdOrLiteralOrIri>;
+  // NOTE: The strings are compared by their codepoints, like in the vocabulary
+  // of the test index, so "ä" comes after all ASCII letters.
   testMaxString({lit("alpha"), lit("äpfel"), lit("Beta"), lit("unfug")},
-                lit("unfug"));
+                lit("äpfel"));
   auto testSumString = testAggregate<SumExpression, IdOrLiteralOrIri, Id>;
   testSumString({lit("alpha"), lit("äpfel"), lit("Beta"), lit("unfug")}, U);
 }
@@ -214,7 +216,9 @@ TEST(AggregateExpression, min) {
   // compared correctly, that UNDEF is smaller than any other value, and that
   // the result for an empty input is UNDEF.
   testMinId({I(3), I(0), I(4), (I(-1))}, I(-1));
-  testMinId({t.Beta, alpha, t.zz}, alpha);
+  // NOTE: With the codepoint order, uppercase letters come before lowercase
+  // letters.
+  testMinId({t.Beta, alpha, t.zz}, t.Beta);
   testMinId({t.Beta, U, alpha, t.zz}, U);
   testMinId({I(3), alpha, alx, (I(-1))}, I(-1));
   testMinId({I(3), alpha, alx, (I(-1)), U}, U);
@@ -222,7 +226,7 @@ TEST(AggregateExpression, min) {
   testMinId({}, U);
   auto testMinString = testAggregate<MinExpression, IdOrLiteralOrIri>;
   testMinString({lit("alpha"), lit("äpfel"), lit("Beta"), lit("unfug")},
-                lit("alpha"));
+                lit("Beta"));
 }
 
 // Test `MaxExpression`.
@@ -244,7 +248,7 @@ TEST(AggregateExpression, max) {
   testMaxId({I(3), U, I(0), I(4), U, (I(-1))}, I(4));
   testMaxId({beta, U, alpha, t.zz}, t.zz);
   testMaxId({I(3), U, alpha, alx, U, (I(-1))}, alx);
-  testMaxId({I(3), U, alpha, alx, beta, (I(-1))}, beta);
+  testMaxId({I(3), U, alpha, alx, beta, (I(-1))}, alx);
   testMaxId({U, U, U}, U);
   testMaxId({}, U);
 }

@@ -1041,7 +1041,7 @@ TEST(IndexRebuilder, materializeToIndexKeepsGeoPointEncoding) {
   ad_utility::makeIfstream(newIndexName + CONFIGURATION_FILE) >> configuration;
   EXPECT_EQ(
       configuration["index-format-version"].get<qlever::IndexFormatVersion>(),
-      qlever::indexFormatVersion);
+      qlever::indexFormatVersionForConfiguration(configuration));
   EXPECT_EQ(configuration["geo-point-encoding"], "lat-major");
   const auto& blocks =
       newIndex.getPermutation(Permutation::OSP).metaData().blockData();

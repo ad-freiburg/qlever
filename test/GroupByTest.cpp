@@ -1975,10 +1975,10 @@ TEST_F(GroupByOptimizations, computeGroupByObjectWithCount) {
     auto groupBy = GroupByImpl{qec, variablesOnlyY, aliasesCountY, yxScan};
     ASSERT_THAT(groupBy.computeGroupByObjectWithCount(),
                 optionalHasTable({{getId("\"A\""), I(1)},
-                                  {getId("\"alpha\""), I(1)},
-                                  {getId("\"älpha\""), I(1)},
                                   {getId("\"Beta\""), I(1)},
-                                  {getId("\"zz\"@en"), I(1)}}));
+                                  {getId("\"alpha\""), I(1)},
+                                  {getId("\"zz\"@en"), I(1)},
+                                  {getId("\"älpha\""), I(1)}}));
   }
 }
 
@@ -2001,7 +2001,7 @@ TEST_F(GroupByOptimizations, computeGroupByObjectWithCountWithLimitAndOffset) {
     GroupByImpl groupBy{qec, variablesOnlyY, aliasesCountY, std::move(clone)};
     EXPECT_THAT(groupBy.computeGroupByObjectWithCount(),
                 optionalHasTable(
-                    {{getId("\"älpha\""), I(1)}, {getId("\"Beta\""), I(1)}}));
+                    {{getId("\"alpha\""), I(1)}, {getId("\"zz\"@en"), I(1)}}));
   }
 
   // LIMIT 0 edge case

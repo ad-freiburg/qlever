@@ -752,15 +752,16 @@ TEST(RelationalExpression, VariableAndConstant) {
   testWithExplicitResult<GT>(Variable{"?numeric"}, DoubleId(1.2),
                              {false, false, true});
 
-  // ?vocab column is `"Beta", "alpha", "älpha"
+  // ?vocab column is `"Beta", "alpha", "älpha", which is also the order of
+  // the three words by codepoints.
   testWithExplicitResult<LE>(Variable{"?vocab"},
                              IdOrLocalVocabEntry{lve("\"älpha\"")},
-                             {false, true, true});
+                             {true, true, true});
   testWithExplicitResult<GT>(Variable{"?vocab"},
                              IdOrLocalVocabEntry{lve("\"alpha\"")},
-                             {true, false, true});
+                             {false, false, true});
   testWithExplicitResult<LT>(IdOrLocalVocabEntry{lve("\"atm\"")},
-                             Variable{"?vocab"}, {true, false, false});
+                             Variable{"?vocab"}, {false, false, true});
 
   // ?mixed column is `1, -0.1, <x>`
   auto U = Id::makeUndefined();
@@ -864,7 +865,7 @@ TEST(RelationalExpression, VariableAndConstantBinarySearch) {
   // ?ints column is `0, 1,  -1`
   // ?doubles column is `0.1 , 2.8`,-0.1
   // ?numeric column is 1, 3.4, -0.1
-  // ?vocab column is  "alpha", "älpha", "Beta"
+  // ?vocab column is  "Beta", "alpha", "älpha"
   // ?mixed column is `1, -0.1, A`
 
   auto ints = Variable{"?ints"};
@@ -891,13 +892,13 @@ TEST(RelationalExpression, VariableAndConstantBinarySearch) {
   testSortedVariableAndConstant<NE>(numeric, 3.4, {{{0, 1}, {2, 3}}, 3});
 
   testSortedVariableAndConstant<GT>(
-      vocab, IdOrLocalVocabEntry{lve("\"alpha\"")}, {{{1, 3}}, 3});
+      vocab, IdOrLocalVocabEntry{lve("\"alpha\"")}, {{{2, 3}}, 3});
   testSortedVariableAndConstant<GE>(
-      vocab, IdOrLocalVocabEntry{lve("\"alpha\"")}, {{{0, 3}}, 3});
+      vocab, IdOrLocalVocabEntry{lve("\"alpha\"")}, {{{1, 3}}, 3});
   testSortedVariableAndConstant<LE>(vocab, IdOrLocalVocabEntry{lve("\"ball\"")},
                                     {{{0, 2}}, 3});
   testSortedVariableAndConstant<NE>(
-      vocab, IdOrLocalVocabEntry{lve("\"älpha\"")}, {{{0, 1}, {2, 3}}, 3});
+      vocab, IdOrLocalVocabEntry{lve("\"älpha\"")}, {{{0, 2}}, 3});
 
   // Vocab entries and numeric values are not compatible, so every comparison
   // returns UNDEF.

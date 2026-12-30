@@ -62,12 +62,17 @@ SparqlExpression::Ptr makePrefixMatch(std::string variable, std::string prefix,
   return makePrefixMatchExpression(std::move(child), literal(prefix));
 }
 
+// The prefix match is defined via the range of the prefix in the vocabulary.
+// These tests are about the collation (which ignores case and accents), so
+// they use an index with the legacy order of the vocabulary.
+constexpr bool legacyVocabularyOrder = true;
+
 // Evaluate `expression` on the `TestContext` and check that it yields the
 // `expected` result.
 void testWithExplicitResult(const SparqlExpression& expression,
                             const std::vector<Id>& expected,
                             source_location l = AD_CURRENT_SOURCE_LOC()) {
-  TestContext ctx;
+  TestContext ctx{legacyVocabularyOrder};
   auto trace = generateLocationTrace(std::move(l), "testWithExplicitResult");
   auto resultAsVariant = expression.evaluate(&ctx.context);
   ASSERT_TRUE(
@@ -147,7 +152,7 @@ TEST(PrefixMatchExpression, unorderedColumn) {
   {
     auto expr = makePrefixMatch("?doesNotExist", "", false);
     EXPECT_TRUE(isPrefixExpression(expr));
-    TestContext ctx;
+    TestContext ctx{legacyVocabularyOrder};
     auto resultAsVariant = expr->evaluate(&ctx.context);
     EXPECT_THAT(resultAsVariant, ::testing::VariantWith<Id>(U));
   }
@@ -165,7 +170,7 @@ auto testPrefixMatchOrderedColumn =
        source_location l = AD_CURRENT_SOURCE_LOC()) {
       auto trace = generateLocationTrace(l, "testPrefixMatchOrderedColumn");
       auto variable = Variable{variableAsString};
-      TestContext ctx = TestContext::sortedBy(variable);
+      TestContext ctx = TestContext::sortedBy(variable, legacyVocabularyOrder);
       auto expression = makePrefixMatch(variableAsString, prefix, childAsStr);
       EXPECT_TRUE(isPrefixExpression(expression));
       auto resultAsVariant = expression->evaluate(&ctx.context);
@@ -194,7 +199,7 @@ TEST(PrefixMatchExpression, orderedColumn) {
   // Input with UNDEF.
   {
     Variable variable{"?everything"};
-    TestContext ctx = TestContext::sortedBy(variable);
+    TestContext ctx = TestContext::sortedBy(variable, legacyVocabularyOrder);
     auto expression = makePrefixMatch(variable.name(), "x", false);
     EXPECT_TRUE(isPrefixExpression(expression));
     auto resultAsVariant = expression->evaluate(&ctx.context);
@@ -205,7 +210,7 @@ TEST(PrefixMatchExpression, orderedColumn) {
   // Empty input.
   {
     Variable variable{"?everything"};
-    TestContext ctx = TestContext::sortedBy(variable);
+    TestContext ctx = TestContext::sortedBy(variable, legacyVocabularyOrder);
     ctx.context._endIndex = 0;
     auto expression = makePrefixMatch(variable.name(), "x", false);
     EXPECT_TRUE(isPrefixExpression(expression));
@@ -231,7 +236,7 @@ TEST(PrefixMatchExpression, onGroupedVariableIsConstant) {
   {
     auto expression = makePrefixMatch("?vocab", "Be");
     ASSERT_TRUE(isPrefixExpression(expression));
-    TestContext ctx;
+    TestContext ctx{legacyVocabularyOrder};
     setUpGroupedContext(ctx);
     EXPECT_THAT(expression->evaluate(&ctx.context),
                 ::testing::VariantWith<Id>(T));
@@ -240,7 +245,7 @@ TEST(PrefixMatchExpression, onGroupedVariableIsConstant) {
   {
     auto expression = makePrefixMatch("?vocab", "al");
     ASSERT_TRUE(isPrefixExpression(expression));
-    TestContext ctx;
+    TestContext ctx{legacyVocabularyOrder};
     setUpGroupedContext(ctx);
     EXPECT_THAT(expression->evaluate(&ctx.context),
                 ::testing::VariantWith<Id>(F));
@@ -256,7 +261,7 @@ TEST(PrefixMatchExpression, onGroupedVariableWithVectorChildResult) {
   auto expression = makePrefixMatch("?vocab", "al");
   ASSERT_TRUE(isPrefixExpression(expression));
 
-  TestContext ctx;
+  TestContext ctx{legacyVocabularyOrder};
   VectorWithMemoryLimit<Id> childValues{ctx.context._allocator};
   childValues.push_back(ctx.Beta);
   childValues.push_back(ctx.alpha);
@@ -287,7 +292,7 @@ TEST(PrefixMatchExpression, insideAggregateIsNotFolded) {
   const auto* child = aggregate->children()[0].get();
   ASSERT_TRUE(child->isInsideAggregate());
 
-  TestContext ctx;
+  TestContext ctx{legacyVocabularyOrder};
   ctx.context._groupedVariables = {Variable{"?vocab"}};
   ctx.context._isPartOfGroupBy = true;
   // The result is computed per row (a vector), not folded to a single constant.
@@ -310,7 +315,7 @@ TEST(PrefixMatchExpression, onGroupedVariableWithUnexpectedChildResult) {
       0, std::make_unique<SingleUseExpression>(
              ExpressionResult{IdOrLocalVocabEntry{Id::makeFromBool(true)}}));
 
-  TestContext ctx;
+  TestContext ctx{legacyVocabularyOrder};
   ctx.context._groupedVariables = {Variable{"?vocab"}};
   ctx.context._isPartOfGroupBy = true;
   ctx.context._beginIndex = 0;
@@ -413,7 +418,7 @@ TEST(PrefixMatchExpression, prefixRangeOfContractionsAndMaxByte) {
   auto expect = [&kg](std::string_view filter, const V& expected,
                       source_location l = AD_CURRENT_SOURCE_LOC()) {
     auto trace = generateLocationTrace(l, filter);
-    EXPECT_THAT(filterObjects(kg, filter),
+    EXPECT_THAT(filterObjects(kg, filter, true),
                 ::testing::ElementsAreArray(expected));
   };
   expect("STRSTARTS(?o, \"เ\")", V{"\"เชียงใหม่\""});
