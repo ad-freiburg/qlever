@@ -51,20 +51,11 @@ class PrefixMatchExpression : public SparqlExpression {
   PrefixMatchExpression(const PrefixMatchExpression&) = delete;
   PrefixMatchExpression& operator=(const PrefixMatchExpression&) = delete;
 
-  const std::string& prefix() const { return prefix_; }
-
   std::vector<PrefilterExprVariablePair> getPrefilterExpressionForMetadata(
       const LocalVocabContext& context, bool isNegated) const override;
 
   // ___________________________________________________________________________
   ExpressionResult evaluate(EvaluationContext* context) const override;
-
-  // The same as `evaluate`, but with the given `child` instead of `child_`.
-  // This is for an expression that uses this class for its own child (see
-  // `RegexExpression::legacyPrefixMatch_`). The `child` must be (or have
-  // replaced) the expression of the variable, without `STR()`.
-  ExpressionResult evaluateForChild(const SparqlExpression& child,
-                                    EvaluationContext* context) const;
 
   // ___________________________________________________________________________
   [[nodiscard]] std::string getCacheKey(

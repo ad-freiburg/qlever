@@ -56,8 +56,3 @@ std::pair<VocabIndex, VocabIndex>
 LocalVocabContextImpl::getRangeOfIrisInVocabulary() const {
   return vocabulary_->getRangeOfIris();
 }
-
-// _____________________________________________________________________________
-bool LocalVocabContextImpl::hasLegacyVocabularyOrder() const {
-  return vocabulary_->getCaseComparator().usesLegacyVocabularyOrder();
-}

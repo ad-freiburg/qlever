@@ -53,12 +53,6 @@ ql::span<SparqlExpression::Ptr> PrefixMatchExpression::childrenImpl() {
 // _____________________________________________________________________________
 ExpressionResult PrefixMatchExpression::evaluate(
     EvaluationContext* context) const {
-  return evaluateForChild(*child_, context);
-}
-
-// _____________________________________________________________________________
-ExpressionResult PrefixMatchExpression::evaluateForChild(
-    const SparqlExpression& child, EvaluationContext* context) const {
   auto optColumn = context->getColumnIndexForVariable(variable_);
   if (!optColumn.has_value()) {
     return Id::makeUndefined();
@@ -147,7 +141,7 @@ ExpressionResult PrefixMatchExpression::evaluateForChild(
             AD_FAIL();
           }
         },
-        child.evaluate(context));
+        child_->evaluate(context));
   }
 
   // In this function, the expression is a simple variable. If the input is

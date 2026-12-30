@@ -649,18 +649,8 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   // prefix "abc"). Those values satisfy the negated expression, so their blocks
   // must not be dropped. See
   // `GuaranteedPrefix::getPrefilterExpressionForMetadata`.
-  evalAndEqualityCheck(notSprqlExpr(strStartsSprql(varX, L("\"de\""))));
-  evalAndEqualityCheck(notSprqlExpr(regexSparql(varX, L("\"^prefix[0-9]\""))));
   evalAndEqualityCheck(notSprqlExpr(regexSparql(varX, L("\"^prefix\""))));
-  // NOTE: With the legacy order of the vocabulary, a regex that is just
-  // `^prefix` is answered by the range search of `ql:prefix-match`, and is
-  // prefiltered like it (see `RegexExpression::legacyPrefixMatch_`).
-  ad_utility::testing::TestIndexConfig legacyConfig;
-  legacyConfig.codepointOrder = false;
-  auto* legacyQec = ad_utility::testing::getQec(std::move(legacyConfig));
-  makeEvalAndEqualityCheck(legacyQec->getLocalVocabContext())(
-      notSprqlExpr(regexSparql(varX, L("\"^prefix\""))),
-      pr(notExpr(prefixRegex(L("\"prefix\""))), varX));
+  evalAndEqualityCheck(notSprqlExpr(strStartsSprql(varX, L("\"de\""))));
   // The dedicated `ql:prefix-match` function is prefiltered in the same way as
   // `STRSTARTS` (note that its argument is a plain prefix, not a regex). Unlike
   // `STRSTARTS`, it is also prefiltered when negated, as it is defined via the

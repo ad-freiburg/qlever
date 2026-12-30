@@ -314,12 +314,10 @@ TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
               order.name_);
     for (const auto& pattern : patterns) {
       for (const auto& [fast, reference] : filters) {
-        // NOTE: With the legacy order, a `REGEX` that is just `^prefix` is
-        // answered by a range search, which also matches strings that only
-        // start with the prefix on the primary level of the collation.
-        if (order.name_ == "legacy" &&
-            fast.find("REGEX(") != std::string::npos &&
-            !ql::ends_with(fast, "\"i\")")) {
+        // NOTE: With the legacy order, a negated `STRSTARTS` without `STR`
+        // wrongly returns the literals with a datatype (their block cannot be
+        // told from the `Id`).
+        if (order.name_ == "legacy" && ql::starts_with(fast, "!STRSTARTS(?v")) {
           continue;
         }
         // NOTE: With the legacy order, a negated `STRSTARTS` without `STR`
