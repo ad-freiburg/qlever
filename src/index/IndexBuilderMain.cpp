@@ -376,9 +376,9 @@ int main(int argc, char** argv) {
       "server uses the same order. A QLever binary built without ICU "
       "(`QLEVER_NO_UNICODE`) supports only the codepoint order.");
   add("legacy-iri-order",
-      po::value(&config.legacyIriOrder_)
-          ->default_value(config.legacyIriOrder_,
-                          config.legacyIriOrder_ ? "true" : "false")
+      po::value(&config.legacyVocabularyOrder_)
+          ->default_value(config.legacyVocabularyOrder_,
+                          config.legacyVocabularyOrder_ ? "true" : "false")
           ->implicit_value(true, "true"),
       "Deprecated, only use this to build an index for older versions of "
       "QLever. Sort the IRIs of the vocabulary including their closing `>`, as "

@@ -38,8 +38,8 @@ class SimpleStringComparatorImpl {
   using Level = LocaleManagerBase::Level;
 
   // Compare according to the `config` (see `LocaleConfig`). The
-  // `legacyIriOrder_` is ignored: it only affects IRIs, and this class compares
-  // plain strings. Throw `std::runtime_error` if the locale cannot be
+  // `legacyVocabularyOrder_` is ignored: it only affects IRIs, and this class
+  // compares plain strings. Throw `std::runtime_error` if the locale cannot be
   // constructed.
   explicit SimpleStringComparatorImpl(const LocaleConfig& config)
       : locManager_(config) {}
@@ -162,7 +162,8 @@ class TripleComponentComparatorImpl {
   // Compare according to the `config` (see `LocaleConfig`). Throw
   // `std::runtime_error` if the locale cannot be constructed.
   explicit TripleComponentComparatorImpl(const LocaleConfig& config)
-      : locManager_(config), legacyIriOrder_(config.legacyIriOrder_) {}
+      : locManager_(config),
+        legacyVocabularyOrder_(config.legacyVocabularyOrder_) {}
 
   /// Construct according to the default locale in "../global/Constants.h"
   TripleComponentComparatorImpl() = default;
@@ -454,8 +455,10 @@ class TripleComponentComparatorImpl {
   }
 
   // Return true iff IRIs are compared including their closing `>` (see
-  // `legacyIriOrder_`).
-  [[nodiscard]] bool usesLegacyIriOrder() const { return legacyIriOrder_; }
+  // `legacyVocabularyOrder_`).
+  [[nodiscard]] bool usesLegacyVocabularyOrder() const {
+    return legacyVocabularyOrder_;
+  }
 
   /// obtain const access to the held `LocaleManagerT`
   [[nodiscard]] const LocaleManagerT& getLocaleManager() const {
@@ -487,7 +490,7 @@ class TripleComponentComparatorImpl {
   //
   // TODO<RobinTF> Drop this flag as soon as we make the next breaking change
   // to the index format.
-  bool legacyIriOrder_ = false;
+  bool legacyVocabularyOrder_ = false;
 
   /* Split a string into its components to prepare collation.
    * SplitValType = SplitVal will transform the inner string according to the
@@ -518,11 +521,11 @@ class TripleComponentComparatorImpl {
         langtag = "";
       }
     } else if constexpr (!isPrefix) {
-      if (first == '<' && !legacyIriOrder_ && ql::ends_with(res, '>')) {
+      if (first == '<' && !legacyVocabularyOrder_ && ql::ends_with(res, '>')) {
         // Compare IRIs without their closing `>`, such that IRIs are sorted by
         // their string (as SPARQL requires), e.g. `<a>` before `<a-b>`. With
         // the `>`, the order would depend on how `>` compares to the next
-        // character (`-` here, see `legacyIriOrder_`).
+        // character (`-` here, see `legacyVocabularyOrder_`).
         res.remove_suffix(1);
       }
     }

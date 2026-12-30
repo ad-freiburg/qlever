@@ -53,9 +53,10 @@ class UuidExpressionImpl : public SparqlExpression {
     ad_utility::UuidGenerator uuidGen;
 
     // As part of a GROUP BY (and outside of an aggregate) we only return one
-    // value per group. Inside an aggregate we must still produce one value per
-    // row, so that e.g. `COUNT(STRUUID())` counts the rows in the group.
-    if (worksOnAggregatedData(context)) {
+    // value per group, unless each row is a separate group. Inside an aggregate
+    // we must still produce one value per row, so that e.g.
+    // `COUNT(STRUUID())` counts the rows in the group.
+    if (evaluatesSingleGroup(context)) {
       return toIdOrLocalVocabEntry(FuncConv(uuidGen()),
                                    context->getLocalVocabContext());
     }

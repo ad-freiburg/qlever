@@ -994,7 +994,7 @@ TEST(IndexRebuilder, materializeToIndexKeepsGeoPointEncoding) {
       "<http://www.opengis.net/ont/geosparql#wktLiteral> ."};
   config.geoPointEncoding = ad_utility::GeoPointEncoding::LatMajor;
   // An index in the previous format compares IRIs including their closing `>`.
-  config.legacyIriOrder = true;
+  config.legacyVocabularyOrder = true;
   ad_utility::testing::makeTestIndex(sourceIndexName, std::move(config));
   nlohmann::json configuration;
   ad_utility::makeIfstream(sourceIndexName + CONFIGURATION_FILE) >>

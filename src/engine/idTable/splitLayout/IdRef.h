@@ -16,6 +16,7 @@
 #include "engine/idTable/splitLayout/SplitLayoutId.h"
 #include "global/Id.h"
 #include "global/IdReadMixin.h"
+#include "util/CompilerExtensions.h"
 #include "util/IsProxy.h"
 
 namespace columnBasedIdTable::splitLayout {
@@ -33,19 +34,25 @@ class BasicIdRef;
 // variable, request the full `BasicIdRef` (`IdRef`) explicitly. A thin,
 // cheap-to-copy pair of pointers, not polymorphic, like `Id` itself.
 //
-// The getters for the value come from `qlever::IdReadMixin`, which reads the
-// bits directly from the two arrays.
-//
-// TODO<pas-kes>: The comparisons below first convert to an `Id` via `toId()`.
-// Assess in the future whether this is necessary, or whether the generated
-// code should be avoided.
+// The getters for the value and the comparisons come from
+// `qlever::IdReadMixin`, which reads the bits directly from the two arrays.
 class BasicIdRefImpl {
  public:
   template <bool IsConst>
   class BasicIdRefWithRestrictedAccess
       : public qlever::IdReadMixin<BasicIdRefWithRestrictedAccess<IsConst>, Id,
                                    Id::PayloadType> {
+    using ReadMixin = qlever::IdReadMixin<BasicIdRefWithRestrictedAccess, Id,
+                                          Id::PayloadType>;
+
    public:
+    // The comparisons of the base class, which are not found by the unqualified
+    // lookup in the operators below without these declarations, because the
+    // base class depends on `IsConst`.
+    using ReadMixin::compareThreeWay;
+    using ReadMixin::isEqual;
+    using ReadMixin::isLess;
+
     using PayloadPointer =
         std::conditional_t<IsConst, const Id::PayloadType*, Id::PayloadType*>;
     using DatatypePointer =
@@ -135,18 +142,10 @@ class BasicIdRefImpl {
       std::swap(*lhs.datatype_, *rhs.datatype_);
     }
 
-    // The following functions all just forward to the corresponding function
-    // of the legacy `Id`, see `global/FoldedValueId.h` for their documentation.
-    [[nodiscard]] auto compareThreeWay(const Id& other) const {
-      return toId().compareThreeWay(other);
-    }
-
-    [[nodiscard]] auto compareWithoutLocalVocab(const Id& other) const {
-      return toId().compareWithoutLocalVocab(other);
-    }
-
     // The three functions that `qlever::IdReadMixin` needs.
-    [[nodiscard]] Id::T getBits() const noexcept { return toId().getBits(); }
+    [[nodiscard]] Id::T getBits() const noexcept {
+      return static_cast<Id>(*this).getBits();
+    }
 
     [[nodiscard]] Id::PayloadType getPayloadBits() const noexcept {
       return *payload_;
@@ -156,21 +155,25 @@ class BasicIdRefImpl {
       return *datatype_;
     }
 
-    // Comparisons. Only one side needs to be a `BasicIdRefWithRestrictedAccess`
-    // for these to be found via ADL; the other side is implicitly converted to
-    // `Id`.
-    friend bool operator==(const BasicIdRefWithRestrictedAccess a, const Id b) {
-      return a.toId() == b;
+    // Comparisons, via `compareThreeWay`, `isLess` and `isEqual` of
+    // `qlever::IdReadMixin`, which compare a reference and an `Id` without
+    // building an `Id` from the arrays. Only one side needs to be a
+    // `BasicIdRefWithRestrictedAccess` for these to be found via ADL; the other
+    // side is implicitly converted to `Id`.
+    AD_ALWAYS_INLINE friend bool operator==(
+        const BasicIdRefWithRestrictedAccess a, const Id b) {
+      return isEqual(a, b);
     }
 
     template <bool OtherConst>
-    friend bool operator==(const BasicIdRefWithRestrictedAccess a,
-                           const BasicIdRefWithRestrictedAccess<OtherConst> b) {
-      return a.toId() == b.operator Id();
+    AD_ALWAYS_INLINE friend bool operator==(
+        const BasicIdRefWithRestrictedAccess a,
+        const BasicIdRefWithRestrictedAccess<OtherConst> b) {
+      return isEqual(a, b);
     }
 #ifdef QLEVER_CPP_17
     friend bool operator==(const Id a, const BasicIdRefWithRestrictedAccess b) {
-      return a == b.toId();
+      return b == a;
     }
     friend bool operator!=(const BasicIdRefWithRestrictedAccess a, const Id b) {
       return !(a == b);
@@ -184,66 +187,79 @@ class BasicIdRefImpl {
       return !(a == b);
     }
 
-    friend bool operator<(const BasicIdRefWithRestrictedAccess a, const Id b) {
-      return a.toId() < b;
-    }
-    friend bool operator<(const Id a, const BasicIdRefWithRestrictedAccess b) {
-      return a < b.toId();
-    }
-    template <bool OtherConst>
-    friend bool operator<(const BasicIdRefWithRestrictedAccess a,
-                          const BasicIdRefWithRestrictedAccess<OtherConst> b) {
-      return a.toId() < b.operator Id();
-    }
-    friend bool operator<=(const BasicIdRefWithRestrictedAccess a, const Id b) {
-      return a.toId() <= b;
-    }
-    friend bool operator<=(const Id a, const BasicIdRefWithRestrictedAccess b) {
-      return a <= b.toId();
-    }
-    template <bool OtherConst>
-    friend bool operator<=(const BasicIdRefWithRestrictedAccess a,
-                           const BasicIdRefWithRestrictedAccess<OtherConst> b) {
-      return a.toId() <= b.operator Id();
-    }
-    friend bool operator>(const BasicIdRefWithRestrictedAccess a, const Id b) {
-      return a.toId() > b;
-    }
-    friend bool operator>(const Id a, const BasicIdRefWithRestrictedAccess b) {
-      return a > b.toId();
-    }
-    template <bool OtherConst>
-    friend bool operator>(const BasicIdRefWithRestrictedAccess a,
-                          const BasicIdRefWithRestrictedAccess<OtherConst> b) {
-      return a.toId() > b.operator Id();
-    }
-    friend bool operator>=(const BasicIdRefWithRestrictedAccess a, const Id b) {
-      return a.toId() >= b;
-    }
-    friend bool operator>=(const Id a, const BasicIdRefWithRestrictedAccess b) {
-      return a >= b.toId();
-    }
-    template <bool OtherConst>
-    friend bool operator>=(const BasicIdRefWithRestrictedAccess a,
-                           const BasicIdRefWithRestrictedAccess<OtherConst> b) {
-      return a.toId() >= b.operator Id();
-    }
 #else
-    friend auto operator<=>(const BasicIdRefWithRestrictedAccess a,
-                            const Id b) {
-      return a.compareThreeWay(b);
+    AD_ALWAYS_INLINE friend auto operator<=>(
+        const BasicIdRefWithRestrictedAccess a, const Id b) {
+      return compareThreeWay(a, b);
     }
 
     template <bool OtherConst>
-    friend auto operator<=>(
+    AD_ALWAYS_INLINE friend auto operator<=>(
         const BasicIdRefWithRestrictedAccess a,
         const BasicIdRefWithRestrictedAccess<OtherConst> b) {
-      return a.compareThreeWay(b.operator Id());
+      return compareThreeWay(a, b);
     }
 #endif
 
-   private:
-    [[nodiscard]] Id toId() const { return *this; }
+    // `<`, `<=`, `>` and `>=` are not derived from `compareThreeWay`, but call
+    // `isLess` for performance reasons, like the operators of `Id` (see
+    // `IdBase`).
+    AD_ALWAYS_INLINE friend bool operator<(
+        const BasicIdRefWithRestrictedAccess a, const Id b) {
+      return isLess(a, b);
+    }
+    AD_ALWAYS_INLINE friend bool operator<(
+        const Id a, const BasicIdRefWithRestrictedAccess b) {
+      return isLess(a, b);
+    }
+    template <bool OtherConst>
+    AD_ALWAYS_INLINE friend bool operator<(
+        const BasicIdRefWithRestrictedAccess a,
+        const BasicIdRefWithRestrictedAccess<OtherConst> b) {
+      return isLess(a, b);
+    }
+    AD_ALWAYS_INLINE friend bool operator>(
+        const BasicIdRefWithRestrictedAccess a, const Id b) {
+      return b < a;
+    }
+    AD_ALWAYS_INLINE friend bool operator>(
+        const Id a, const BasicIdRefWithRestrictedAccess b) {
+      return b < a;
+    }
+    template <bool OtherConst>
+    AD_ALWAYS_INLINE friend bool operator>(
+        const BasicIdRefWithRestrictedAccess a,
+        const BasicIdRefWithRestrictedAccess<OtherConst> b) {
+      return b < a;
+    }
+    AD_ALWAYS_INLINE friend bool operator<=(
+        const BasicIdRefWithRestrictedAccess a, const Id b) {
+      return !(b < a);
+    }
+    AD_ALWAYS_INLINE friend bool operator<=(
+        const Id a, const BasicIdRefWithRestrictedAccess b) {
+      return !(b < a);
+    }
+    template <bool OtherConst>
+    AD_ALWAYS_INLINE friend bool operator<=(
+        const BasicIdRefWithRestrictedAccess a,
+        const BasicIdRefWithRestrictedAccess<OtherConst> b) {
+      return !(b < a);
+    }
+    AD_ALWAYS_INLINE friend bool operator>=(
+        const BasicIdRefWithRestrictedAccess a, const Id b) {
+      return !(a < b);
+    }
+    AD_ALWAYS_INLINE friend bool operator>=(
+        const Id a, const BasicIdRefWithRestrictedAccess b) {
+      return !(a < b);
+    }
+    template <bool OtherConst>
+    AD_ALWAYS_INLINE friend bool operator>=(
+        const BasicIdRefWithRestrictedAccess a,
+        const BasicIdRefWithRestrictedAccess<OtherConst> b) {
+      return !(a < b);
+    }
 
 #ifdef QLEVER_CPP_17
    public:

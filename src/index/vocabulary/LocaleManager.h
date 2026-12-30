@@ -176,13 +176,13 @@ struct LocaleConfig {
   // according to the locale (see `LocaleManagerICU`).
   bool codepointOrder_ = false;
   // If true, IRIs are compared including their closing `>` (see
-  // `TripleComponentComparatorImpl::legacyIriOrder_`). This is the order of all
-  // indexes built before, with the ICU collation as well as with the codepoint
-  // order. Only the `TripleComponentComparatorImpl` uses this.
+  // `TripleComponentComparatorImpl::legacyVocabularyOrder_`). This is the order
+  // of all indexes built before, with the ICU collation as well as with the
+  // codepoint order. Only the `TripleComponentComparatorImpl` uses this.
   //
   // TODO<RobinTF> Drop this flag as soon as we make the next breaking change
   // to the index format.
-  bool legacyIriOrder_ = false;
+  bool legacyVocabularyOrder_ = false;
 };
 
 #ifndef QLEVER_NO_UNICODE
@@ -237,7 +237,7 @@ class LocaleManagerICU : public LocaleManagerBase {
   LocaleManagerICU() : LocaleManagerICU(LocaleConfig{}) {}
 
   // Throw `std::runtime_error` if the locale cannot be constructed from the
-  // language and country of the `config` (`legacyIriOrder_` is ignored).
+  // language and country of the `config` (`legacyVocabularyOrder_` is ignored).
   // \todo(joka921): make the exact punctuation level configurable.
   explicit LocaleManagerICU(const LocaleConfig& config)
       : icuLocale_(config.language_.c_str(), config.country_.c_str()),

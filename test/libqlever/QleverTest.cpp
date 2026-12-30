@@ -176,25 +176,25 @@ TEST(LibQlever, codepointOrder) {
       "?o\n\"b\"\n");
 }
 
-// Test that `legacyIriOrder_` builds an index that sorts IRIs including their
-// closing `>` (as older versions of QLever do), and warns about it. Without
-// ICU, this is the default.
-TEST(LibQlever, legacyIriOrder) {
+// Test that `legacyVocabularyOrder_` builds an index that sorts IRIs including
+// their closing `>` (as older versions of QLever do), and warns about it.
+// Without ICU, this is the default.
+TEST(LibQlever, legacyVocabularyOrder) {
   std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
   ad_utility::makeOfstream(filename) << "<s> <p> <x/a>, <x/a-b> .";
   absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
   auto tsv = ad_utility::MediaType::tsv;
   auto query = "SELECT ?o { <s> <p> ?o } ORDER BY ?o";
-  for (bool legacyIriOrder : {false, true}) {
+  for (bool legacyVocabularyOrder : {false, true}) {
     IndexBuilderConfig c;
-    EXPECT_EQ(c.legacyIriOrder_, !ad_utility::useICUDefault);
+    EXPECT_EQ(c.legacyVocabularyOrder_, !ad_utility::useICUDefault);
     c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
-    c.baseName_ = absl::StrCat(gtestCurrentTestName(), legacyIriOrder);
-    c.legacyIriOrder_ = legacyIriOrder;
+    c.baseName_ = absl::StrCat(gtestCurrentTestName(), legacyVocabularyOrder);
+    c.legacyVocabularyOrder_ = legacyVocabularyOrder;
     auto [logCleanup, logStream] = setGlobalLoggingStreamToStringStream();
     Qlever::buildIndex(c);
     auto warning = HasSubstr("legacy order is deprecated");
-    if (legacyIriOrder) {
+    if (legacyVocabularyOrder) {
       EXPECT_THAT(logStream.str(),
                   ifLogLevelIsCompiledIn<LogLevel::Enum::WARN>(warning));
     } else {
@@ -204,8 +204,9 @@ TEST(LibQlever, legacyIriOrder) {
     Qlever engine{ec};
     // `-` comes before `>` (with the codepoint order and the ICU collation),
     // but the string `x/a` comes before `x/a-b`.
-    EXPECT_EQ(engine.query(query, tsv),
-              legacyIriOrder ? "?o\n<x/a-b>\n<x/a>\n" : "?o\n<x/a>\n<x/a-b>\n");
+    EXPECT_EQ(engine.query(query, tsv), legacyVocabularyOrder
+                                            ? "?o\n<x/a-b>\n<x/a>\n"
+                                            : "?o\n<x/a>\n<x/a-b>\n");
   }
 }
 

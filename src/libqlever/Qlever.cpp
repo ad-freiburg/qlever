@@ -324,7 +324,8 @@ void Qlever::buildIndex(IndexBuilderConfig config) {
   index.getImpl().setVocabularyTypeForIndexBuilding(config.vocabType_);
   index.getImpl().setGeoPointEncodingForIndexBuilding(config.geoPointEncoding_);
   index.getImpl().setCodepointOrderForIndexBuilding(config.codepointOrder_);
-  index.getImpl().setLegacyIriOrderForIndexBuilding(config.legacyIriOrder_);
+  index.getImpl().setLegacyVocabularyOrderForIndexBuilding(
+      config.legacyVocabularyOrder_);
   index.getImpl().setBuildGeometryStoreForIndexBuilding(
       config.buildGeometryStore_);
   index.getImpl().setPrefixesForEncodedValues(config.prefixesForIdEncodedIris_,

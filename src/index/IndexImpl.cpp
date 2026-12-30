@@ -1732,9 +1732,9 @@ void IndexImpl::writeConfiguration() const {
   configuration["git-hash"] =
       *qlever::version::gitShortHashWithoutLinking.wlock();
   // Record whether IRIs are compared without their closing `>` (see
-  // `legacyIriOrder_`). This is a critical setting, so it has to be set before
-  // the index format version, which depends on it.
-  setIriSortOrder(configuration, legacyIriOrder_);
+  // `legacyVocabularyOrder_`). This is a critical setting, so it has to be set
+  // before the index format version, which depends on it.
+  setIriSortOrder(configuration, legacyVocabularyOrder_);
   configuration["index-format-version"] =
       qlever::indexFormatVersionForConfiguration(configuration);
   // Record the encoding of the geo points, which is the encoding of the index
@@ -1929,11 +1929,12 @@ void IndexImpl::applyGeoPointEncoding() {
 
 // ___________________________________________________________________________
 void IndexImpl::setIriSortOrder(nlohmann::json& configuration,
-                                bool legacyIriOrder) {
+                                bool legacyVocabularyOrder) {
   const auto& setting = qlever::iriSortOrderSetting;
-  qlever::setCriticalSetting(
-      configuration, setting,
-      legacyIriOrder ? setting.legacyValue_ : "excluding-closing-bracket");
+  qlever::setCriticalSetting(configuration, setting,
+                             legacyVocabularyOrder
+                                 ? setting.legacyValue_
+                                 : "excluding-closing-bracket");
 }
 
 // ___________________________________________________________________________
@@ -1990,12 +1991,13 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
   }
 
   // Indexes built before the setting existed compare IRIs including their
-  // closing `>` (see `legacyIriOrder_`). The value was already checked by
-  // `checkIndexFormatVersion` above.
-  legacyIriOrder_ = qlever::getCriticalSetting(configurationJson_,
-                                               qlever::iriSortOrderSetting) ==
-                    qlever::iriSortOrderSetting.legacyValue_;
-  if (legacyIriOrder_) {
+  // closing `>` (see `legacyVocabularyOrder_`). The value was already checked
+  // by `checkIndexFormatVersion` above.
+  legacyVocabularyOrder_ =
+      qlever::getCriticalSetting(configurationJson_,
+                                 qlever::iriSortOrderSetting) ==
+      qlever::iriSortOrderSetting.legacyValue_;
+  if (legacyVocabularyOrder_) {
     AD_LOG_INFO << "The IRIs in the vocabulary of this index are sorted "
                    "including their closing `>` (legacy order)"
                 << std::endl;
@@ -2017,7 +2019,7 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
     std::string country{configurationJson_["locale"]["country"]};
     bool ignorePunctuation{configurationJson_["locale"]["ignore-punctuation"]};
     LocaleConfig localeConfig{lang, country, ignorePunctuation, codepointOrder_,
-                              legacyIriOrder_};
+                              legacyVocabularyOrder_};
     vocab_.setLocale(localeConfig);
     textVocab_.setLocale(localeConfig);
   } else {
@@ -2383,8 +2385,8 @@ void IndexImpl::readIndexBuilderSettings() {
                      "the locale is only used for the conversion to lowercase"
                   << std::endl;
     }
-    legacyIriOrder_ = legacyIriOrderForIndexBuilding_;
-    if (legacyIriOrder_) {
+    legacyVocabularyOrder_ = legacyVocabularyOrderForIndexBuilding_;
+    if (legacyVocabularyOrder_) {
       AD_LOG_WARN << "The IRIs of the vocabulary will be sorted including "
                      "their closing `>`, which is wrong for SPARQL. This "
                      "legacy order is deprecated, only use it to build an "
@@ -2394,7 +2396,7 @@ void IndexImpl::readIndexBuilderSettings() {
                   << std::endl;
     }
     LocaleConfig localeConfig{lang, country, ignorePunctuation, codepointOrder_,
-                              legacyIriOrder_};
+                              legacyVocabularyOrder_};
     vocab_.setLocale(localeConfig);
     textVocab_.setLocale(localeConfig);
     configurationJson_["locale"]["language"] = lang;
@@ -2404,7 +2406,7 @@ void IndexImpl::readIndexBuilderSettings() {
     // by `writeConfiguration`), because the configuration is also used
     // directly, for example, as the metadata of a blob.
     configurationJson_[HAS_ICU_SUPPORT_KEY] = !codepointOrder_;
-    setIriSortOrder(configurationJson_, legacyIriOrder_);
+    setIriSortOrder(configurationJson_, legacyVocabularyOrder_);
   }
 
   if (j.find("languages-internal") != j.end()) {
@@ -3016,7 +3018,7 @@ void IndexImpl::loadConfigFromOldIndex(const std::string& newName,
   // The rebuilt index keeps the order of the vocabulary of the existing index
   // (`writeConfiguration` writes it).
   codepointOrder_ = other.codepointOrder_;
-  legacyIriOrder_ = other.legacyIriOrder_;
+  legacyVocabularyOrder_ = other.legacyVocabularyOrder_;
   writeConfiguration();
 }
 

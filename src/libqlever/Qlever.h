@@ -194,7 +194,7 @@ struct IndexBuilderConfig : CommonConfig {
   // only meant for compatibility. It is the default only without ICU
   // (`QLEVER_NO_UNICODE`), as older versions of QLever without ICU then still
   // load the index correctly.
-  bool legacyIriOrder_ = !ad_utility::useICUDefault;
+  bool legacyVocabularyOrder_ = !ad_utility::useICUDefault;
 
   // If set to true, the WKT literals are parsed into a persistent geometry
   // store at index build, such that spatial joins do not have to parse them

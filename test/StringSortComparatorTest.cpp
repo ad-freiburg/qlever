@@ -391,8 +391,8 @@ TEST(StringSortComparatorNoICU, TripleComponentComparator) {
 
 // Test that IRIs are compared without their closing `>` by default, so that an
 // IRI comes before the IRIs that it is a prefix of (as SPARQL requires), and
-// that the full IRIs are compared with `legacyIriOrder_` (the order of indexes
-// built before).
+// that the full IRIs are compared with `legacyVocabularyOrder_` (the order of
+// indexes built before).
 TEST(StringSortComparatorTest, IriOrderWithoutClosingBracket) {
   // Expect that `comp` sorts the words strictly in the order of `expected`.
   auto expectOrder = [](const auto& comp, std::vector<std::string> expected,
@@ -416,8 +416,8 @@ TEST(StringSortComparatorTest, IriOrderWithoutClosingBracket) {
   auto test = [&](const auto& comp, const auto& legacyComp,
                   std::vector<std::string> legacyNumbers,
                   std::vector<std::string> legacyPunctuation) {
-    EXPECT_FALSE(comp.usesLegacyIriOrder());
-    EXPECT_TRUE(legacyComp.usesLegacyIriOrder());
+    EXPECT_FALSE(comp.usesLegacyVocabularyOrder());
+    EXPECT_TRUE(legacyComp.usesLegacyVocabularyOrder());
     expectOrder(comp, numbers);
     expectOrder(comp, punctuation);
     expectOrder(legacyComp, legacyNumbers);
