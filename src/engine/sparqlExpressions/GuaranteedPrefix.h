@@ -88,10 +88,12 @@ class GuaranteedPrefix {
       absl::FunctionRef<Id(Id)> evaluateOnId,
       bool functionIsExactlyThePrefixCheck) const;
 
-  // Return the prefilter for the non-negated function on `?var`. Return
-  // nothing for `STR(?var)`, which would also have to match "Bob"@en,
-  // "Bob"^^<iri>, and so on for "Bob", which the prefilter expressions do not
-  // consider.
+  // Return the prefilter for the non-negated function on `?var` or on
+  // `STR(?var)`. For the latter, not only "Bob" has to match for "Bob", but
+  // also "Bob"@en, "Bob"^^<iri>, <Bob>, and so on. This is only possible if the
+  // ranges of a prefix in the vocabulary contain exactly the words that start
+  // with it. Otherwise, the prefilter keeps all blocks (see
+  // `PrefixRegexExpression`).
   //
   // NOTE: A negated function is not prefiltered. That would require that no
   // block which may contain a *non*-match is dropped, which does not hold, as

@@ -186,14 +186,22 @@ class PrefixRegexExpression : public PrefilterExpression {
   // `REGEX()` with the `i` flag). The prefix is then shortened via
   // `getLongestPrefixWithCaseInvariantSortKey`.
   bool caseInsensitive_;
+  // If true, the expression is applied to `STR(?var)` instead of to `?var`.
+  // Then not only literals without a datatype can match, but all values with
+  // a string representation (IRIs, numbers, ...). Blocks are only skipped if
+  // the vocabulary is sorted such that the range of a prefix contains exactly
+  // the words that start with it (see `qlever::vocabularyOrderSetting`).
+  bool appliedToStr_;
 
  public:
   explicit PrefixRegexExpression(const TripleComponent::Literal& prefixLiteral,
                                  bool isNegated = false,
-                                 bool caseInsensitive = false)
+                                 bool caseInsensitive = false,
+                                 bool appliedToStr = false)
       : prefixLiteral_(prefixLiteral),
         isNegated_(isNegated),
-        caseInsensitive_(caseInsensitive) {}
+        caseInsensitive_(caseInsensitive),
+        appliedToStr_(appliedToStr) {}
 
   std::unique_ptr<PrefilterExpression> logicalComplement() const override;
   bool operator==(const PrefilterExpression& other) const override;
@@ -205,6 +213,17 @@ class PrefixRegexExpression : public PrefilterExpression {
                                    const ValueIdSubrange& idRange,
                                    BlockMetadataSpan blockRange,
                                    bool getTotalComplement) const override;
+
+  // The implementation of `evaluateImpl` for an expression on `STR(?var)`
+  // with the given `prefix`, for a vocabulary in which the range of a prefix
+  // contains exactly the words that start with it. Keep the blocks that can
+  // contain a word from the range of the prefix among the literals without a
+  // datatype, the literals with a datatype, or the IRIs, and all blocks with
+  // values of which the string cannot be judged by their `Id`.
+  static BlockMetadataRanges evaluateOnStr(const IndexImpl& index,
+                                           std::string_view prefix,
+                                           const ValueIdSubrange& idRange,
+                                           BlockMetadataSpan blockRange);
 };
 
 // Helper struct for a compact class implementation regarding the logical

@@ -258,14 +258,14 @@ ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
 // _____________________________________________________________________________
 std::vector<PrefilterExprVariablePair>
 GuaranteedPrefix::getPrefilterExpressionForMetadata(bool isNegated) const {
-  if (isNegated || childIsStrExpression_) {
+  if (isNegated) {
     return {};
   }
   std::vector<PrefilterExprVariablePair> prefilterVec;
   prefilterVec.emplace_back(
       std::make_unique<prefilterExpressions::PrefixRegexExpression>(
           TripleComponent::Literal::literalWithNormalizedContent(prefix_),
-          false, caseInsensitive_),
+          false, caseInsensitive_, childIsStrExpression_),
       variable_);
   return prefilterVec;
 }

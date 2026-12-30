@@ -72,9 +72,9 @@ inline auto notPrefilterExpression =
 // Make PrefixRegexExpression
 inline auto makePrefixRegexExpression =
     [](const TripleComponent::Literal& prefix, bool isNegated = false,
-       bool caseInsensitive = false) {
-      return std::make_unique<PrefixRegexExpression>(prefix, isNegated,
-                                                     caseInsensitive);
+       bool caseInsensitive = false, bool appliedToStr = false) {
+      return std::make_unique<PrefixRegexExpression>(
+          prefix, isNegated, caseInsensitive, appliedToStr);
     };
 
 // Make PrefilterExpression

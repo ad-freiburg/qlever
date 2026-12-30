@@ -635,12 +635,13 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   // prefiltering (invalid constant flags are rejected at construction time, see
   // `RegexExpression, invalidConstruction`).
   evalAndEqualityCheck(regexSparqlWithFlags(varX, L("\"^prefix\""), varY));
-  // It is currently not possible to prefilter expressions involving STR(?var),
-  // since we not only have to match "Bob", but also "Bob"@en, "Bob"^^<iri>, and
-  // so on. The current prefilter expressions do not consider this matching
-  // logic.
-  evalAndEqualityCheck(strStartsSprql(strSprql(varX), L("\"Bob\"")));
-  evalAndEqualityCheck(regexSparql(strSprql(varX), L("\"^Bob\"")));
+  // An expression on `STR(?var)` yields a prefilter that is marked
+  // accordingly, since it not only has to match "Bob", but also "Bob"@en,
+  // "Bob"^^<iri>, <Bob>, and so on (see `PrefixRegexExpression`).
+  evalAndEqualityCheck(strStartsSprql(strSprql(varX), L("\"Bob\"")),
+                       pr(prefixRegex(L("\"Bob\""), false, false, true), varX));
+  evalAndEqualityCheck(regexSparql(strSprql(varX), L("\"^Bob\"")),
+                       pr(prefixRegex(L("\"Bob\""), false, false, true), varX));
   evalAndEqualityCheck(strStartsSprql(strSprql(L("\"\"")), L("\"Bob\"")));
   // A negated `REGEX` or `STRSTARTS` is not prefiltered at all: the range of
   // the prefix is computed on the PRIMARY level of the collation and hence also
