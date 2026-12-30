@@ -1127,6 +1127,157 @@ TEST_F(DeltaTriplesTest, DeltaTriplesManager) {
                                      3 * numThreads + 2));
 }
 
+// Test that a call of `DeltaTriplesManager::modify` that throws leaves the
+// delta triples and the current snapshot as they were before the call.
+TEST_F(DeltaTriplesTest, modifyRollsBackOnFailure) {
+  // Two inserted triples (the first of them is in the index), two deleted
+  // triples (the first of them is in the index), and one inserted internal
+  // triple, from a call that succeeds.
+  auto& index = testQec->getIndex();
+  DeltaTriplesManager deltaTriplesManager(index);
+  auto cancellationHandle =
+      std::make_shared<ad_utility::CancellationHandle<>>();
+  LocalVocab localVocab = makeLocalVocab();
+  auto triples = [this, &index,
+                  &localVocab](const std::vector<std::string>& turtles) {
+    return makeIdTriples(index.getImpl(), localVocab, turtles);
+  };
+  auto inIndex = triples({"<a> <upp> <A>"});
+  auto inserted = triples({"<a> <upp> <new1>"});
+  auto deleted = triples({"<b> <upp> <B>"});
+  auto notInIndex = triples({"<x> <y> <z>"});
+  auto other = triples({"<c> <upp> <new2>"});
+  auto internal = triples({"<internal-a> <internal-p> <internal-b>"});
+  auto otherInternal = triples({"<internal-c> <internal-p> <internal-d>"});
+
+  // A failure before the first call that succeeds.
+  EXPECT_THROW(
+      deltaTriplesManager.modify<void>([&](DeltaTriples& deltaTriples) {
+        deltaTriples.insertTriples(cancellationHandle, other);
+        throw std::runtime_error{"failure in the first call"};
+      }),
+      std::runtime_error);
+  deltaTriplesManager.modify<void>([&](DeltaTriples& deltaTriples) {
+    EXPECT_THAT(deltaTriples, NumTriples(0, 0, 0));
+  });
+
+  deltaTriplesManager.modify<void>([&](DeltaTriples& deltaTriples) {
+    deltaTriples.insertTriples(cancellationHandle, inIndex);
+    deltaTriples.insertTriples(cancellationHandle, inserted);
+    deltaTriples.deleteTriples(cancellationHandle, deleted);
+    deltaTriples.deleteTriples(cancellationHandle, notInIndex);
+    deltaTriples.insertInternalTriplesForTesting(cancellationHandle, internal);
+  });
+
+  // Check that the delta triples are exactly the five triples from above, and
+  // that the current snapshot is still the one from before the failed call.
+  auto snapshotBefore =
+      deltaTriplesManager.getCurrentLocatedTriplesSharedState();
+  auto expectStateFromBefore = [&]() {
+    EXPECT_EQ(snapshotBefore,
+              deltaTriplesManager.getCurrentLocatedTriplesSharedState());
+    deltaTriplesManager.modify<void>([&](DeltaTriples& deltaTriples) {
+      EXPECT_THAT(deltaTriples, NumTriples(2, 2, 4, 1, 0));
+      const auto& located =
+          deltaTriples.getLocatedTriplesForPermutation(Permutation::SPO);
+      EXPECT_TRUE(located.isLocatedTriple(inIndex.at(0), true));
+      EXPECT_TRUE(located.isLocatedTriple(inserted.at(0), true));
+      EXPECT_TRUE(located.isLocatedTriple(deleted.at(0), false));
+      EXPECT_TRUE(located.isLocatedTriple(notInIndex.at(0), false));
+    });
+    snapshotBefore = deltaTriplesManager.getCurrentLocatedTriplesSharedState();
+  };
+  expectStateFromBefore();
+
+  // A function that inserts a new triple, deletes the inserted triple, inserts
+  // the deleted triple, replaces the internal triple by another one, and then
+  // throws.
+  EXPECT_THROW(
+      deltaTriplesManager.modify<void>([&](DeltaTriples& deltaTriples) {
+        deltaTriples.insertTriples(cancellationHandle, other);
+        deltaTriples.deleteTriples(cancellationHandle, inserted);
+        deltaTriples.insertTriples(cancellationHandle, deleted);
+        deltaTriples.insertInternalTriplesForTesting(cancellationHandle,
+                                                     otherInternal);
+        deltaTriples.deleteInternalTriplesForTesting(cancellationHandle,
+                                                     internal);
+        EXPECT_THAT(deltaTriples, NumTriples(3, 2, 5, 1, 1));
+        throw std::runtime_error{"failure after five operations"};
+      }),
+      std::runtime_error);
+
+  // Right after the previous failure, an insertion that is cancelled after it
+  // has removed the deleted triple from the set of deleted triples.
+  auto cancelledHandle = std::make_shared<ad_utility::CancellationHandle<>>();
+  cancelledHandle->cancel(ad_utility::CancellationState::MANUAL);
+  EXPECT_THROW(
+      deltaTriplesManager.modify<void>([&](DeltaTriples& deltaTriples) {
+        deltaTriples.insertTriples(cancelledHandle, deleted);
+      }),
+      ad_utility::CancellationException);
+  expectStateFromBefore();
+
+  // A `clear` followed by a failure.
+  EXPECT_THROW(
+      deltaTriplesManager.modify<void>([&](DeltaTriples& deltaTriples) {
+        deltaTriples.clear();
+        EXPECT_THAT(deltaTriples, NumTriples(0, 0, 0, 0, 0));
+        throw std::runtime_error{"failure after clear"};
+      }),
+      std::runtime_error);
+  expectStateFromBefore();
+
+  // A `vacuum` (which removes the inserted triple that is in the index and the
+  // deleted triple that is not in the index) followed by a failure.
+  auto cleanup =
+      setRuntimeParameterForTest<&RuntimeParameters::vacuumMinimumBlockSize_>(
+          size_t{0});
+  EXPECT_THROW(
+      deltaTriplesManager.modify<void>([&](DeltaTriples& deltaTriples) {
+        deltaTriples.vacuum(cancellationHandle);
+        EXPECT_THAT(deltaTriples, NumTriples(1, 1, 2, 1, 0));
+        throw std::runtime_error{"failure after vacuum"};
+      }),
+      std::runtime_error);
+  expectStateFromBefore();
+
+  // The snapshot after the next call that succeeds contains the triple from
+  // that call, but none from the failed calls.
+  deltaTriplesManager.modify<void>([&](DeltaTriples& deltaTriples) {
+    deltaTriples.insertTriples(cancellationHandle,
+                               triples({"<c> <upp> <new3>"}));
+  });
+  auto snapshot = deltaTriplesManager.getCurrentLocatedTriplesSharedState();
+  const auto& located =
+      snapshot->getLocatedTriplesForPermutation<false>(Permutation::SPO);
+  EXPECT_EQ(snapshot->counts_, (DeltaTriplesCount{3, 2}));
+  EXPECT_TRUE(
+      located.isLocatedTriple(triples({"<c> <upp> <new3>"}).at(0), true));
+  EXPECT_FALSE(located.isLocatedTriple(other.at(0), true));
+
+  // A function that succeeds, but the write to disk after it fails (because
+  // the directory of the file no longer exists).
+  auto directory =
+      ql::filesystem::temp_directory_path() / "testModifyRollsBackOnFailure";
+  ql::filesystem::remove_all(directory);
+  ql::filesystem::create_directory(directory);
+  deltaTriplesManager.setFilenameForPersistentUpdates(
+      (directory / "update-triples").string(), false);
+  snapshotBefore = deltaTriplesManager.getCurrentLocatedTriplesSharedState();
+  ql::filesystem::remove_all(directory);
+  EXPECT_ANY_THROW(
+      deltaTriplesManager.modify<void>([&](DeltaTriples& deltaTriples) {
+        deltaTriples.insertTriples(cancellationHandle, other);
+      }));
+  EXPECT_EQ(snapshotBefore,
+            deltaTriplesManager.getCurrentLocatedTriplesSharedState());
+  deltaTriplesManager.modify<void>(
+      [&](DeltaTriples& deltaTriples) {
+        EXPECT_THAT(deltaTriples, NumTriples(3, 2, 5, 1, 0));
+      },
+      false);
+}
+
 // _____________________________________________________________________________
 TEST_F(DeltaTriplesTest, LocatedTriplesSharedState) {
   auto Snapshot = [](size_t index, size_t numTriples)

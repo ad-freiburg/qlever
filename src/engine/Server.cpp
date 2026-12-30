@@ -1434,7 +1434,8 @@ Awaitable<void> Server::processUpdate(
 
   // If multiple updates are part of a single request, those have to run
   // atomically. This is ensured, because the updates below are run on the
-  // `updateThreadPool_`, which only has a single thread.
+  // `updateThreadPool_`, which only has a single thread, and because `modify`
+  // rolls back all of them if one of them fails.
   static_assert(UPDATE_THREAD_POOL_SIZE == 1);
   auto coroutine = computeInNewThread(
       updateThreadPool_,
