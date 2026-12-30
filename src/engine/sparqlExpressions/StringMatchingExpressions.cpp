@@ -79,7 +79,8 @@ class StrStartsExpression : public StrStartsExpressionBase {
                                                     prefix_->prefix()))
                  : Id::makeUndefined();
     };
-    auto result = prefix_->evaluateOrNullopt(*this, context, evaluateOnId);
+    auto result =
+        prefix_->evaluateOrNullopt(*this, context, evaluateOnId, true);
     return result.has_value() ? std::move(result.value())
                               : StrStartsExpressionBase::evaluate(context);
   }
@@ -130,9 +131,10 @@ Expr makeStrStartsExpression(Expr child1, Expr child2) {
   auto pattern = detail::getLiteralFromLiteralExpression(child2.get());
   if (pattern.has_value() && !pattern->hasLanguageTag() &&
       !pattern->hasDatatype()) {
-    // Without `STR()`, an IRI yields UNDEF (not `false`).
+    // Without `STR()`, an IRI and a literal with a datatype yield UNDEF (not
+    // `false`).
     prefix = detail::GuaranteedPrefix::fromChildOrNullopt(
-        *child1, std::string{pattern->getContent()}, false, false);
+        *child1, std::string{pattern->getContent()}, false, false, false);
   }
   return std::make_unique<StrStartsExpression>(
       std::move(child1), std::move(child2), std::move(prefix));

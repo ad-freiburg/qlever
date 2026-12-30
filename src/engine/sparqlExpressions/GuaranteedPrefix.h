@@ -45,6 +45,8 @@ class GuaranteedPrefix {
   // are rejected as well). Otherwise IRIs are never rejected, as the function
   // may then yield UNDEF for them, not `false`.
   bool irisCanMatch_;
+  // The same for a literal with a datatype (like `"abc"^^<type>`).
+  bool literalsWithDatatypeCanMatch_;
   // If true, the strings only start with a case variant of the prefix (for a
   // `REGEX` with the `i` flag). The prefix is then shortened to the part whose
   // case variants lie in the same ranges, which depends on the locale of the
@@ -54,11 +56,14 @@ class GuaranteedPrefix {
  public:
   // Return the `GuaranteedPrefix` for the first argument `child` of the
   // function, or `std::nullopt` if `child` is neither `?var` nor `STR(?var)`
-  // or if `prefix` is empty (which restricts nothing). With `STR()`, IRIs can
-  // always match. Without it, iff `irisCanMatchWithoutStr`.
+  // or if `prefix` is empty (which restricts nothing). With `STR()`, IRIs and
+  // literals with a datatype can always match. Without it, iff
+  // `irisCanMatchWithoutStr` and `literalsWithDatatypeCanMatchWithoutStr`,
+  // respectively.
   static std::optional<GuaranteedPrefix> fromChildOrNullopt(
       const SparqlExpression& child, std::string prefix,
-      bool irisCanMatchWithoutStr, bool caseInsensitive);
+      bool irisCanMatchWithoutStr, bool literalsWithDatatypeCanMatchWithoutStr,
+      bool caseInsensitive);
 
   const Variable& variable() const { return variable_; }
   const std::string& prefix() const { return prefix_; }
@@ -70,9 +75,17 @@ class GuaranteedPrefix {
   // not applicable (aggregated data, unbound variable, or no prefix left after
   // shortening a case-insensitive one), then the caller has to evaluate
   // `expression` as usual.
+  //
+  // NOTE: If `functionIsExactlyThePrefixCheck` (the function is `true` iff
+  // the string starts with the prefix, as for `STRSTARTS`) and the vocabulary
+  // is sorted by codepoints, the ranges of the prefix contain exactly the
+  // vocabulary entries that start with it. Then no vocabulary entry is
+  // evaluated at all, and for a sorted input the result is computed with a
+  // constant number of binary searches (see `evaluateWithExactRanges`).
   std::optional<ExpressionResult> evaluateOrNullopt(
       const SparqlExpression& expression, EvaluationContext* context,
-      absl::FunctionRef<Id(Id)> evaluateOnId) const;
+      absl::FunctionRef<Id(Id)> evaluateOnId,
+      bool functionIsExactlyThePrefixCheck) const;
 
   // Return the prefilter for the non-negated function on `?var`. Return
   // nothing for `STR(?var)`, which would also have to match "Bob"@en,
@@ -90,12 +103,18 @@ class GuaranteedPrefix {
  private:
   GuaranteedPrefix(Variable variable, std::string prefix,
                    bool childIsStrExpression, bool irisCanMatch,
-                   bool caseInsensitive)
+                   bool literalsWithDatatypeCanMatch, bool caseInsensitive)
       : variable_{std::move(variable)},
         prefix_{std::move(prefix)},
         childIsStrExpression_{childIsStrExpression},
         irisCanMatch_{irisCanMatch},
+        literalsWithDatatypeCanMatch_{literalsWithDatatypeCanMatch},
         caseInsensitive_{caseInsensitive} {}
+
+  // The implementation of `evaluateOrNullopt` for a function that is exactly
+  // the prefix check on a vocabulary that is sorted by codepoints (see there).
+  ExpressionResult evaluateWithExactRanges(
+      EvaluationContext* context, absl::FunctionRef<Id(Id)> evaluateOnId) const;
 };
 
 }  // namespace sparqlExpression::detail

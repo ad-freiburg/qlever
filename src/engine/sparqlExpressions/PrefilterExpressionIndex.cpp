@@ -600,12 +600,21 @@ BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
   BlockMetadataRanges result;
   for (const auto& coveringPrefix :
        vocab.getLocaleManager().getPrefixesCoveringExtensions(prefix)) {
-    auto [lowerVocabIndex, upperVocabIndex] = getVocabRange(coveringPrefix);
-    result = detail::logicalOps::getUnionOfBlockRanges(
-        result,
-        makePrefixRangeExpression(index, lowerVocabIndex, upperVocabIndex,
-                                  beginIdIri)
-            ->evaluateImpl(index, idRange, blockRange, getTotalComplement));
+    std::vector ranges{getVocabRange(coveringPrefix)};
+    // With a block of their own, the literals with a datatype have a second
+    // range (a `REGEX` also matches their content).
+    if (!vocab.getCaseComparator().usesLegacyVocabularyOrder()) {
+      ranges.push_back(vocab.prefixRangesOfLiteralsWithDatatype(coveringPrefix)
+                           .ranges()
+                           .front());
+    }
+    for (auto [lowerVocabIndex, upperVocabIndex] : ranges) {
+      result = detail::logicalOps::getUnionOfBlockRanges(
+          result,
+          makePrefixRangeExpression(index, lowerVocabIndex, upperVocabIndex,
+                                    beginIdIri)
+              ->evaluateImpl(index, idRange, blockRange, getTotalComplement));
+    }
   }
   return result;
 }

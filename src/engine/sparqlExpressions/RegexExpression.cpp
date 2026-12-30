@@ -87,6 +87,9 @@ struct RegexPrefixInfo {
   GuaranteedPrefix prefix_;
   // The regex as evaluated at runtime, with all flags (including `i`).
   std::shared_ptr<RE2> regex_;
+  // True iff the regex is just `^prefix` without flags. Then it matches a
+  // string iff the string starts with the prefix.
+  bool isExactlyThePrefixCheck_;
 };
 
 // A `RegexExpressionBase` that additionally exploits a guaranteed literal
@@ -118,7 +121,8 @@ class RegexExpression : public RegexExpressionBase {
                              : LiteralFromIdGetter{}(id, context),
                          info.regex_);
     };
-    auto result = info.prefix_.evaluateOrNullopt(*this, context, evaluateOnId);
+    auto result = info.prefix_.evaluateOrNullopt(*this, context, evaluateOnId,
+                                                 info.isExactlyThePrefixCheck_);
     return result.has_value() ? std::move(result.value())
                               : RegexExpressionBase::evaluate(context);
   }
@@ -225,17 +229,24 @@ std::optional<RegexPrefixInfo> getRegexPrefixInfo(
   if (!constantRegex.has_value() || !runtimeRegex.has_value()) {
     return std::nullopt;
   }
-  // Without `STR()`, the regex yields UNDEF (not `false`) for an IRI.
+  // Without `STR()`, the regex yields UNDEF (not `false`) for an IRI, but it
+  // is evaluated on the content of a literal with a datatype (see
+  // `LiteralFromIdGetter`).
   auto prefix = GuaranteedPrefix::fromChildOrNullopt(
-      string, getLiteralPrefixOfRegex(constantRegex.value()), false,
+      string, getLiteralPrefixOfRegex(constantRegex.value()), false, true,
       hasCaseInsensitiveFlag(flags));
   if (!prefix.has_value()) {
     return std::nullopt;
   }
+  bool isExactlyThePrefixCheck =
+      flags == nullptr &&
+      constantRegex.value() ==
+          absl::StrCat("^", RE2::QuoteMeta(prefix.value().prefix()));
   // Compile the regex the same way as `RegexValueGetter`.
   return RegexPrefixInfo{
       std::move(prefix.value()),
-      std::make_shared<RE2>(runtimeRegex.value(), RE2::Quiet)};
+      std::make_shared<RE2>(runtimeRegex.value(), RE2::Quiet),
+      isExactlyThePrefixCheck};
 }
 
 }  // namespace sparqlExpression::detail

@@ -19,7 +19,8 @@ namespace sparqlExpression::detail {
 // _____________________________________________________________________________
 std::optional<GuaranteedPrefix> GuaranteedPrefix::fromChildOrNullopt(
     const SparqlExpression& child, std::string prefix,
-    bool irisCanMatchWithoutStr, bool caseInsensitive) {
+    bool irisCanMatchWithoutStr, bool literalsWithDatatypeCanMatchWithoutStr,
+    bool caseInsensitive) {
   bool childIsStrExpression = child.isStrExpression();
   const auto* variableExpression = dynamic_cast<const VariableExpression*>(
       childIsStrExpression ? child.children()[0].get() : &child);
@@ -27,20 +28,30 @@ std::optional<GuaranteedPrefix> GuaranteedPrefix::fromChildOrNullopt(
     return std::nullopt;
   }
   return GuaranteedPrefix{
-      variableExpression->value(), std::move(prefix), childIsStrExpression,
-      childIsStrExpression || irisCanMatchWithoutStr, caseInsensitive};
+      variableExpression->value(),
+      std::move(prefix),
+      childIsStrExpression,
+      childIsStrExpression || irisCanMatchWithoutStr,
+      childIsStrExpression || literalsWithDatatypeCanMatchWithoutStr,
+      caseInsensitive};
 }
 
 // _____________________________________________________________________________
 std::optional<ExpressionResult> GuaranteedPrefix::evaluateOrNullopt(
     const SparqlExpression& expression, EvaluationContext* context,
-    absl::FunctionRef<Id(Id)> evaluateOnId) const {
+    absl::FunctionRef<Id(Id)> evaluateOnId,
+    bool functionIsExactlyThePrefixCheck) const {
   if (expression.worksOnAggregatedData(context) ||
       !context->getColumnIndexForVariable(variable_).has_value()) {
     return std::nullopt;
   }
   const auto& vocab = context->_qec.getIndex().getVocab();
   const auto& localeManager = vocab.getLocaleManager();
+  if (functionIsExactlyThePrefixCheck && !caseInsensitive_ &&
+      localeManager.usesCodepointOrder() &&
+      !vocab.getCaseComparator().usesLegacyVocabularyOrder()) {
+    return evaluateWithExactRanges(context, evaluateOnId);
+  }
   std::string_view prefix =
       caseInsensitive_
           ? localeManager.getLongestPrefixWithCaseInvariantSortKey(prefix_)
@@ -58,6 +69,9 @@ std::optional<ExpressionResult> GuaranteedPrefix::evaluateOrNullopt(
        localeManager.getPrefixesCoveringExtensions(prefix)) {
     literalRanges.push_back(
         vocab.prefixRanges(absl::StrCat("\"", coveringPrefix)));
+    // Empty unless the literals with a datatype form a block of their own.
+    literalRanges.push_back(
+        vocab.prefixRangesOfLiteralsWithDatatype(coveringPrefix));
     if (irisCanMatch_) {
       iriRanges.push_back(
           vocab.prefixRanges(absl::StrCat("<", coveringPrefix)));
@@ -71,28 +85,128 @@ std::optional<ExpressionResult> GuaranteedPrefix::evaluateOrNullopt(
   };
   // All values that are not in the vocabulary (local vocab entries, encoded
   // IRIs, numbers, ...) are left to `evaluateOnId`.
-  auto isRejected = [this, &vocab, &literalRanges, &iriRanges,
-                     &isInNone](Id id) {
+  auto literalsWithDatatype = vocab.prefixRangesOfLiteralsWithDatatype("");
+  auto isRejected = [this, &vocab, &literalRanges, &iriRanges, &isInNone,
+                     &literalsWithDatatype](Id id) {
     // TODO<RobinTF> Handle encoded IRIs more efficiently
     if (id.getDatatype() != Datatype::VocabIndex) {
       return false;
     }
     auto index = id.getVocabIndex();
+    // A literal with a datatype for which the function is UNDEF must not be
+    // rejected. This can only be told from the `Id` if these literals form a
+    // block of their own (otherwise the block is empty).
+    if (!literalsWithDatatypeCanMatch_ && literalsWithDatatype.contain(index)) {
+      return false;
+    }
     if (vocab.isLiteral(index)) {
       return isInNone(literalRanges, index);
     }
     return irisCanMatch_ && vocab.isIri(index) && isInNone(iriRanges, index);
   };
 
-  // TODO<#4114> With the codepoint order, the ranges contain exactly the
-  // entries that start with the prefix, so `STRSTARTS` (and a `REGEX` that is
-  // just `^prefix` without the `i` flag) is `true` for all entries in them
-  // without evaluation.
   VectorWithMemoryLimit<Id> result{context->_allocator};
   result.reserve(context->size());
   for (Id id : makeGenerator(variable_, context->size(), context)) {
     result.push_back(isRejected(id) ? Id::makeFromBool(false)
                                     : evaluateOnId(id));
+    context->cancellationHandle_->throwIfCancelled();
+  }
+  return ExpressionResult{std::move(result)};
+}
+
+// _____________________________________________________________________________
+ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
+    EvaluationContext* context, absl::FunctionRef<Id(Id)> evaluateOnId) const {
+  const auto& vocab = context->_qec.getIndex().getVocab();
+  using Range = std::pair<VocabIndex, VocabIndex>;
+  auto contains = [](const Range& range, VocabIndex index) {
+    return range.first.get() <= index.get() && index.get() < range.second.get();
+  };
+
+  // The vocabulary consists of three consecutive blocks: the literals without
+  // a datatype, the literals with a datatype, and the IRIs. For each block,
+  // the entries that start with the prefix form one range. If the function
+  // cannot be true for the entries of a block, it is UNDEF for all of them,
+  // and the block has no such range.
+  struct Block {
+    Range block_;
+    std::optional<Range> matches_;
+  };
+  auto firstRange = [](const auto& prefixRanges) {
+    return prefixRanges.ranges()[0];
+  };
+  std::array<Block, 3> blocks{
+      Block{firstRange(vocab.prefixRanges("\"")),
+            firstRange(vocab.prefixRanges(absl::StrCat("\"", prefix_)))},
+      Block{firstRange(vocab.prefixRangesOfLiteralsWithDatatype("")),
+            literalsWithDatatypeCanMatch_
+                ? std::optional{firstRange(
+                      vocab.prefixRangesOfLiteralsWithDatatype(prefix_))}
+                : std::nullopt},
+      Block{vocab.getRangeOfIris(),
+            irisCanMatch_ ? std::optional{firstRange(
+                                vocab.prefixRanges(absl::StrCat("<", prefix_)))}
+                          : std::nullopt}};
+
+  // If the input is sorted by the variable and all its values are from
+  // consecutive blocks for which the function is `true` or `false`, the result
+  // is a set of intervals, computed with two binary searches per block.
+  if (auto sortedColumn =
+          context->getSortedAlwaysDefinedColumnOrNullopt(variable_);
+      sortedColumn.has_value() && context->size() > 0) {
+    const auto& column = sortedColumn.value();
+    size_t numBlocks = 0;
+    while (numBlocks < blocks.size() &&
+           blocks[numBlocks].matches_.has_value() &&
+           (numBlocks == 0 || blocks[numBlocks].block_.first ==
+                                  blocks[numBlocks - 1].block_.second)) {
+      ++numBlocks;
+    }
+    auto isInFirstBlocks = [&](Id id) {
+      return numBlocks > 0 && id.getDatatype() == Datatype::VocabIndex &&
+             contains(Range{blocks[0].block_.first,
+                            blocks[numBlocks - 1].block_.second},
+                      id.getVocabIndex());
+    };
+    if (isInFirstBlocks(*column.begin()) &&
+        isInFirstBlocks(*(column.begin() + (context->size() - 1)))) {
+      ad_utility::SetOfIntervals::Vec intervals;
+      for (const auto& block : blocks | ql::views::take(numBlocks)) {
+        const auto& [first, last] = block.matches_.value();
+        auto lower =
+            ql::ranges::lower_bound(column, Id::makeFromVocabIndex(first));
+        auto upper =
+            ql::ranges::lower_bound(column, Id::makeFromVocabIndex(last));
+        if (lower != upper) {
+          intervals.emplace_back(lower - column.begin(),
+                                 upper - column.begin());
+        }
+      }
+      return ad_utility::SetOfIntervals{std::move(intervals), context->size()};
+    }
+  }
+
+  // Otherwise decide each value by its `Id`. All values that are not in one
+  // of the blocks (local vocab entries, encoded IRIs, numbers, WKT literals of
+  // a geo vocabulary, ...) are left to `evaluateOnId`.
+  auto evaluate = [&](Id id) {
+    if (id.getDatatype() == Datatype::VocabIndex) {
+      auto index = id.getVocabIndex();
+      for (const auto& block : blocks) {
+        if (contains(block.block_, index)) {
+          return block.matches_.has_value()
+                     ? Id::makeFromBool(contains(block.matches_.value(), index))
+                     : Id::makeUndefined();
+        }
+      }
+    }
+    return evaluateOnId(id);
+  };
+  VectorWithMemoryLimit<Id> result{context->_allocator};
+  result.reserve(context->size());
+  for (Id id : makeGenerator(variable_, context->size(), context)) {
+    result.push_back(evaluate(id));
     context->cancellationHandle_->throwIfCancelled();
   }
   return ExpressionResult{std::move(result)};
