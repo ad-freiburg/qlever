@@ -575,6 +575,26 @@ class SparqlQleverVisitor {
   // Recognize `tripleTerm` syntax and explicitly reject its translation.
   [[noreturn]] static GraphTerm visit(const Parser::TripleTermContext* ctx);
 
+  // Rewrite the triple term (or the triple of a reified triple) with the given
+  // `subject`, `verb`, and `object` to a new internal variable `?t` and the
+  // three triples `?t ql:tt-subject subject`, `?t ql:tt-predicate verb`, and
+  // `?t ql:tt-object object`. Return `?t` and the three triples. A `subject` or
+  // `object` that is neither a variable nor an IRI is reported as the
+  // unsupported `feature` of the `unsupportedCtx`.
+  template <typename SubjectContext, typename ObjectContext>
+  SubjectOrObjectAndPathTriples rewriteTripleTermComponents(
+      SubjectContext* subject, Parser::VerbContext* verb, ObjectContext* object,
+      const antlr4::ParserRuleContext* unsupportedCtx,
+      std::string_view feature);
+
+  // Rewrite the reified triple `<< s p o >>` to a new internal reifier variable
+  // `?r` and the triple `?r rdf:reifies ?t` together with the triples of
+  // `rewriteTripleTermComponents`. Return `?r` and these four triples. Only
+  // the form without an explicit reifier (`~`) and with variables and IRIs as
+  // the components is supported.
+  SubjectOrObjectAndPathTriples rewriteReifiedTriple(
+      Parser::ReifiedTripleContext* ctx);
+
   VarOrIri visit(Parser::VarOrIriContext* ctx);
 
   static Variable visit(Parser::VarContext* ctx);

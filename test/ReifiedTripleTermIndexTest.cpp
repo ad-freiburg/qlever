@@ -13,12 +13,14 @@
 #include <absl/strings/str_split.h>
 #include <gmock/gmock.h>
 
+#include "MaterializedViewsTestHelpers.h"
 #include "engine/ExecuteUpdate.h"
 #include "engine/ExportQueryExecutionTrees.h"
 #include "engine/MaterializedViews.h"
 #include "engine/NamedResultCache.h"
 #include "engine/QueryPlanner.h"
 #include "index/IndexRebuilder.h"
+#include "libqlever/QleverTestHelpers.h"
 #include "parser/SparqlParser.h"
 #include "util/File.h"
 #include "util/GTestHelpers.h"
@@ -397,6 +399,13 @@ TEST(ReifiedTripleTermIndex, namedGraphs) {
                "SELECT ?g ?r ?s { GRAPH ?g { ?r ?link ?t . "
                "?t ql:tt-subject ?s } }"),
       UnorderedElementsAreArray({"<g1>\t<r1>\t<a>", "<g2>\t<r2>\t<a>"}));
+  // OPTIONAL keeps the unmatched graph row. UNION keeps both branches.
+  EXPECT_THAT(runQuery(qec,
+                       "SELECT ?g ?s { GRAPH ?g { "
+                       "{ <r1> rdf:reifies <<( ?s <p> <b> )>> } UNION "
+                       "{ <ordinary> <mentions> <b> OPTIONAL "
+                       "{ <r2> <mentions> <<( ?s <p> <b> )>> } } } }"),
+              UnorderedElementsAreArray({"<g1>\t<a>", "<g3>\t"}));
   // In the default union graph, scans collapse copies that differ only by
   // graph.
   EXPECT_THAT(
@@ -638,6 +647,165 @@ TEST(ReifiedTripleTermIndex, mixedOuterPredicates) {
   EXPECT_THAT(std::vector(ordered.begin(), ordered.begin() + 3),
               UnorderedElementsAreArray({"<alice>", "<source>", "<r>"}));
   EXPECT_EQ(ordered.back(), "<other>");
+}
+
+// Test that rewriting preserves joins, repeated variables and duplicate rows.
+TEST(ReifiedTripleTermIndex, queryRewriting) {
+  auto* qec =
+      getQec(TestIndexConfig{"<r1> <link> <<( <a> <p> <a> )>> . "
+                             "<r2> <link> <<( <a> <p> <a> )>> . "
+                             "<r3> <link> <<( <a> <p> <b> )>> . "
+                             "<r1> <other> <<( <b> <q> <c> )>> ."});
+  // Two outer triples project to identical rows. The third fails ?x = ?x.
+  const auto manual =
+      runQuery(qec,
+               "SELECT ?x { ?r ?link ?t . ?t ql:tt-subject ?x ; "
+               "ql:tt-predicate <p> ; ql:tt-object ?x }");
+  ASSERT_THAT(manual, UnorderedElementsAreArray({"<a>", "<a>"}));
+  EXPECT_THAT(runQuery(qec, "SELECT ?x { ?r ?link <<( ?x <p> ?x )>> }"),
+              UnorderedElementsAreArray(manual));
+
+  // The two terms need distinct IDs. The user variable resembles a generated
+  // name and must retain its binding.
+  EXPECT_THAT(
+      runQuery(qec,
+               "SELECT ?_QLever_internal_variable_0 { "
+               "?r <link> <<( <a> <p> <a> )>> ; "
+               "<other> <<( <b> <q> ?_QLever_internal_variable_0 )>> }"),
+      UnorderedElementsAreArray({"<c>"}));
+  auto tsv = exportQuery(qec, "SELECT * { <r1> <link> <<( ?s <p> <a> )>> }",
+                         ad_utility::MediaType::tsv);
+  EXPECT_EQ(tsv, "?s\n<a>\n");
+}
+
+// Test that the reified triple `<< s p o >> <source> ?x` gives the same rows as
+// the explicit `?r rdf:reifies <<( s p o )>> . ?r <source> ?x`, with one row
+// per reifier, that the contained triple need not be asserted, that the
+// reifier and its property are in the same graph, and that the generated
+// variables are invisible and cannot collide with user variables.
+TEST(ReifiedTripleTermIndex, reifiedTripleShorthand) {
+  auto* qec = getQec(TestIndexConfig{absl::StrCat(
+      "<r1> ", reifies, " <<( <a> <p> <a> )>> . <r1> <source> <s1> .\n",
+      "<r2> ", reifies, " <<( <a> <p> <a> )>> . <r2> <source> <s1> .\n",
+      "<r3> ", reifies, " <<( <a> <p> <b> )>> . <r3> <source> <s2> .\n",
+      "<r4> <mentions> <<( <a> <p> <a> )>> . <r4> <source> <s3> .\n")});
+  auto expectSame = [qec](std::string_view shorthand,
+                          std::string_view explicitQuery,
+                          const std::vector<std::string>& expected,
+                          ad_utility::source_location l =
+                              AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(l);
+    EXPECT_THAT(runQuery(qec, explicitQuery),
+                UnorderedElementsAreArray(expected));
+    EXPECT_THAT(runQuery(qec, shorthand), UnorderedElementsAreArray(expected));
+  };
+  // Two reifiers of the same triple term give two rows; `<r4>` is no reifier.
+  // None of the contained triples is asserted.
+  expectSame("SELECT ?s ?o ?x { << ?s <p> ?o >> <source> ?x }",
+             "SELECT ?s ?o ?x { ?r rdf:reifies <<( ?s <p> ?o )>> . "
+             "?r <source> ?x }",
+             {"<a>\t<a>\t<s1>", "<a>\t<a>\t<s1>", "<a>\t<b>\t<s2>"});
+  // A repeated variable.
+  expectSame("SELECT ?x { << ?y <p> ?y >> <source> ?x }",
+             "SELECT ?x { ?r rdf:reifies <<( ?y <p> ?y )>> . ?r <source> ?x }",
+             {"<s1>", "<s1>"});
+  // An empty property list and a variable predicate.
+  expectSame("SELECT ?p ?o { << <a> ?p ?o >> . }",
+             "SELECT ?p ?o { ?r rdf:reifies <<( <a> ?p ?o )>> }",
+             {"<p>\t<a>", "<p>\t<a>", "<p>\t<b>"});
+  EXPECT_THAT(runQuery(qec, "SELECT ?s { ?s <p> ?o }"), ::testing::IsEmpty());
+
+  // The generated variables are not selected by `SELECT *`, and a user
+  // variable that looks like a generated one keeps its own binding.
+  EXPECT_EQ(exportQuery(qec, "SELECT * { << <a> <p> ?o >> <source> <s2> }",
+                        ad_utility::MediaType::tsv),
+            "?o\n<b>\n");
+  EXPECT_THAT(runQuery(qec,
+                       "SELECT ?_QLever_internal_variable_0 { "
+                       "<< <a> <p> <b> >> <source> "
+                       "?_QLever_internal_variable_0 }"),
+              UnorderedElementsAreArray({"<s2>"}));
+}
+
+// Test that inside `GRAPH`, the reified triple and the properties of its
+// reifier have to be in the same graph, as for the explicit form.
+TEST(ReifiedTripleTermIndex, reifiedTripleShorthandNamedGraphs) {
+  TestIndexConfig config{absl::StrCat(
+      "<r1> ", reifies, " <<( <a> <p> <b> )>> <g1> .\n",
+      "<r1> <source> <s1> <g1> .\n", "<r2> ", reifies,
+      " <<( <a> <p> <b> )>> <g2> .\n", "<r2> <source> <s2> <g1> .\n")};
+  config.indexType = qlever::Filetype::NQuad;
+  auto* qec = getQec(config);
+  for (std::string_view query :
+       {"SELECT ?g ?x { GRAPH ?g { << ?s <p> ?o >> <source> ?x } }",
+        "SELECT ?g ?x { GRAPH ?g { ?r rdf:reifies <<( ?s <p> ?o )>> . "
+        "?r <source> ?x } }"}) {
+    SCOPED_TRACE(query);
+    EXPECT_THAT(runQuery(qec, query),
+                UnorderedElementsAreArray({"<g1>\t<s1>"}));
+  }
+  // Without `GRAPH`, the default union graph combines both graphs.
+  EXPECT_THAT(runQuery(qec, "SELECT ?x { << ?s <p> ?o >> <source> ?x }"),
+              UnorderedElementsAreArray({"<s1>", "<s2>"}));
+}
+
+class TripleTermQueryRewritingViewTest
+    : public materializedViewsTestHelpers::MaterializedViewsTest {
+  std::string getDummyTurtle() const override {
+    return absl::StrCat("<r1> ", reifies, " <<( <a> <p> <b> )>> . ", "<r2> ",
+                        reifies, " <<( <a> <p> <b> )>> .");
+  }
+};
+
+// Test that automatic component hops (of a triple term and of a reified
+// triple) select the same view as manual hops.
+TEST_F(TripleTermQueryRewritingViewTest, selectsMaterializedView) {
+  auto manual = absl::StrCat("SELECT ?s ?p ?o { ", hop, " }");
+  const auto* native = "SELECT ?s ?p ?o { ?r rdf:reifies <<( ?s ?p ?o )>> }";
+  const auto* shorthand = "SELECT ?s ?p ?o { << ?s ?p ?o >> . }";
+  qlv().writeMaterializedView(
+      "tripleTermHop",
+      absl::StrCat(prefixes, "SELECT ?r ?s ?p ?o ?t { ", hop, "}"));
+  auto qec = getQec();
+  auto planKey = [&](std::string_view query) {
+    auto parsed =
+        ad_utility::testing::parseQuery(absl::StrCat(prefixes, query));
+    QueryPlanner planner{qec.get(),
+                         std::make_shared<ad_utility::CancellationHandle<>>()};
+    return std::string{planner.createExecutionTree(parsed)->getCacheKey()};
+  };
+  for (bool disabled : {false, true}) {
+    qec->setDisableMaterializedViewRewriting(disabled);
+    for (std::string_view query :
+         {std::string_view{manual}, std::string_view{native},
+          std::string_view{shorthand}}) {
+      if (disabled) {
+        EXPECT_THAT(planKey(query), ::testing::Not(HasSubstr("tripleTermHop")));
+      } else {
+        EXPECT_THAT(planKey(query), HasSubstr("tripleTermHop"));
+      }
+      EXPECT_THAT(
+          runQuery(qec.get(), query),
+          UnorderedElementsAreArray({"<a>\t<p>\t<b>", "<a>\t<p>\t<b>"}));
+    }
+  }
+}
+
+// Test that retained component rows cannot match without a live outer link.
+TEST_F(TripleTermQueryRewritingViewTest, deletedOuterLinks) {
+  const auto* native = "SELECT ?s ?p ?o { ?r rdf:reifies <<( ?s ?p ?o )>> }";
+  const auto manual = absl::StrCat("SELECT ?s ?p ?o { ", hop, " }");
+  // Delete both outer triples by binding the existing triple-term ID.
+  ASSERT_EQ(runQuery(getQec().get(), native).size(), 2u);
+  ad_utility::testing::applyUpdateToEngine(
+      qlv(), absl::StrCat(prefixes,
+                          "DELETE { ?r rdf:reifies ?t } "
+                          "WHERE { ?r rdf:reifies ?t }"));
+  auto qec = getQec();
+  EXPECT_THAT(runQuery(qec.get(), "SELECT ?s { ?t ql:tt-subject ?s }"),
+              UnorderedElementsAreArray({"<a>"}));
+  EXPECT_THAT(runQuery(qec.get(), manual), ::testing::IsEmpty());
+  EXPECT_THAT(runQuery(qec.get(), native), ::testing::IsEmpty());
 }
 
 // Test that text and raw binary export reject index-local term references.
@@ -974,6 +1142,11 @@ TEST(ReifiedTripleTermIndex, languageFilterOnLiteralComponents) {
                                          " BIND(LANG(?o) AS ?l) }")),
               UnorderedElementsAreArray(
                   {"<r1>\t\"fr\"", "<r2>\t\"fr\"", "<r3>\t\"en\""}));
+  // The same with the native syntax, where `?o` binds to the literals.
+  EXPECT_THAT(runQuery(qec,
+                       "SELECT ?r ?o { ?r <says> <<( <a> <name> ?o )>> "
+                       "FILTER(LANG(?o) = \"fr\") }"),
+              UnorderedElementsAreArray(french));
 }
 
 // Test that literal components, including externalized ones, and the identity
