@@ -18,6 +18,7 @@
 #include "./util/FilterTestHelpers.h"
 #include "./util/GTestHelpers.h"
 #include "./util/TripleComponentTestHelpers.h"
+#include "engine/sparqlExpressions/GuaranteedPrefix.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/PrefixMatchExpression.h"
@@ -814,4 +815,30 @@ TEST(RegexExpression, strStartsOnIris) {
               ::testing::IsEmpty());
   EXPECT_THAT(filterObjects(kg, "STRSTARTS(STR(?o), \"http\")"),
               ::testing::ElementsAreArray(iris));
+}
+
+// Test that the values of a datatype and the IRIs that are encoded in the `Id`
+// are only excluded from a prefix check on `STR()` if none of them can have a
+// string that starts with the prefix.
+TEST(RegexExpression, canStringOfDatatypeStartWith) {
+  using sparqlExpression::detail::canEncodedIriStartWith;
+  using sparqlExpression::detail::canStringOfDatatypeStartWith;
+  EXPECT_TRUE(canStringOfDatatypeStartWith(Datatype::Date, "2026-12"));
+  EXPECT_TRUE(canStringOfDatatypeStartWith(Datatype::Date, "-0044"));
+  EXPECT_TRUE(canStringOfDatatypeStartWith(Datatype::Date, "P1D"));
+  EXPECT_FALSE(canStringOfDatatypeStartWith(Datatype::Date, "Albert"));
+  EXPECT_FALSE(canStringOfDatatypeStartWith(Datatype::Int, "http://x/"));
+  EXPECT_TRUE(canStringOfDatatypeStartWith(Datatype::Int, "12"));
+  EXPECT_TRUE(canStringOfDatatypeStartWith(Datatype::EncodedVal, "a"));
+
+  EncodedIriManager manager{{"http://x/entity/Q", "http://y/node/"}};
+  // A prefix of the prefix of a pattern, and an extension of it.
+  EXPECT_TRUE(canEncodedIriStartWith(manager, "http://x/"));
+  EXPECT_TRUE(canEncodedIriStartWith(manager, "http://x/entity/Q"));
+  EXPECT_TRUE(canEncodedIriStartWith(manager, "http://x/entity/Q42"));
+  EXPECT_TRUE(canEncodedIriStartWith(manager, "http://y/node/1"));
+  EXPECT_FALSE(canEncodedIriStartWith(manager, "http://x/entity/P"));
+  EXPECT_FALSE(canEncodedIriStartWith(manager, "http://x/entity/statement/"));
+  EXPECT_FALSE(canEncodedIriStartWith(manager, "Albert"));
+  EXPECT_FALSE(canEncodedIriStartWith(EncodedIriManager{}, "http://x/"));
 }

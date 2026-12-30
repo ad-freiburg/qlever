@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "engine/sparqlExpressions/SparqlExpression.h"
+#include "index/vocabulary/EncodedIriManager.h"
 
 namespace sparqlExpression::detail {
 
@@ -41,6 +42,13 @@ namespace sparqlExpression::detail {
 // character of the prefix alone. For example, no integer starts with `a`. For
 // datatypes of which the strings are not that simple, always return true.
 bool canStringOfDatatypeStartWith(Datatype datatype, std::string_view prefix);
+
+// Return false if no IRI that is encoded in the `Id` (see `EncodedIriManager`)
+// starts with the given `prefix`. Only the fixed prefixes of the patterns are
+// compared, so true is also returned for some prefixes that no encoded IRI
+// starts with.
+bool canEncodedIriStartWith(const EncodedIriManager& encodedIriManager,
+                            std::string_view prefix);
 
 class GuaranteedPrefix {
  private:

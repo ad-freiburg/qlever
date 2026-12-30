@@ -594,7 +594,8 @@ BlockMetadataRanges PrefixRegexExpression::evaluateOnStr(
 
   // Values of all other datatypes can also have a string that starts with the
   // prefix, for example, the number 123 for the prefix "12". Some datatypes
-  // can be excluded by the first character of the prefix.
+  // can be excluded by the first character of the prefix, and the IRIs that
+  // are encoded in the `Id` by the prefixes of their patterns.
   std::vector<Datatype> otherDatatypes;
   for (auto datatype :
        {Datatype::Bool, Datatype::Int, Datatype::Double,
@@ -602,8 +603,10 @@ BlockMetadataRanges PrefixRegexExpression::evaluateOnStr(
         Datatype::Date, Datatype::GeoPoint, Datatype::WordVocabIndex,
         Datatype::BlankNodeIndex, Datatype::EncodedVal,
         Datatype::TripleTermIndex}) {
-    if (sparqlExpression::detail::canStringOfDatatypeStartWith(datatype,
-                                                               prefix)) {
+    using namespace sparqlExpression::detail;
+    if (canStringOfDatatypeStartWith(datatype, prefix) &&
+        (datatype != Datatype::EncodedVal ||
+         canEncodedIriStartWith(index.encodedIriManager(), prefix))) {
       otherDatatypes.push_back(datatype);
     }
   }

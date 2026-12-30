@@ -32,11 +32,27 @@ bool canStringOfDatatypeStartWith(Datatype datatype, std::string_view prefix) {
       return firstCharIsOneOf("-0123456789NI");
     case Datatype::GeoPoint:
       return firstCharIsOneOf("P");
+    case Datatype::Date:
+      // Also negative years and durations like `P1D` and `-P1D`.
+      return firstCharIsOneOf("-0123456789P");
     case Datatype::BlankNodeIndex:
       return firstCharIsOneOf("_");
     default:
       return true;
   }
+}
+
+// _____________________________________________________________________________
+bool canEncodedIriStartWith(const EncodedIriManager& encodedIriManager,
+                            std::string_view prefix) {
+  return ql::ranges::any_of(
+      encodedIriManager.patterns_, [&prefix](const auto& pattern) {
+        // The `prefix_` of a pattern starts with `<`.
+        std::string_view patternPrefix =
+            std::string_view{pattern.prefix_}.substr(1);
+        size_t size = std::min(prefix.size(), patternPrefix.size());
+        return prefix.substr(0, size) == patternPrefix.substr(0, size);
+      });
 }
 
 // _____________________________________________________________________________
@@ -256,11 +272,14 @@ ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
   // Otherwise decide each value by its `Id`. All values that are not in one
   // of the blocks (local vocab entries, encoded IRIs, numbers, WKT literals of
   // a geo vocabulary, ...) are left to `evaluateOnId`.
+  bool encodedIrisCanMatch = canEncodedIriStartWith(
+      context->_qec.getIndex().encodedIriManager(), prefix_);
   auto evaluate = [&](Id id) {
     // Inside of `STR()`, values of some datatypes can be told not to start
     // with the prefix without computing their string.
     if (childIsStrExpression_ &&
-        !canStringOfDatatypeStartWith(id.getDatatype(), prefix_)) {
+        (!canStringOfDatatypeStartWith(id.getDatatype(), prefix_) ||
+         (id.getDatatype() == Datatype::EncodedVal && !encodedIrisCanMatch))) {
       return Id::makeFromBool(false);
     }
     if (id.getDatatype() == Datatype::VocabIndex) {
