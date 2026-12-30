@@ -1639,9 +1639,8 @@ TEST(IndexImpl, loadConfigFromOldIndex) {
   stats["geo-point-encoding"] =
       ad_utility::GeoPointEncoding{GeoPoint::encoding()};
   stats["has-icu-support"] = false;
-  stats["critical-settings"]["iri-sort-order"] = {
-      {"value", "including-closing-bracket"},
-      {"legacy-value", "including-closing-bracket"}};
+  stats["critical-settings"]["vocabulary-order"] = {{"value", "legacy"},
+                                                    {"legacy-value", "legacy"}};
 
   std::string jsonFile = onDiskBase + CONFIGURATION_FILE;
   std::ifstream in{jsonFile};
@@ -1649,11 +1648,11 @@ TEST(IndexImpl, loadConfigFromOldIndex) {
   in >> jsonFromFile;
   EXPECT_EQ(stats, jsonFromFile);
 
-  // The configuration of the rebuilt index records the IRI order of the
+  // The configuration of the rebuilt index records the vocabulary order of the
   // existing index and gets the index format version that matches it, also when
   // the new statistics contain no critical settings (as for `rebuild-index`).
   for (bool legacyVocabularyOrder : {false, true}) {
-    // An existing index with the given IRI order, and statistics without
+    // An existing index with the given vocabulary order, and statistics without
     // critical settings.
     other.legacyVocabularyOrder_ = legacyVocabularyOrder;
     nlohmann::json statsWithoutSettings;
@@ -1666,9 +1665,9 @@ TEST(IndexImpl, loadConfigFromOldIndex) {
     rebuilt.loadConfigFromOldIndex(onDiskBase, other, statsWithoutSettings);
     nlohmann::json written;
     ad_utility::makeIfstream(jsonFile) >> written;
-    EXPECT_EQ(qlever::getCriticalSetting(written, qlever::iriSortOrderSetting),
-              legacyVocabularyOrder ? "including-closing-bracket"
-                                    : "excluding-closing-bracket");
+    EXPECT_EQ(
+        qlever::getCriticalSetting(written, qlever::vocabularyOrderSetting),
+        legacyVocabularyOrder ? "legacy" : "codepoint");
     EXPECT_EQ(written["index-format-version"].get<qlever::IndexFormatVersion>(),
               legacyVocabularyOrder
                   ? qlever::indexFormatVersion
@@ -1778,17 +1777,16 @@ TEST(IndexImpl, codepointOrder) {
   EXPECT_LT(getVocabIndex("\"Z\""), getVocabIndex("\"a\""));
 }
 
-// Test that a new index compares IRIs without their closing `>`, records this
-// as a critical setting in its configuration (so that versions of QLever that
-// do not know the setting refuse the index), and that an index without the
-// setting is loaded with the legacy order that compares the full IRIs.
+// Test that an index built with the codepoint order compares IRIs without
+// their closing `>`, records the order as a critical setting in its
+// configuration (so that versions of QLever that do not know the setting
+// refuse the index), and that an index without the setting is loaded with the
+// legacy order that compares the full IRIs.
 TEST(IndexImpl, iriOrderWithoutClosingBracket) {
-  for (bool codepointOrder : {false, true}) {
+  {
     TestIndexConfig config{
         "<s> <p> <x/1> . <s> <p> <x/10> . <s> <p> <x/a> . <s> <p> <x/a/b> ."};
-    config.codepointOrder = codepointOrder;
-    // NOTE: Without ICU, the legacy order is the default.
-    config.legacyVocabularyOrder = false;
+    config.codepointOrder = true;
     auto index = makeTestIndex(std::move(config));
     auto& impl = index.getImpl();
     // NOTE: `makeTestIndex` loads the index from disk, so this also checks that
@@ -1797,16 +1795,16 @@ TEST(IndexImpl, iriOrderWithoutClosingBracket) {
     EXPECT_FALSE(
         impl.getVocab().getCaseComparator().usesLegacyVocabularyOrder());
     const auto& configuration = impl.configurationJson();
-    EXPECT_EQ(
-        qlever::getCriticalSetting(configuration, qlever::iriSortOrderSetting),
-        "excluding-closing-bracket");
+    EXPECT_EQ(qlever::getCriticalSetting(configuration,
+                                         qlever::vocabularyOrderSetting),
+              "codepoint");
     EXPECT_EQ(
         configuration["index-format-version"].get<qlever::IndexFormatVersion>(),
         qlever::indexFormatVersionWithCriticalSettings);
     EXPECT_THAT(qlever::checkCriticalSettings(
                     configuration, ql::span<const qlever::CriticalSetting>{}),
                 ::testing::Optional(::testing::HasSubstr(
-                    "\"iri-sort-order\" = \"excluding-closing-bracket\"")));
+                    "\"vocabulary-order\" = \"codepoint\"")));
 
     // An IRI comes before the IRIs that it is a prefix of.
     auto getVocabIndex = [&impl](const std::string& word) {
@@ -1830,7 +1828,7 @@ TEST(IndexImpl, iriOrderWithoutClosingBracket) {
     // An index without the setting (built before it existed) uses the legacy
     // order.
     auto legacyConfig = impl.configurationJson();
-    legacyConfig["critical-settings"].erase("iri-sort-order");
+    legacyConfig["critical-settings"].erase("vocabulary-order");
     legacyConfig["index-format-version"] = qlever::indexFormatVersion;
     impl.applyConfiguration(legacyConfig);
     EXPECT_TRUE(impl.usesLegacyVocabularyOrder());
@@ -1839,20 +1837,11 @@ TEST(IndexImpl, iriOrderWithoutClosingBracket) {
   }
 }
 
-// Test that the legacy IRI order is the default only without ICU.
-TEST(IndexImpl, legacyVocabularyOrderDefault) {
-  auto index = makeTestIndex(TestIndexConfig{"<s> <p> <o> ."});
-  EXPECT_EQ(index.getImpl().usesLegacyVocabularyOrder(),
-            !ad_utility::useICUDefault);
-}
-
-// Test that an index can still be built with the legacy order that compares
-// the full IRIs (for older versions of QLever), and that it is loaded with it.
-TEST(IndexImpl, legacyVocabularyOrderForIndexBuilding) {
-  for (bool codepointOrder : {false, true}) {
+// Test that an index that is built without the codepoint order has the legacy
+// order that compares the full IRIs, and that it is loaded with it.
+TEST(IndexImpl, legacyVocabularyOrderIsDefault) {
+  {
     TestIndexConfig config{"<s> <p> <x/a> . <s> <p> <x/a/b> ."};
-    config.codepointOrder = codepointOrder;
-    config.legacyVocabularyOrder = true;
     auto index = makeTestIndex(std::move(config));
     auto& impl = index.getImpl();
     // NOTE: `makeTestIndex` loads the index from disk, so this also checks that
@@ -1864,9 +1853,9 @@ TEST(IndexImpl, legacyVocabularyOrderForIndexBuilding) {
     // version from before the critical settings, and versions of QLever that
     // do not know the setting load it.
     const auto& configuration = impl.configurationJson();
-    EXPECT_EQ(
-        qlever::getCriticalSetting(configuration, qlever::iriSortOrderSetting),
-        "including-closing-bracket");
+    EXPECT_EQ(qlever::getCriticalSetting(configuration,
+                                         qlever::vocabularyOrderSetting),
+              "legacy");
     EXPECT_EQ(
         configuration["index-format-version"].get<qlever::IndexFormatVersion>(),
         qlever::indexFormatVersion);
@@ -2341,11 +2330,11 @@ TEST(IndexImpl, criticalSettings) {
     indexImpl.setOnDiskBase(basename);
     indexImpl.configurationJson_ = configuration;
     // The `IndexImpl` also writes the critical settings of its own state, here
-    // the legacy IRI order (see `IndexImpl::setIriSortOrder`), which does not
+    // the legacy order (see `IndexImpl::setVocabularyOrder`), which does not
     // change the index format version.
     indexImpl.legacyVocabularyOrder_ = true;
     auto expected = configuration;
-    IndexImpl::setIriSortOrder(expected, true);
+    IndexImpl::setVocabularyOrder(expected, true);
     indexImpl.writeConfiguration();
     nlohmann::json written;
     ad_utility::makeIfstream(basename + CONFIGURATION_FILE) >> written;

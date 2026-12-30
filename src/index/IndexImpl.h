@@ -292,26 +292,15 @@ class IndexImpl {
   // `setCodepointOrderForIndexBuilding`).
   bool codepointOrderForIndexBuilding_ = false;
 
-  // If true, IRIs in the vocabulary are compared including their closing `>`
-  // (see `TripleComponentComparatorImpl`). A new index uses this order iff
-  // `legacyVocabularyOrderForIndexBuilding_` is set. An index is loaded with it
-  // iff its critical setting `qlever::iriSortOrderSetting` has the legacy value
+  // If true, the vocabulary has the legacy order (see
+  // `qlever::vocabularyOrderSetting`): IRIs are compared including their
+  // closing `>`, and literals with a datatype are sorted among the other
+  // literals (see `TripleComponentComparatorImpl`). A new index has this order
+  // unless the codepoint order was requested for it (see
+  // `setCodepointOrderForIndexBuilding`). An index is loaded with it iff its
+  // critical setting `qlever::vocabularyOrderSetting` has the legacy value
   // (which includes an index without the setting).
-  //
-  // TODO<RobinTF> Drop this flag as soon as we make the next breaking change
-  // to the index format.
-  bool legacyVocabularyOrder_ = false;
-
-  // The setting for `legacyVocabularyOrder_` that was requested for the index
-  // build (only relevant during index building, see
-  // `setLegacyVocabularyOrderForIndexBuilding`). The default is the legacy
-  // order only without ICU, as older versions of QLever without ICU then still
-  // load the index correctly.
-  //
-  // TODO<RobinTF> Make the new order the default without ICU as well as soon
-  // as we make the next breaking change to the index format (then older
-  // versions of QLever cannot load a new index anyway).
-  bool legacyVocabularyOrderForIndexBuilding_ = !ad_utility::useICUDefault;
+  bool legacyVocabularyOrder_ = true;
 
   // Compiled regexes for IRIs that should be treated as blank nodes during
   // index building (only relevant during index building). Set (and compiled
@@ -568,11 +557,11 @@ class IndexImpl {
   // Without ICU, the codepoint order is always used.
   static bool codepointOrderForBuilding(bool codepointOrder, bool binaryHasIcu);
 
-  // Set the critical setting `qlever::iriSortOrderSetting` in the
-  // `configuration` of an index according to `legacyVocabularyOrder` (see
+  // Set the critical setting `qlever::vocabularyOrderSetting` in the
+  // `configuration` of an index according to `legacyOrder` (see
   // `legacyVocabularyOrder_`).
-  static void setIriSortOrder(nlohmann::json& configuration,
-                              bool legacyVocabularyOrder);
+  static void setVocabularyOrder(nlohmann::json& configuration,
+                                 bool legacyOrder);
 
   // Return whether a binary with ICU (`binaryHasIcu`) or without uses the
   // codepoint order for an index with the given `configuration`. Throw if the
@@ -584,17 +573,9 @@ class IndexImpl {
   // `codepointOrder_`).
   bool usesCodepointOrder() const { return codepointOrder_; }
 
-  // Return true iff IRIs in the vocabulary are compared including their
-  // closing `>` (see `legacyVocabularyOrder_`).
+  // Return true iff the vocabulary has the legacy order (see
+  // `legacyVocabularyOrder_`).
   bool usesLegacyVocabularyOrder() const { return legacyVocabularyOrder_; }
-
-  // Sort the IRIs of the vocabulary including their closing `>` (see
-  // `legacyVocabularyOrder_`). This order is wrong for SPARQL, but older
-  // versions of QLever can load such an index. Deprecated, only use it for
-  // compatibility.
-  void setLegacyVocabularyOrderForIndexBuilding(bool legacyVocabularyOrder) {
-    legacyVocabularyOrderForIndexBuilding_ = legacyVocabularyOrder;
-  }
 
   // Set whether the index build parses the WKT literals into the geometry
   // store of the geo vocabulary (see `GeoVocabulary::setBuildGeometryStore`).

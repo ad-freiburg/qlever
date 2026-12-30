@@ -1731,10 +1731,10 @@ void IndexImpl::writeConfiguration() const {
   auto configuration = configurationJson_;
   configuration["git-hash"] =
       *qlever::version::gitShortHashWithoutLinking.wlock();
-  // Record whether IRIs are compared without their closing `>` (see
-  // `legacyVocabularyOrder_`). This is a critical setting, so it has to be set
-  // before the index format version, which depends on it.
-  setIriSortOrder(configuration, legacyVocabularyOrder_);
+  // Record the order of the vocabulary (see `qlever::vocabularyOrderSetting`).
+  // This is a critical setting, so it has to be set before the index format
+  // version, which depends on it.
+  setVocabularyOrder(configuration, legacyVocabularyOrder_);
   configuration["index-format-version"] =
       qlever::indexFormatVersionForConfiguration(configuration);
   // Record the encoding of the geo points, which is the encoding of the index
@@ -1928,13 +1928,11 @@ void IndexImpl::applyGeoPointEncoding() {
 }
 
 // ___________________________________________________________________________
-void IndexImpl::setIriSortOrder(nlohmann::json& configuration,
-                                bool legacyVocabularyOrder) {
-  const auto& setting = qlever::iriSortOrderSetting;
+void IndexImpl::setVocabularyOrder(nlohmann::json& configuration,
+                                   bool legacyOrder) {
+  const auto& setting = qlever::vocabularyOrderSetting;
   qlever::setCriticalSetting(configuration, setting,
-                             legacyVocabularyOrder
-                                 ? setting.legacyValue_
-                                 : "excluding-closing-bracket");
+                             legacyOrder ? setting.legacyValue_ : "codepoint");
 }
 
 // ___________________________________________________________________________
@@ -1990,18 +1988,17 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
                 << std::endl;
   }
 
-  // Indexes built before the setting existed compare IRIs including their
-  // closing `>` (see `legacyVocabularyOrder_`). The value was already checked
-  // by `checkIndexFormatVersion` above.
+  // Indexes built without `setCodepointOrderForIndexBuilding` (and all indexes
+  // from before the setting existed) have the legacy order of the vocabulary
+  // (see `legacyVocabularyOrder_`). The value was already checked by
+  // `checkIndexFormatVersion` above.
   legacyVocabularyOrder_ =
       qlever::getCriticalSetting(configurationJson_,
-                                 qlever::iriSortOrderSetting) ==
-      qlever::iriSortOrderSetting.legacyValue_;
-  if (legacyVocabularyOrder_) {
-    AD_LOG_INFO << "The IRIs in the vocabulary of this index are sorted "
-                   "including their closing `>` (legacy order)"
-                << std::endl;
-  }
+                                 qlever::vocabularyOrderSetting) ==
+      qlever::vocabularyOrderSetting.legacyValue_;
+  AD_CORRECTNESS_CHECK(legacyVocabularyOrder_ || codepointOrder_,
+                       "An index with `vocabulary-order: codepoint` must have "
+                       "`has-icu-support: false`");
 
   if (configurationJson_.find("prefixes-external") !=
       configurationJson_.end()) {
@@ -2385,16 +2382,11 @@ void IndexImpl::readIndexBuilderSettings() {
                      "the locale is only used for the conversion to lowercase"
                   << std::endl;
     }
-    legacyVocabularyOrder_ = legacyVocabularyOrderForIndexBuilding_;
-    if (legacyVocabularyOrder_) {
-      AD_LOG_WARN << "The IRIs of the vocabulary will be sorted including "
-                     "their closing `>`, which is wrong for SPARQL. This "
-                     "legacy order is deprecated, only use it to build an "
-                     "index for older versions of QLever (without ICU, it is "
-                     "still the default, set it to `false` explicitly to use "
-                     "the correct order)"
-                  << std::endl;
-    }
+    // Only an index for which the codepoint order was requested gets the
+    // new order. In particular, an index built without ICU and without that
+    // request is sorted by codepoints in the legacy way, so that older
+    // versions of QLever without ICU still load it correctly.
+    legacyVocabularyOrder_ = !codepointOrderForIndexBuilding_;
     LocaleConfig localeConfig{lang, country, ignorePunctuation, codepointOrder_,
                               legacyVocabularyOrder_};
     vocab_.setLocale(localeConfig);
@@ -2406,7 +2398,7 @@ void IndexImpl::readIndexBuilderSettings() {
     // by `writeConfiguration`), because the configuration is also used
     // directly, for example, as the metadata of a blob.
     configurationJson_[HAS_ICU_SUPPORT_KEY] = !codepointOrder_;
-    setIriSortOrder(configurationJson_, legacyVocabularyOrder_);
+    setVocabularyOrder(configurationJson_, legacyVocabularyOrder_);
   }
 
   if (j.find("languages-internal") != j.end()) {

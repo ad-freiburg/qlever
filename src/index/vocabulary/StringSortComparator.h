@@ -495,17 +495,18 @@ class TripleComponentComparatorImpl {
   // They serve prefix searches, which never concern WKT literals.
   std::optional<ad_utility::GeoCellGrid> geoCellGrid_ = std::nullopt;
 
-  // By default, IRIs are compared without their closing `>`, so that an IRI
-  // comes before all IRIs that it is a prefix of (SPARQL orders IRIs by their
-  // string, see section 15.1 of the SPARQL 1.1 standard). If true, the full IRI
-  // is compared, which is the order of all indexes that were built before, with
-  // the ICU collation as well as with the codepoint order (see
-  // `qlever::iriSortOrderSetting`). The ICU collation hides this
-  // order better, as `>` comes before digits and letters there, but e.g.
-  // `<a-b>` still comes before `<a>`.
+  // If false, the range of a prefix contains exactly the words that start with
+  // it (given a locale manager that compares by codepoints): IRIs are compared
+  // without their closing `>`, so that an IRI comes before all IRIs that it is
+  // a prefix of (SPARQL orders IRIs by their string, see section 15.1 of the
+  // SPARQL 1.1 standard), the content of a literal ends at its last quotation
+  // mark, and literals with a datatype form a block of their own (see
+  // `literalWithDatatypeMarker`).
   //
-  // TODO<RobinTF> Drop this flag as soon as we make the next breaking change
-  // to the index format.
+  // If true, the words are compared like in all indexes with the legacy value
+  // of `qlever::vocabularyOrderSetting`: the full IRI is compared (so that e.g.
+  // `<a-b>` comes before `<a>`), and all literals are sorted by their content,
+  // which ends at the first quotation mark that is not preceded by a backslash.
   bool legacyVocabularyOrder_ = false;
 
   /* Split a string into its components to prepare collation.

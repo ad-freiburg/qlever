@@ -176,37 +176,26 @@ TEST(LibQlever, codepointOrder) {
       "?o\n\"b\"\n");
 }
 
-// Test that `legacyVocabularyOrder_` builds an index that sorts IRIs including
-// their closing `>` (as older versions of QLever do), and warns about it.
-// Without ICU, this is the default.
-TEST(LibQlever, legacyVocabularyOrder) {
+// Test that an index sorts IRIs including their closing `>` (as older versions
+// of QLever do) unless it is built with `codepointOrder_`.
+TEST(LibQlever, iriOrderDependsOnCodepointOrder) {
   std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
   ad_utility::makeOfstream(filename) << "<s> <p> <x/a>, <x/a-b> .";
   absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
   auto tsv = ad_utility::MediaType::tsv;
   auto query = "SELECT ?o { <s> <p> ?o } ORDER BY ?o";
-  for (bool legacyVocabularyOrder : {false, true}) {
+  for (bool codepointOrder : {false, true}) {
     IndexBuilderConfig c;
-    EXPECT_EQ(c.legacyVocabularyOrder_, !ad_utility::useICUDefault);
     c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
-    c.baseName_ = absl::StrCat(gtestCurrentTestName(), legacyVocabularyOrder);
-    c.legacyVocabularyOrder_ = legacyVocabularyOrder;
-    auto [logCleanup, logStream] = setGlobalLoggingStreamToStringStream();
+    c.baseName_ = absl::StrCat(gtestCurrentTestName(), codepointOrder);
+    c.codepointOrder_ = codepointOrder;
     Qlever::buildIndex(c);
-    auto warning = HasSubstr("legacy order is deprecated");
-    if (legacyVocabularyOrder) {
-      EXPECT_THAT(logStream.str(),
-                  ifLogLevelIsCompiledIn<LogLevel::Enum::WARN>(warning));
-    } else {
-      EXPECT_THAT(logStream.str(), Not(warning));
-    }
     EngineConfig ec{c};
     Qlever engine{ec};
     // `-` comes before `>` (with the codepoint order and the ICU collation),
     // but the string `x/a` comes before `x/a-b`.
-    EXPECT_EQ(engine.query(query, tsv), legacyVocabularyOrder
-                                            ? "?o\n<x/a-b>\n<x/a>\n"
-                                            : "?o\n<x/a>\n<x/a-b>\n");
+    EXPECT_EQ(engine.query(query, tsv),
+              codepointOrder ? "?o\n<x/a>\n<x/a-b>\n" : "?o\n<x/a-b>\n<x/a>\n");
   }
 }
 

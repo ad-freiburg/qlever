@@ -166,9 +166,6 @@ struct TestIndexConfig {
   // If true, the vocabulary is sorted by Unicode codepoints (see
   // `IndexImpl::setCodepointOrderForIndexBuilding`).
   bool codepointOrder = false;
-  // If true, IRIs are sorted including their closing `>` (see
-  // `IndexImpl::setLegacyVocabularyOrderForIndexBuilding`).
-  bool legacyVocabularyOrder = !ad_utility::useICUDefault;
   // Build the geometry store of the geo vocabulary (see
   // `GeoVocabulary::setBuildGeometryStore`).
   bool buildGeometryStore = false;
@@ -204,7 +201,7 @@ struct TestIndexConfig {
                            hasWordNormalization, hasWordRestrictPredicates,
                            secondaryVocabWords, numThreads, parseInParallel,
                            additionalSettings, geoPointEncoding, codepointOrder,
-                           legacyVocabularyOrder, buildGeometryStore)
+                           buildGeometryStore)
   QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(
       TestIndexConfig, turtleInput, loadAllPermutations, permutations,
       usePatterns, usePrefixCompression, rowsPerBlock, createTextIndex,
@@ -213,8 +210,7 @@ struct TestIndexConfig {
       encodedPrefixesWithoutAngleBrackets, encodedIriPatterns,
       addHasWordTriples, hasWordNormalization, hasWordRestrictPredicates,
       secondaryVocabWords, numThreads, parseInParallel, additionalSettings,
-      geoPointEncoding, codepointOrder, legacyVocabularyOrder,
-      buildGeometryStore)
+      geoPointEncoding, codepointOrder, buildGeometryStore)
 };
 
 // Create a test index at the given `indexBasename` and with the given `config`.
