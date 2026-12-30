@@ -14,7 +14,10 @@
 
 #include <gtest/gtest_prod.h>
 
+#include <mutex>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "engine/sparqlExpressions/SparqlExpression.h"
 
@@ -34,6 +37,11 @@ class PrefixMatchExpression : public SparqlExpression {
   Variable variable_;
   // If the variable is wrapped inside a `STR()` function, this is set to true.
   bool childIsStrExpression_ = false;
+  // The ranges of `Id`s of the vocabulary entries that match the prefix (one
+  // for the literals and, with `STR()`, one for the IRIs), computed on the
+  // first evaluation.
+  mutable std::vector<std::pair<Id, Id>> lowerAndUpperIds_;
+  mutable std::once_flag rangesComputed_;
 
  public:
   // The `child` must be a `VariableExpression` (optionally wrapped in `STR()`).

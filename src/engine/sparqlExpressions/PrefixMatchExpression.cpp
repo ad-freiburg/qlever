@@ -74,22 +74,24 @@ ExpressionResult PrefixMatchExpression::evaluateForChild(
   //
   // TODO<joka921> prefix filters currently never find numbers or other
   // datatypes that are encoded directly inside the IDs.
-  std::vector<std::string> actualPrefixes;
-  actualPrefixes.push_back("\"" + prefix_);
-  if (childIsStrExpression_) {
-    actualPrefixes.push_back("<" + prefix_);
-  }
-
-  // Compute the (one or two) ranges.
-  std::vector<std::pair<Id, Id>> lowerAndUpperIds;
-  lowerAndUpperIds.reserve(actualPrefixes.size());
-  for (const auto& prefix : actualPrefixes) {
-    const auto& ranges = context->_qec.getIndex().prefixRanges(prefix);
-    for (const auto& [begin, end] : ranges.ranges()) {
-      lowerAndUpperIds.emplace_back(Id::makeFromVocabIndex(begin),
-                                    Id::makeFromVocabIndex(end));
+  // NOTE: The ranges only depend on the index, so compute them only once (an
+  // expression is evaluated once per block of a lazy input, and each
+  // computation needs several binary searches in the vocabulary).
+  std::call_once(rangesComputed_, [this, context]() {
+    std::vector<std::string> actualPrefixes;
+    actualPrefixes.push_back("\"" + prefix_);
+    if (childIsStrExpression_) {
+      actualPrefixes.push_back("<" + prefix_);
     }
-  }
+    for (const auto& prefix : actualPrefixes) {
+      const auto& ranges = context->_qec.getIndex().prefixRanges(prefix);
+      for (const auto& [begin, end] : ranges.ranges()) {
+        lowerAndUpperIds_.emplace_back(Id::makeFromVocabIndex(begin),
+                                       Id::makeFromVocabIndex(end));
+      }
+    }
+  });
+  const auto& lowerAndUpperIds = lowerAndUpperIds_;
   checkCancellation(context);
 
   // Helper that checks whether a single `Id` lies in (at least) one of the
