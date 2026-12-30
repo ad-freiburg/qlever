@@ -828,6 +828,105 @@ TEST(IndexTest, processTripleHasWordNormalization) {
               UnorderedElementsAre(Pair("cafe", 3), Pair("cafes", 1)));
 }
 
+// Test that a literal object of an RDF 1.2 triple term is prepared exactly like
+// the literal object of an ordinary triple, with the same language tag (for its
+// `ql:langtag` triple), but without the words for the `ql:has-word` triples,
+// because the components of a triple term are not asserted.
+TEST(IndexTest, processTripleWithLiteralInTripleTerm) {
+  IndexImpl index{ad_utility::makeUnlimitedAllocator<Id>()};
+  index.getNonConstVocabForTesting().initializeExternalizePrefixes(
+      std::vector{"\"ext"s});
+  index.getNonConstVocabForTesting().initializeInternalizedLangs(
+      nlohmann::json::array({"en"}));
+  index.addHasWordTriples() = true;
+  auto inTripleTerm = [](const TripleComponent& object) {
+    return TurtleTriple{
+        iri("<r>"), iri("<link>"),
+        TripleComponent::TripleTerm{iri("<s>"), iri("<p>"), object}};
+  };
+
+  // Each literal, and whether it is stored in the external vocabulary.
+  std::vector<std::pair<TripleComponent, bool>> literals{
+      {lit("\"internal word\""), false},
+      {lit("\"external word\""), true},
+      {lit("\"word\"", "@en"), false},
+      {lit("\"word\"", "@fr"), true},
+      {int64_t{42}, false},
+      {3.5, false},
+      {true, false}};
+  for (const auto& [literal, isExternal] : literals) {
+    SCOPED_TRACE(literal.toString());
+    ProcessedTriple ordinary =
+        index.processTriple(TurtleTriple{iri("<s>"), iri("<p>"), literal});
+    EXPECT_EQ(ordinary.triple_[2].isExternal_, isExternal);
+
+    ProcessedTriple term = index.processTriple(inTripleTerm(literal));
+    ASSERT_TRUE(term.tripleTermComponents_.has_value());
+    EXPECT_THAT(term.tripleTermComponents_.value()[2],
+                IsPossiblyExternalString(ordinary.triple_[2].tripleComponent_,
+                                         isExternal));
+    EXPECT_EQ(term.langtag_, ordinary.langtag_);
+    EXPECT_TRUE(term.wordFrequencies_.empty());
+  }
+
+  // The ordinary literal object with a language tag does get the words.
+  ProcessedTriple ordinary = index.processTriple(
+      TurtleTriple{iri("<s>"), iri("<p>"), lit("\"word\"", "@fr")});
+  EXPECT_EQ(ordinary.langtag_, "fr");
+  EXPECT_FALSE(ordinary.wordFrequencies_.empty());
+}
+
+// Test that the subject of an ordinary triple and of an RDF 1.2 triple term
+// must be an IRI (also an encoded one) or a blank node, and the predicate must
+// be an IRI. The parser already guarantees this, so violating it is a bug.
+TEST(IndexTest, processTripleChecksPositions) {
+  IndexImpl index{ad_utility::makeUnlimitedAllocator<Id>()};
+  index.setPrefixesForEncodedValues({"http://e/"});
+  TripleComponent encodedIri{
+      index.encodedIriManager().encode("<http://e/1>").value()};
+  // Make an ordinary triple, or a triple with a triple-term object, from the
+  // given subject and predicate.
+  using MakeTriple =
+      std::function<TurtleTriple(TripleComponent, TripleComponent)>;
+  std::vector<MakeTriple> makeTriples{
+      [](TripleComponent subject, TripleComponent predicate) {
+        return TurtleTriple{std::move(subject), std::move(predicate),
+                            iri("<o>")};
+      },
+      [](TripleComponent subject, TripleComponent predicate) {
+        return TurtleTriple{
+            iri("<r>"), iri("<link>"),
+            TripleComponent::TripleTerm{std::move(subject),
+                                        std::move(predicate), iri("<o>")}};
+      }};
+  std::vector<TripleComponent> validSubjects{
+      iri("<s>"), TripleComponent{blankNode("_:u_0_b")}, encodedIri};
+
+  // Valid subjects and predicates.
+  for (const auto& makeTriple : makeTriples) {
+    for (const auto& subject : validSubjects) {
+      EXPECT_NO_THROW(index.processTriple(makeTriple(subject, iri("<p>"))));
+    }
+    EXPECT_NO_THROW(index.processTriple(makeTriple(iri("<s>"), encodedIri)));
+  }
+
+  // A literal is not a valid subject or predicate, and a blank node is not a
+  // valid predicate.
+  for (const auto& makeTriple : makeTriples) {
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        index.processTriple(makeTriple(lit("\"x\""), iri("<p>"))),
+        ::testing::HasSubstr(
+            "The subject of a triple must be an IRI or a blank node"));
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        index.processTriple(makeTriple(iri("<s>"), lit("\"x\""))),
+        ::testing::HasSubstr("The predicate of a triple must be an IRI"));
+    AD_EXPECT_THROW_WITH_MESSAGE(
+        index.processTriple(
+            makeTriple(iri("<s>"), TripleComponent{blankNode("_:u_0_b")})),
+        ::testing::HasSubstr("The predicate of a triple must be an IRI"));
+  }
+}
+
 // Test the names of the normalizations in the option of `qlever-index`.
 TEST(IndexTest, hasWordNormalizationNames) {
   using ad_utility::HasWordNormalization;
@@ -1308,10 +1407,11 @@ TEST(IndexImpl, recomputeStatistics) {
       executor());
   EXPECT_EQ(result, indexImpl.configurationJson_);
 
+  auto getId = makeGetId(index);
   // Now, modify the index by adding triples.
   Id blankNodeId = Id::makeFromBlankNodeIndex(BlankNodeIndex::make(42));
   index.deltaTriplesManager().modify<void>([&cancellationHandle, blankNodeId,
-                                            &indexImpl](
+                                            &indexImpl, &getId](
                                                DeltaTriples& deltaTriples) {
     LocalVocabEntry zzz =
         iriLocalVocabEntry("<zzz>", indexImpl.getLocalVocabContext());
@@ -1321,9 +1421,9 @@ TEST(IndexImpl, recomputeStatistics) {
     Id zzzId = getLocalVocabId(zzz);
     Id literalId = getLocalVocabId(literal);
     // Create duplicate in different graph.
-    Id x = Id::makeFromVocabIndex(VocabIndex::make(11));
-    Id label = Id::makeFromVocabIndex(VocabIndex::make(10));
-    Id alpha = Id::makeFromVocabIndex(VocabIndex::make(1));
+    Id x = getId("<x>");
+    Id label = getId("<label>");
+    Id alpha = getId("\"alpha\"");
     deltaTriples.insertTriples(
         cancellationHandle, {IdTriple{{x, label, alpha, x}},
                              IdTriple{{blankNodeId, zzzId, literalId, zzzId}}});
@@ -1498,6 +1598,9 @@ TEST(IndexImpl, loadConfigFromOldIndex) {
   other.avgNumDistinctPredicatesPerSubject_ = 3.14;
   other.avgNumDistinctSubjectsPerPredicate_ = 1337.5;
   other.numDistinctSubjectPredicatePairs_ = 42;
+  // The order of the vocabulary is taken from the existing index.
+  other.codepointOrder_ = true;
+  other.legacyVocabularyOrder_ = true;
   nlohmann::json stats;
 
   Index::NumNormalAndInternal numTriples{42, 1337};
@@ -1535,47 +1638,238 @@ TEST(IndexImpl, loadConfigFromOldIndex) {
       qlever::indexFormatVersionWithCriticalSettings;
   stats["geo-point-encoding"] =
       ad_utility::GeoPointEncoding{GeoPoint::encoding()};
-  stats["has-icu-support"] = ad_utility::useICUDefault;
+  stats["has-icu-support"] = false;
+  stats["critical-settings"]["vocabulary-order"] = {{"value", "legacy"},
+                                                    {"legacy-value", "legacy"}};
 
   std::string jsonFile = onDiskBase + CONFIGURATION_FILE;
   std::ifstream in{jsonFile};
   nlohmann::json jsonFromFile;
   in >> jsonFromFile;
   EXPECT_EQ(stats, jsonFromFile);
+
+  // The configuration of the rebuilt index records the vocabulary order of the
+  // existing index and gets the index format version that matches it, also when
+  // the new statistics contain no critical settings (as for `rebuild-index`).
+  for (bool legacyVocabularyOrder : {false, true}) {
+    // An existing index with the given vocabulary order, and statistics without
+    // critical settings.
+    other.legacyVocabularyOrder_ = legacyVocabularyOrder;
+    nlohmann::json statsWithoutSettings;
+    statsWithoutSettings["num-triples"] = numTriples;
+    statsWithoutSettings["num-predicates"] = numPredicates;
+
+    // Only an index with the new order gets the version that versions of
+    // QLever from before the critical settings refuse.
+    IndexImpl rebuilt{ad_utility::makeUnlimitedAllocator<Id>()};
+    rebuilt.loadConfigFromOldIndex(onDiskBase, other, statsWithoutSettings);
+    nlohmann::json written;
+    ad_utility::makeIfstream(jsonFile) >> written;
+    EXPECT_EQ(
+        qlever::getCriticalSetting(written, qlever::vocabularyOrderSetting),
+        legacyVocabularyOrder ? "legacy" : "codepoint");
+    EXPECT_EQ(written["index-format-version"].get<qlever::IndexFormatVersion>(),
+              legacyVocabularyOrder
+                  ? qlever::indexFormatVersion
+                  : qlever::indexFormatVersionWithCriticalSettings);
+  }
 }
 
-// _____________________________________________________________________________
-TEST(IndexImpl, icuSupportConfigurationMustMatch) {
-  auto index =
-      makeTestIndex("icuSupportConfigurationMustMatch", "<a> <b> <c> .");
+// Test that the `has-icu-support` entry of the index configuration determines
+// the order of the vocabulary when the index is loaded.
+TEST(IndexImpl, icuSupportConfiguration) {
+  auto index = makeTestIndex("<a> <b> <c> .");
   auto& indexImpl = index.getImpl();
+  const auto& localeManager = indexImpl.getVocab().getLocaleManager();
 
-  // A freshly built index records whether the current binary has ICU support.
+  // By default, a freshly built index is sorted by ICU collation iff the
+  // current binary has ICU support.
   ASSERT_TRUE(indexImpl.configurationJson().contains("has-icu-support"));
   EXPECT_EQ(indexImpl.configurationJson()["has-icu-support"],
             ad_utility::useICUDefault);
+  EXPECT_EQ(indexImpl.usesCodepointOrder(), !ad_utility::useICUDefault);
+  EXPECT_EQ(localeManager.usesCodepointOrder(), !ad_utility::useICUDefault);
   const auto originalConfig = indexImpl.configurationJson();
 
-  // Applying a configuration whose ICU-support flag disagrees with the current
-  // binary must throw.
-  auto mismatchedConfig = originalConfig;
-  mismatchedConfig["has-icu-support"] = !ad_utility::useICUDefault;
-  AD_EXPECT_THROW_WITH_MESSAGE(
-      indexImpl.applyConfiguration(mismatchedConfig),
-      ::testing::HasSubstr(
-          "different string collations and are not interchangeable"));
+  // An index that is sorted by codepoints can be loaded by every binary, which
+  // then also uses the codepoint order.
+  auto codepointConfig = originalConfig;
+  codepointConfig["has-icu-support"] = false;
+  EXPECT_NO_THROW(indexImpl.applyConfiguration(codepointConfig));
+  EXPECT_TRUE(indexImpl.usesCodepointOrder());
+  EXPECT_TRUE(localeManager.usesCodepointOrder());
 
-  // An index built before this flag existed is assumed to have ICU support, so
-  // it loads iff the current binary also has ICU support.
+  // An index that is sorted by ICU collation can only be loaded by a binary
+  // with ICU support. This includes the indexes that were built before the
+  // flag existed.
+  auto icuConfig = originalConfig;
+  icuConfig["has-icu-support"] = true;
   auto legacyConfig = originalConfig;
   legacyConfig.erase("has-icu-support");
-  if constexpr (ad_utility::useICUDefault) {
-    EXPECT_NO_THROW(indexImpl.applyConfiguration(legacyConfig));
-  } else {
+  for (const auto& config : {icuConfig, legacyConfig}) {
+    if constexpr (ad_utility::useICUDefault) {
+      EXPECT_NO_THROW(indexImpl.applyConfiguration(config));
+      EXPECT_FALSE(indexImpl.usesCodepointOrder());
+      EXPECT_FALSE(localeManager.usesCodepointOrder());
+    } else {
+      AD_EXPECT_THROW_WITH_MESSAGE(
+          indexImpl.applyConfiguration(config),
+          ::testing::HasSubstr("was built with ICU (Unicode) support, but"));
+    }
+  }
+}
+
+// Test the order of the vocabulary for all combinations of the requested order
+// or the order of the index and a binary with or without ICU.
+TEST(IndexImpl, codepointOrderSettings) {
+  // A binary with ICU builds an index with the requested order, a binary
+  // without ICU always uses the codepoint order.
+  EXPECT_FALSE(IndexImpl::codepointOrderForBuilding(false, true));
+  EXPECT_TRUE(IndexImpl::codepointOrderForBuilding(true, true));
+  EXPECT_TRUE(IndexImpl::codepointOrderForBuilding(false, false));
+  EXPECT_TRUE(IndexImpl::codepointOrderForBuilding(true, false));
+
+  // The order when an index is loaded.
+  auto config = [](std::optional<bool> hasIcuSupport) {
+    nlohmann::json configuration = nlohmann::json::object();
+    if (hasIcuSupport.has_value()) {
+      configuration["has-icu-support"] = hasIcuSupport.value();
+    }
+    return configuration;
+  };
+  // A binary with ICU uses the order of the index. Indexes without the entry
+  // were sorted by ICU collation.
+  EXPECT_FALSE(IndexImpl::codepointOrderForLoading(config(std::nullopt), true));
+  EXPECT_FALSE(IndexImpl::codepointOrderForLoading(config(true), true));
+  EXPECT_TRUE(IndexImpl::codepointOrderForLoading(config(false), true));
+  // A binary without ICU can only load indexes that are sorted by codepoints.
+  EXPECT_TRUE(IndexImpl::codepointOrderForLoading(config(false), false));
+  for (auto hasIcuSupport : {std::optional<bool>{}, std::optional{true}}) {
     AD_EXPECT_THROW_WITH_MESSAGE(
-        indexImpl.applyConfiguration(legacyConfig),
-        ::testing::HasSubstr(
-            "different string collations and are not interchangeable"));
+        IndexImpl::codepointOrderForLoading(config(hasIcuSupport), false),
+        ::testing::HasSubstr("was built with ICU (Unicode) support, but"));
+  }
+}
+
+// Test that an index built with the codepoint order is sorted by codepoints
+// and records this in its configuration.
+TEST(IndexImpl, codepointOrder) {
+  // Plain literals that are sorted differently by the ICU collation and by
+  // codepoints.
+  TestIndexConfig config{"<s> <p> \"a\" . <s> <p> \"B\" . <s> <p> \"Z\" ."};
+  config.codepointOrder = true;
+  auto index = makeTestIndex(std::move(config));
+  // NOTE: `makeTestIndex` loads the index from disk, so this also checks that
+  // the order is detected when the index is loaded.
+  const auto& impl = index.getImpl();
+  EXPECT_TRUE(impl.usesCodepointOrder());
+  EXPECT_TRUE(impl.getVocab().getLocaleManager().usesCodepointOrder());
+  EXPECT_EQ(impl.configurationJson()["has-icu-support"], false);
+
+  // The vocabulary is sorted by codepoints (with ICU collation, the order would
+  // be "a" < "B" < "Z").
+  auto getVocabIndex = [&impl](const std::string& word) {
+    VocabIndex idx;
+    EXPECT_TRUE(impl.getVocab().getId(word, &idx)) << word;
+    return idx;
+  };
+  EXPECT_LT(getVocabIndex("\"B\""), getVocabIndex("\"Z\""));
+  EXPECT_LT(getVocabIndex("\"Z\""), getVocabIndex("\"a\""));
+}
+
+// Test that an index built with the codepoint order compares IRIs without
+// their closing `>`, records the order as a critical setting in its
+// configuration (so that versions of QLever that do not know the setting
+// refuse the index), and that an index without the setting is loaded with the
+// legacy order that compares the full IRIs.
+TEST(IndexImpl, iriOrderWithoutClosingBracket) {
+  {
+    TestIndexConfig config{
+        "<s> <p> <x/1> . <s> <p> <x/10> . <s> <p> <x/a> . <s> <p> <x/a/b> ."};
+    config.codepointOrder = true;
+    auto index = makeTestIndex(std::move(config));
+    auto& impl = index.getImpl();
+    // NOTE: `makeTestIndex` loads the index from disk, so this also checks that
+    // the order is detected when the index is loaded.
+    EXPECT_FALSE(impl.usesLegacyVocabularyOrder());
+    EXPECT_FALSE(
+        impl.getVocab().getCaseComparator().usesLegacyVocabularyOrder());
+    const auto& configuration = impl.configurationJson();
+    EXPECT_EQ(qlever::getCriticalSetting(configuration,
+                                         qlever::vocabularyOrderSetting),
+              "codepoint");
+    EXPECT_EQ(
+        configuration["index-format-version"].get<qlever::IndexFormatVersion>(),
+        qlever::indexFormatVersionWithCriticalSettings);
+    EXPECT_THAT(qlever::checkCriticalSettings(
+                    configuration, ql::span<const qlever::CriticalSetting>{}),
+                ::testing::Optional(::testing::HasSubstr(
+                    "\"vocabulary-order\" = \"codepoint\"")));
+
+    // An IRI comes before the IRIs that it is a prefix of.
+    auto getVocabIndex = [&impl](const std::string& word) {
+      VocabIndex idx;
+      EXPECT_TRUE(impl.getVocab().getId(word, &idx)) << word;
+      return idx;
+    };
+    EXPECT_LT(getVocabIndex("<x/1>"), getVocabIndex("<x/10>"));
+    EXPECT_LT(getVocabIndex("<x/a>"), getVocabIndex("<x/a/b>"));
+
+    // The range of an IRI prefix contains the IRIs whose string starts with
+    // the prefix, so a prefix that ends with `>` matches no IRI.
+    auto numWordsWithPrefix = [&impl](std::string_view prefix) {
+      auto [begin, end] = impl.prefixRanges(prefix).ranges().front();
+      return end.get() - begin.get();
+    };
+    EXPECT_EQ(numWordsWithPrefix("<x/1"), 2);
+    EXPECT_EQ(numWordsWithPrefix("<x/a"), 2);
+    EXPECT_EQ(numWordsWithPrefix("<x/a>"), 0);
+
+    // An index without the setting (built before it existed) uses the legacy
+    // order.
+    auto legacyConfig = impl.configurationJson();
+    legacyConfig["critical-settings"].erase("vocabulary-order");
+    legacyConfig["index-format-version"] = qlever::indexFormatVersion;
+    impl.applyConfiguration(legacyConfig);
+    EXPECT_TRUE(impl.usesLegacyVocabularyOrder());
+    EXPECT_TRUE(
+        impl.getVocab().getCaseComparator().usesLegacyVocabularyOrder());
+  }
+}
+
+// Test that an index that is built without the codepoint order has the legacy
+// order that compares the full IRIs, and that it is loaded with it.
+TEST(IndexImpl, legacyVocabularyOrderIsDefault) {
+  {
+    TestIndexConfig config{"<s> <p> <x/a> . <s> <p> <x/a/b> ."};
+    auto index = makeTestIndex(std::move(config));
+    auto& impl = index.getImpl();
+    // NOTE: `makeTestIndex` loads the index from disk, so this also checks that
+    // the order is detected when the index is loaded.
+    EXPECT_TRUE(impl.usesLegacyVocabularyOrder());
+    EXPECT_TRUE(
+        impl.getVocab().getCaseComparator().usesLegacyVocabularyOrder());
+    // The setting has its legacy value, so the index keeps the index format
+    // version from before the critical settings, and versions of QLever that
+    // do not know the setting load it.
+    const auto& configuration = impl.configurationJson();
+    EXPECT_EQ(qlever::getCriticalSetting(configuration,
+                                         qlever::vocabularyOrderSetting),
+              "legacy");
+    EXPECT_EQ(
+        configuration["index-format-version"].get<qlever::IndexFormatVersion>(),
+        qlever::indexFormatVersion);
+    EXPECT_EQ(qlever::checkCriticalSettings(
+                  configuration, ql::span<const qlever::CriticalSetting>{}),
+              std::nullopt);
+
+    // `>` comes after `/` in the codepoint order and in the ICU collation.
+    auto getVocabIndex = [&impl](const std::string& word) {
+      VocabIndex idx;
+      EXPECT_TRUE(impl.getVocab().getId(word, &idx)) << word;
+      return idx;
+    };
+    EXPECT_LT(getVocabIndex("<x/a/b>"), getVocabIndex("<x/a>"));
   }
 }
 
@@ -2035,10 +2329,16 @@ TEST(IndexImpl, criticalSettings) {
     IndexImpl indexImpl{ad_utility::makeUnlimitedAllocator<Id>()};
     indexImpl.setOnDiskBase(basename);
     indexImpl.configurationJson_ = configuration;
+    // The `IndexImpl` also writes the critical settings of its own state, here
+    // the legacy order (see `IndexImpl::setVocabularyOrder`), which does not
+    // change the index format version.
+    indexImpl.legacyVocabularyOrder_ = true;
+    auto expected = configuration;
+    IndexImpl::setVocabularyOrder(expected, true);
     indexImpl.writeConfiguration();
     nlohmann::json written;
     ad_utility::makeIfstream(basename + CONFIGURATION_FILE) >> written;
-    EXPECT_EQ(written["critical-settings"], configuration["critical-settings"]);
+    EXPECT_EQ(written["critical-settings"], expected["critical-settings"]);
     EXPECT_EQ(written["index-format-version"].get<qlever::IndexFormatVersion>(),
               version);
   }

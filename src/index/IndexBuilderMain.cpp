@@ -139,15 +139,17 @@ T getParameterValue(size_t idx, const TsList& values, const T& defaultValue) {
   }
   return values.at(idx);
 }
-// Convert the parameters for the filenames, file types, and default graphs
-// into a `vector<InputFileSpecification>`.
+// Convert the parameters for the filenames, file types, default graphs,
+// parallel parsing, and base IRIs into a `vector<InputFileSpecification>`.
 auto getFileSpecifications = [](const auto& filetype, auto& inputFile,
                                 const auto& defaultGraphs,
-                                const auto& parseParallel) {
+                                const auto& parseParallel,
+                                const auto& baseIris) {
   auto check = absl::bind_front(checkNumParameterValues, inputFile.size());
   check(filetype, "--file-format, -F");
   check(defaultGraphs, "--default-graph, -g");
   check(parseParallel, "--parallel-parsing, p");
+  check(baseIris, "--base-iri");
 
   std::vector<qlever::InputFileSpecification> fileSpecs;
   for (size_t i = 0; i < inputFile.size(); ++i) {
@@ -163,12 +165,33 @@ auto getFileSpecifications = [](const auto& filetype, auto& inputFile,
     bool parseInParallel = getParameterValue(i, parseParallel, false);
     bool parseInParallelSetExplicitly = i < parseParallel.size();
     auto& filename = inputFile.at(i);
+
+    // Determine the initial base IRI, with the special values `-` (no base IRI)
+    // and `file-location` (the `file:` IRI of the input file).
+    auto baseIriString =
+        getParameterValue<std::optional<string>>(i, baseIris, std::nullopt);
+    std::optional<qlever::util::ParsedIri> baseIri;
+    if (baseIriString == "file-location") {
+      if (filename == "-") {
+        throw std::runtime_error{
+            "The base IRI `file-location` cannot be used for the input that "
+            "is read from stdin"};
+      }
+      baseIri = qlever::util::ParsedIri{qlever::fileIriFromPath(filename)};
+      AD_LOG_INFO << "Using " << baseIri->toIriString()
+                  << " as the base IRI of the input file \"" << filename << "\""
+                  << std::endl;
+    } else if (baseIriString.has_value() && baseIriString != "-") {
+      baseIri = qlever::util::ParsedIri{baseIriString.value()};
+    }
+
     if (filename == "-") {
       filename = "/dev/stdin";
     }
-    fileSpecs.emplace_back(filename, getFiletype(type, filename),
-                           std::move(defaultGraph), parseInParallel,
-                           parseInParallelSetExplicitly);
+    auto& spec = fileSpecs.emplace_back(
+        filename, getFiletype(type, filename), std::move(defaultGraph),
+        parseInParallel, parseInParallelSetExplicitly);
+    spec.baseIri_ = std::move(baseIri);
   }
   return fileSpecs;
 };
@@ -221,6 +244,7 @@ int main(int argc, char** argv) {
   std::vector<string> filetype;
   std::vector<string> inputFile;
   std::vector<string> defaultGraphs;
+  std::vector<string> baseIris;
   std::vector<bool> parseParallel;
   std::string materializedViewsJson;
   // The file with the content of `config.settingsJson_`.
@@ -231,6 +255,7 @@ int main(int argc, char** argv) {
   // rejects a negative value right away.
   std::optional<ad_utility::NonNegative> indexRowsPerBlock;
   bool noResourceUsageLog = false;
+  std::string vocabularyOrder;
   uint32_t resourceUsageIntervalS = 1;
 
   ad_utility::ParameterToProgramOptionFactory optionFactory{
@@ -257,6 +282,14 @@ int main(int argc, char** argv) {
       "The graph IRI without angle brackets. Write `-` for the default graph. "
       "Can be omitted (then all files use the default graph), specified once "
       "(then all files use that graph), or once per file.");
+  add("base-iri", po::value(&baseIris),
+      "The initial base IRI without angle brackets, against which the "
+      "relative IRIs of the input file are resolved until the file declares "
+      "its own base IRI. It must be an absolute IRI (with a scheme like "
+      "`http:`). Write `-` for no base IRI (then relative IRIs are "
+      "kept as they are), and `file-location` for the `file:` IRI of the "
+      "input file. Can be omitted (then no file has a base IRI), specified "
+      "once (then all files use that base IRI), or once per file.");
   add("parallel-parsing,p", po::value(&parseParallel),
       "Enable or disable the parallel parser for all files (if specified once) "
       "or once per input file. Parallel parsing works for all input files "
@@ -329,6 +362,24 @@ int main(int argc, char** argv) {
       "The vocabulary implementation for strings in qlever, can be any of ",
       ad_utility::VocabularyType::getListOfValuesForIndexBuilding());
   add("vocabulary-type", po::value(&config.vocabType_), msg.c_str());
+
+  add("vocabulary-order", po::value(&vocabularyOrder),
+      "The order of the IRIs and literals in the vocabulary: `legacy` (the "
+      "default, the ICU collation of the locale from the settings file) or "
+      "`codepoint` (the same as `--codepoint-order`).");
+  add("codepoint-order", po::bool_switch(&config.codepointOrder_),
+      "Sort the IRIs and literals of the vocabulary by their Unicode "
+      "codepoints. Without this option, they are sorted by the ICU collation "
+      "of the locale from the settings file. The order affects ORDER BY, the "
+      "comparisons `<` and `>` on strings, and prefix filters like "
+      "`REGEX(?x, \"^abc\")`. With the collation order, these follow the "
+      "conventions of the locale: `a` < `A` < `b` < `B`, and prefix filters "
+      "ignore case and accents. With the codepoint order, these follow the "
+      "SPARQL standard: `A` < `B` < `a` < `b`, and prefix filters match "
+      "exactly. The codepoint order is also faster to compute and does not "
+      "depend on the version of ICU. The index records the order, and the "
+      "server uses the same order. A QLever binary built without ICU "
+      "(`QLEVER_NO_UNICODE`) supports only the codepoint order.");
 
   add("geo-point-encoding", po::value(&config.geoPointEncoding_),
       "How geo points are encoded in the IDs of the index: `z-order` (the "
@@ -442,6 +493,16 @@ int main(int argc, char** argv) {
       return EXIT_SUCCESS;
     }
     po::notify(optionsMap);
+    if (vocabularyOrder == "codepoint") {
+      config.codepointOrder_ = true;
+    } else if (!vocabularyOrder.empty() && vocabularyOrder != "legacy") {
+      throw std::runtime_error{
+          "The value of `--vocabulary-order` must be `legacy` or `codepoint`"};
+    }
+    if (vocabularyOrder == "legacy" && config.codepointOrder_) {
+      throw std::runtime_error{
+          "`--vocabulary-order legacy` contradicts `--codepoint-order`"};
+    }
   } catch (const std::exception& e) {
     std::cerr << "Error in command-line argument: " << e.what() << std::endl;
     std::cerr << boostOptions << std::endl;
@@ -467,8 +528,8 @@ int main(int argc, char** argv) {
     if (inputFile.empty() && !config.onlyAddTextIndex_) {
       inputFile.emplace_back("-");
     }
-    config.inputFiles_ = getFileSpecifications(filetype, inputFile,
-                                               defaultGraphs, parseParallel);
+    config.inputFiles_ = getFileSpecifications(
+        filetype, inputFile, defaultGraphs, parseParallel, baseIris);
     config.writeMaterializedViews_ =
         parseMaterializedViewsJson(materializedViewsJson);
     // Read the settings file, whatever its name (`ad_utility::fileToJson`

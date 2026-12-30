@@ -29,6 +29,7 @@
 #include "index/vocabulary/EncodedIriPattern.h"
 #include "util/DefaultedHash.h"
 #include "util/Executor.h"
+#include "util/UnicodeSupport.h"
 #include "util/memorySize/MemorySize.h"
 
 // Several useful functions to quickly set up an `Index` and a
@@ -162,6 +163,9 @@ struct TestIndexConfig {
   // should therefore not use the cached `getQec`, and restore the encoding.
   ad_utility::GeoPointEncoding geoPointEncoding =
       ad_utility::GeoPointEncoding::ZOrder;
+  // If true, the vocabulary is sorted by Unicode codepoints (see
+  // `IndexImpl::setCodepointOrderForIndexBuilding`).
+  bool codepointOrder = false;
   // Build the geometry store of the geo vocabulary (see
   // `GeoVocabulary::setBuildGeometryStore`).
   bool buildGeometryStore = false;
@@ -196,7 +200,7 @@ struct TestIndexConfig {
                            encodedIriPatterns, addHasWordTriples,
                            hasWordNormalization, hasWordRestrictPredicates,
                            secondaryVocabWords, numThreads, parseInParallel,
-                           additionalSettings, geoPointEncoding,
+                           additionalSettings, geoPointEncoding, codepointOrder,
                            buildGeometryStore)
   QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR_LOCAL(
       TestIndexConfig, turtleInput, loadAllPermutations, permutations,
@@ -206,7 +210,7 @@ struct TestIndexConfig {
       encodedPrefixesWithoutAngleBrackets, encodedIriPatterns,
       addHasWordTriples, hasWordNormalization, hasWordRestrictPredicates,
       secondaryVocabWords, numThreads, parseInParallel, additionalSettings,
-      geoPointEncoding, buildGeometryStore)
+      geoPointEncoding, codepointOrder, buildGeometryStore)
 };
 
 // Create a test index at the given `indexBasename` and with the given `config`.

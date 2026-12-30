@@ -17,7 +17,9 @@
 #include "backports/span.h"
 #include "engine/idTable/IdTable.h"
 #include "global/Id.h"
+#include "util/ComparisonHelpers.h"
 #include "util/InputRangeUtils.h"
+#include "util/LexicographicLess.h"
 #include "util/TransparentFunctors.h"
 #include "util/TypeTraits.h"
 #include "util/joinAlgorithms/FindUndefRanges.h"
@@ -30,7 +32,14 @@ namespace ad_utility {
 namespace joinAlgorithms::detail {
 template <typename T, typename U>
 CPP_requires(HasMinus, requires(T&& a, U&& b)(a - b));
-}
+
+// A `CompatibleRowAction` of the block-wise joins below may have a member
+// function `finishPreviousLeftRows()`, see
+// `BlockZipperJoinImpl::finishPreviousLeftRowsImpl`.
+template <typename T>
+CPP_requires(HasFinishPreviousLeftRows,
+             requires(T& t)(t.finishPreviousLeftRows()));
+}  // namespace joinAlgorithms::detail
 
 // A  function `F` fulfills `UnaryIteratorFunction` if it can be called with a
 // single argument of the `Range`'s iterator type (NOT value type).
@@ -269,15 +278,10 @@ CPP_template(typename Range1, typename Range2, typename LessThan,
 
       // Find the following ranges in `left` and `right` where the elements are
       // equal.
-      // TODO <joka921> Maybe we can pass in the equality operator for increased
-      // performance. We can also use `lessThan` directly, but then the order of
-      // the two loops above is important.
-      auto eq = [&lessThan](const auto& el1, const auto& el2) {
-        return !lessThan(el1, el2) && !lessThan(el2, el1);
-      };
-      auto endSame1 = std::find_if_not(
+      auto eq = ad_utility::makeEqualityFromLessThan(lessThan);
+      auto endSame1 = ql::ranges::find_if_not(
           it1, end1, [&](const auto& row) { return eq(row, *it2); });
-      auto endSame2 = std::find_if_not(
+      auto endSame2 = ql::ranges::find_if_not(
           it2, end2, [&](const auto& row) { return eq(*it1, row); });
       checkCancellation();
 
@@ -386,9 +390,7 @@ void gallopingJoin(
   auto endSmall = std::end(smaller);
   auto itLarge = std::begin(larger);
   auto endLarge = std::end(larger);
-  auto eq = [&lessThan](const auto& el1, const auto& el2) {
-    return !lessThan(el1, el2) && !lessThan(el2, el1);
-  };
+  auto eq = ad_utility::makeEqualityFromLessThan(lessThan);
 
   // Perform an exponential search for the element `*itS` in the range `[itL,
   // endLarge]`. Return a pair `(lower, upper)` of iterators, where the first
@@ -486,8 +488,7 @@ struct CompareAllButLastImpl {
   }
 };
 
-using CompareAllButLast =
-    CompareAllButLastImpl<decltype(ql::ranges::lexicographical_compare)>;
+using CompareAllButLast = CompareAllButLastImpl<ad_utility::LexicographicLess>;
 using CompareEqButLast = CompareAllButLastImpl<decltype(ql::ranges::equal)>;
 
 /**
@@ -935,7 +936,7 @@ struct BlockZipperJoinImplCRTP {
   // Create an equality comparison from the `lessThan` predicate.
   template <typename T1, typename T2>
   bool eq(const T1& el1, const T2& el2) {
-    return !lessThan_(el1, el2) && !lessThan_(el2, el1);
+    return ad_utility::makeEqualityFromLessThan(lessThan_)(el1, el2);
   }
 
   // Recompute the `currentEl`. It is the minimum of the last element in the
@@ -1671,8 +1672,24 @@ struct BlockZipperJoinImpl
   using Base::Base;
 
   // Implement the `finishPreviousLeftRows` customization point. All rows are
-  // already added in `addCartesianProductImpl`, so there is nothing to do.
-  void finishPreviousLeftRowsImpl() {}
+  // already added in `addCartesianProductImpl`, so the only thing to do is to
+  // pass the call on to the `compatibleRowAction_` if it has a member function
+  // `finishPreviousLeftRows`. Every `AddCombinedRowToIdTable` has one, so this
+  // applies to every join that uses it, for example the inner `Join`. Without
+  // a row filter, the call only calls `flush`, which has nothing to write,
+  // because `joinBuffers` has just flushed, so neither the result nor the cost
+  // changes. Other row actions, like the `MinusRowHandler`, are not affected.
+  //
+  // NOTE: `joinBuffers` calls this before it discards the left blocks of the
+  // current element to read the next left block, so a row action may keep a
+  // state that refers to the left blocks until this call.
+  void finishPreviousLeftRowsImpl() {
+    if constexpr (CPP_requires_ref(
+                      joinAlgorithms::detail::HasFinishPreviousLeftRows,
+                      CompatibleRowAction)) {
+      this->compatibleRowAction_.finishPreviousLeftRows();
+    }
+  }
 
   // Implement the `addCartesianProduct` customization point with the default
   // behavior.
@@ -1788,23 +1805,23 @@ struct BlockZipperJoinImplForSpecialOptionalJoin
       return;
     }
 
-    // Get allocator and number of columns from the first block.
-    // TODO<joka921> pass in a proper allocator here.
-    auto allocator = makeUnlimitedAllocator<Id>();
     AD_CORRECTNESS_CHECK(!blocksLeft.empty() && !blocksRight.empty());
 
+    // Concatenate all rows of the given blocks into a single `IdTable` and
+    // merge their local vocabs. The allocator and the number of columns are
+    // taken from the first block.
+    //
+    // NOTE: It is crucial to go through the `asStaticView` interface of
+    // `IdTableAndFirstCols`, because ALL columns have to be copied, not only
+    // the join columns (the result adder needs them).
+    //
     // TODO<joka921> This can be much more efficient, in particular it could use
     // zero copying.
-    // Concatenate all rows from blocksLeft into a single IdTable.
-
-    auto materializeBlocksAsTable = [&allocator](const auto& blocks) {
-      // Note: It is crucial that we go through the `asStaticView` interface of
-      // the `IdTableAndFirstCols` interface, because we need to copy ALL the
-      // columns, not only the join columns, because the resultAdder needs them.
-      size_t numCols =
-          blocks.front().fullBlock().template asStaticView<0>().numColumns();
-      IdTable table(numCols, allocator);
-      LocalVocab vocab{allocator};
+    auto materializeBlocksAsTable = [](const auto& blocks) {
+      const auto& firstView =
+          blocks.front().fullBlock().template asStaticView<0>();
+      IdTable table(firstView.numColumns(), firstView.getAllocator());
+      LocalVocab vocab{firstView.getAllocator()};
       // TODO<joka921> preallocate the sum of the index-range sizes.
       for (const auto& block : blocks) {
         const auto& staticView = block.fullBlock().template asStaticView<0>();

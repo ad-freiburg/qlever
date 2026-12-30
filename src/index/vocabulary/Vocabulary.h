@@ -174,9 +174,18 @@ class Vocabulary {
 
   static bool stringIsLiteral(std::string_view s);
 
+  // Return true iff the word with the given `index` is an IRI or a literal,
+  // respectively.
+  //
+  // NOTE: The words of all but the first underlying vocabulary of a split
+  // vocabulary are literals (for example, the WKT literals of a geo-split
+  // vocabulary, see `SplitVocabulary`). Their indices carry a marker bit and
+  // hence lie outside of `prefixRangesLiterals_`.
   bool isIri(IndexT index) const { return prefixRangesIris_.contain(index); }
   bool isLiteral(IndexT index) const {
-    return prefixRangesLiterals_.contain(index);
+    return prefixRangesLiterals_.contain(index) ||
+           (index.get() &
+            PolymorphicVocabulary::splitVocabularyMarkerBitMask) != 0;
   }
 
   // Return the range `[begin, end)` of the indices of the IRIs. The literals
@@ -214,8 +223,9 @@ class Vocabulary {
   template <class StringRange>
   void initializeInternalizedLangs(const StringRange& prefixes);
 
-  void setLocale(const std::string& language, const std::string& country,
-                 bool ignorePunctuation);
+  // Set the locale according to which the words are compared (see
+  // `LocaleConfig`).
+  void setLocale(const LocaleConfig& config);
 
   // _____________________________________________________________________
   const ComparatorType& getCaseComparator() const {
@@ -224,6 +234,13 @@ class Vocabulary {
 
   // Get prefix ranges for the given prefix.
   PrefixRanges prefixRanges(std::string_view prefix) const;
+
+  // Get the prefix ranges of the literals with a datatype whose content starts
+  // with `contentPrefix`. With the legacy order, the result is empty and the
+  // literals with a datatype are in the ranges of `prefixRanges` (see
+  // `TripleComponentComparatorImpl::literalWithDatatypeMarker`).
+  PrefixRanges prefixRangesOfLiteralsWithDatatype(
+      std::string_view contentPrefix) const;
 
   [[nodiscard]] const LocaleManager& getLocaleManager() const {
     return getCaseComparator().getLocaleManager();

@@ -36,6 +36,7 @@
 #include "engine/filterFacts/Canonicalizer.h"
 #include "engine/operation/Bind.h"
 #include "engine/operation/CartesianProductJoin.h"
+#include "engine/operation/ColumnStrippingHelpers.h"
 #include "engine/operation/CountAvailablePredicates.h"
 #include "engine/operation/Describe.h"
 #include "engine/operation/Distinct.h"
@@ -1762,11 +1763,13 @@ void QueryPlanner::applyFiltersIfPossible(
         auto semiJoin = isAlwaysDefined
                             ? createSemiJoinWithSubstitute(plan, filterAndSubst)
                             : std::nullopt;
+        bool isPrefiltered = ((plan.idsOfPrefilteredFilters_ >> i) & 1) != 0;
         SubtreePlan newPlan =
             semiJoin.has_value()
                 ? std::move(semiJoin.value())
                 : makeSubtreePlan<Filter>(_qec, plan._qet,
-                                          filterAndSubst.filter_.expression_);
+                                          filterAndSubst.filter_.expression_,
+                                          !isPrefiltered);
         mergeSubtreePlanIds(newPlan, newPlan, plan);
         newPlan._idsOfIncludedFilters |= (size_t(1) << i);
         newPlan.type = plan.type;
@@ -2119,6 +2122,61 @@ QueryPlanner::wrapFiltersWithoutSubstitutes(
 }
 
 // _____________________________________________________________________________
+void QueryPlanner::applyPrefiltersToIndexScans(
+    SubtreePlanVec& seeds, size_t numTripleNodes,
+    const FiltersAndOptionalSubstitutes& filters) const {
+  if (filters.empty() ||
+      !getRuntimeParameter<
+          &RuntimeParameters::enablePrefilterOnIndexScans_>()) {
+    return;
+  }
+
+  // The prefilters of all filters, computed once. Filters with a substitute (a
+  // special join) are handled by the substitute's own logic. A
+  // non-deterministic filter is only applied at the end of the group (see
+  // `applyFiltersIfPossible`), but its prefilter is still sound: it only stems
+  // from deterministic parts, e.g. `?x > 3` in `?x > 3 && RAND() < 0.5`.
+  using PrefilterVariablePair = sparqlExpression::PrefilterExprVariablePair;
+  std::vector<std::vector<PrefilterVariablePair>> prefilters;
+  uint64_t idsOfPrefilteredFilters = 0;
+  for (const auto& [i, filterAndSubst] : ::ranges::views::enumerate(filters)) {
+    const auto& expression = filterAndSubst.filter_.expression_;
+    if (!filterAndSubst.hasSubstitute()) {
+      prefilters.push_back(expression.getPrefilterExpressionForMetadata(
+          _qec->getLocalVocabContext()));
+      idsOfPrefilteredFilters |= uint64_t{1} << i;
+    } else {
+      prefilters.emplace_back();
+    }
+  }
+  if (ql::ranges::all_of(prefilters, ql::ranges::empty)) {
+    return;
+  }
+
+  // Prefilter each seed scan of the group's own triples. These have a single
+  // node id below `numTripleNodes`; the plans of nested groups have higher ids
+  // (with 64 triples there are none, and the shift would be undefined).
+  for (auto& seed : seeds) {
+    if ((numTripleNodes < 64 &&
+         seed._idsOfIncludedNodes >= (uint64_t{1} << numTripleNodes)) ||
+        dynamic_cast<const IndexScan*>(seed._qet->getRootOperation().get()) ==
+            nullptr) {
+      continue;
+    }
+    for (const auto& pairs : prefilters) {
+      auto prefiltered =
+          seed._qet->getRootOperation()
+              ->getUpdatedQueryExecutionTreeWithPrefilterApplied(pairs);
+      if (prefiltered.has_value()) {
+        seed._qet = std::move(prefiltered.value());
+      }
+    }
+    seed.idsOfPrefilteredFilters_ = idsOfPrefilteredFilters;
+    checkCancellation();
+  }
+}
+
+// _____________________________________________________________________________
 SubtreePlanMatrix QueryPlanner::fillDpTab(const QueryPlanner::TripleGraph& tg,
                                           qlm::vector<SparqlFilter> filters,
                                           TextLimitMap& textLimits,
@@ -2135,6 +2193,8 @@ SubtreePlanMatrix QueryPlanner::fillDpTab(const QueryPlanner::TripleGraph& tg,
   if (filters.size() > 64) {
     AD_THROW("At most 64 filters allowed at the moment.");
   }
+  applyPrefiltersToIndexScans(initialPlans, tg._nodeMap.size(),
+                              filtersAndOptSubstitutes);
 
   auto componentIndices = QueryGraph::computeConnectedComponents(
       initialPlans, filtersAndOptSubstitutes);
@@ -2837,17 +2897,19 @@ std::optional<SubtreePlan> QueryPlanner::createSemiJoinWithSubstitute(
   // would occur `k` times in a column, and the `SpatialJoin` would return each
   // pair of values as often as the product of their numbers of occurrences.
   //
-  // NOTE 2: Each column is stripped from a clone of `base` (see
-  // `makeTreeWithStrippedColumns`), so that each operation occurs only once in
-  // the tree (for example, with its own runtime information). If the stripping
-  // adds a `StripColumns` on top, the clone has the same cache key as `base`,
-  // so `base` is usually computed only once (not if its result is too large
-  // for the cache).
+  // NOTE 2: Each column is stripped from a clone of `base`, so that each
+  // operation occurs only once in the tree (for example, with its own runtime
+  // information). The other columns are removed by a `StripColumns` on top of
+  // the clone, and not via `makeTreeWithStrippedColumns`. That way, the clone
+  // has the same cache key as `base`, so `base` (often an expensive
+  // `SpatialJoin`) is usually computed only once (not if its result is too
+  // large for the cache).
   SubtreePlan substitute = filterAndSubst.substitute_.value();
   for (const auto* variable :
        filterAndSubst.filter_.expression_.containedVariables()) {
-    auto stripped = QueryExecutionTree::makeTreeWithStrippedColumns(
-        base->clone(), std::set<Variable>{*variable});
+    auto stripped = columnStrippingHelpers::addStripOperationIfNecessary(
+                        _qec, base->clone(), std::set<Variable>{*variable})
+                        .value();
     SubtreePlan column{QueryExecutionTree::createDistinctTree(
         stripped,
         std::array<ColumnIndex, 1>{stripped->getVariableColumn(*variable)})};

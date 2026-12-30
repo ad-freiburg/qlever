@@ -80,17 +80,10 @@ TEST(OrderByComparator, getTermKind) {
   auto kind = [&comparator](Id id) { return comparator.getTermKind(id); };
 
   EXPECT_EQ(kind(UndefId()), TermKind::Undefined);
-  AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
-      kind(Id::makeFromTripleTermIndex(TripleTermIndex::make(3))),
-      ::testing::StrEq("ORDER BY for triple terms is not supported yet"),
-      std::runtime_error);
+  EXPECT_EQ(kind(Id::makeFromTripleTermIndex(TripleTermIndex::make(3))),
+            TermKind::TripleTerm);
 
   EXPECT_EQ(kind(BlankNodeId(3)), TermKind::BlankNode);
-  auto blankNodeOfBnodeFunction = localVocabEntryFromStringRepresentation(
-      absl::StrCat(QLEVER_INTERNAL_BLANK_NODE_IRI_PREFIX, "_:un_label_0>"),
-      context);
-  EXPECT_EQ(kind(getLocalVocabId(blankNodeOfBnodeFunction)),
-            TermKind::BlankNode);
 
   EXPECT_EQ(kind(getId("<x>")), TermKind::Iri);
   auto localIri = localVocabEntryFromStringRepresentation("<a:1>", context);
@@ -124,9 +117,6 @@ TEST(OrderByComparator, compare) {
   const auto& context = qec->getLocalVocabContext();
   auto getId = makeGetId(qec->getIndex());
   auto local = ad_utility::testing::makeGetLocalVocabId();
-  auto blankNodeOfBnodeFunction = localVocabEntryFromStringRepresentation(
-      absl::StrCat(QLEVER_INTERNAL_BLANK_NODE_IRI_PREFIX, "_:un_label_0>"),
-      context);
   auto a1 = localVocabEntryFromStringRepresentation("<a:1>", context);
   auto a2 = localVocabEntryFromStringRepresentation("<a:2>", context);
   auto alx = LocalVocabEntry::literalWithoutQuotes("alx", context);
@@ -142,9 +132,7 @@ TEST(OrderByComparator, compare) {
   // can only represent multiples of 32, like `d53 + 64`.
   std::vector<std::vector<Id>> groups{
       {UndefId()},
-      // Blank nodes. Those of the `BNODE` function come first, because their
-      // datatype (`LocalVocabIndex`) is smaller.
-      {local(blankNodeOfBnodeFunction)},
+      // Blank nodes.
       {BlankNodeId(3)},
       {BlankNodeId(7)},
       // IRIs.
@@ -172,7 +160,10 @@ TEST(OrderByComparator, compare) {
       {getId("\"alpha\"")},
       {local(alx)},
       {getId("\"Beta\"")},
-      {DateId(DateYearOrDuration::parseXsdDate, "2000-01-01")}};
+      {DateId(DateYearOrDuration::parseXsdDate, "2000-01-01")},
+      // RDF 1.2 triple terms come last, ordered by their ID.
+      {Id::makeFromTripleTermIndex(TripleTermIndex::make(3))},
+      {Id::makeFromTripleTermIndex(TripleTermIndex::make(7))}};
 
   OrderByComparator comparator{context};
   auto sign = [](int i) { return (i > 0) - (i < 0); };

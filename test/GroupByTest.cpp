@@ -106,6 +106,31 @@ TEST(GroupBy, getDescriptor) {
   ASSERT_EQ(groupBy.getDescriptor(), "GroupBy on ?a");
 }
 
+// Test that the cache key contains the columns of the group-by variables in the
+// input (and not in the result, where they are always the first columns).
+TEST(GroupBy, cacheKeyContainsInputColumnsOfGroupByVariables) {
+  auto* qec = getQec();
+  qec->getQueryTreeCache().clearAll();
+  // The same table (so the same cache key) with the variables in a different
+  // order, both sorted by `?a`.
+  auto makeInput = [qec](Variable first, Variable second,
+                         ColumnIndex sortedOn) {
+    return ad_utility::makeExecutionTree<ValuesForTesting>(
+        qec, makeIdTableFromVector({{1, 7}, {2, 7}}),
+        std::vector<std::optional<Variable>>{first, second}, false,
+        std::vector<ColumnIndex>{sortedOn});
+  };
+  auto inputA = makeInput(Variable{"?a"}, Variable{"?b"}, 0);
+  auto inputB = makeInput(Variable{"?b"}, Variable{"?a"}, 1);
+  EXPECT_EQ(inputA->getCacheKey(), inputB->getCacheKey());
+  GroupBy groupByA{qec, {Variable{"?a"}}, {}, inputA};
+  GroupBy groupByB{qec, {Variable{"?a"}}, {}, inputB};
+  EXPECT_NE(groupByA.getCacheKey(), groupByB.getCacheKey());
+  EXPECT_EQ(groupByA.getResult()->idTableView(),
+            makeIdTableFromVector({{1}, {2}}));
+  EXPECT_EQ(groupByB.getResult()->idTableView(), makeIdTableFromVector({{7}}));
+}
+
 // _____________________________________________________________________________
 TEST(GroupBy, clone) {
   auto expr =
@@ -2387,15 +2412,19 @@ TEST_F(GroupByOptimizations, computeGroupByForFullIndexScan) {
 
 // _____________________________________________________________________________
 TEST_F(GroupByOptimizations, computeGroupByForFullIndexScanWithLimitAndOffset) {
-  auto V = VocabId;
+  // Rows 3 to 10 of the scan sorted by `?x` are one `<b>`, two `<c>`, and five
+  // `<x>` (see the previous test for the counts of all the subjects).
+  auto getId = makeGetId(qec->getIndex());
+  Id b = getId("<b>");
+  Id c = getId("<c>");
+  Id x = getId("<x>");
   {
     auto clone = xyzScanSortedByX->clone();
     clone->applyLimitOffset({8, 3}, false);
     GroupByImpl groupBy{qec, variablesOnlyX, aliasesCountX, std::move(clone)};
 
     auto optional = groupBy.computeGroupByForFullIndexScan();
-    EXPECT_THAT(optional,
-                optionalHasTable({{V(6), I(1)}, {V(7), I(2)}, {V(19), I(5)}}));
+    EXPECT_THAT(optional, optionalHasTable({{b, I(1)}, {c, I(2)}, {x, I(5)}}));
   }
   {
     auto clone = xyzScanSortedByX->clone();
@@ -2412,8 +2441,7 @@ TEST_F(GroupByOptimizations, computeGroupByForFullIndexScanWithLimitAndOffset) {
                         std::move(clone)};
 
     auto optional = groupBy.computeGroupByForFullIndexScan();
-    EXPECT_THAT(optional,
-                optionalHasTable({{V(6), I(0)}, {V(7), I(0)}, {V(19), I(0)}}));
+    EXPECT_THAT(optional, optionalHasTable({{b, I(0)}, {c, I(0)}, {x, I(0)}}));
   }
 }
 

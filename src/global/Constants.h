@@ -148,13 +148,6 @@ constexpr inline std::string_view internal_graph = "internal-graph";
 }  // namespace string_constants::detail
 constexpr inline std::string_view QLEVER_INTERNAL_GRAPH_IRI =
     makeQleverInternalIriConst<string_constants::detail::internal_graph>();
-namespace string_constants::detail {
-constexpr inline std::string_view blank_node_prefix = "blank-node/";
-}  // namespace string_constants::detail
-constexpr inline std::string_view QLEVER_INTERNAL_BLANK_NODE_IRI_PREFIX =
-    ad_utility::constexprStrCat<string_constants::detail::openAngle,
-                                QLEVER_INTERNAL_PREFIX_URL,
-                                string_constants::detail::blank_node_prefix>();
 
 // The prefix of the new graph IRIs that are generated when a Graph Store
 // Protocol PUT is made without specifying a graph.
@@ -210,6 +203,20 @@ constexpr inline std::string_view LANGUAGE_PREDICATE =
 constexpr inline std::string_view LANGUAGE_TAGGED_PREDICATE_PREFIX = "@";
 constexpr inline std::string_view HAS_WORD_PREDICATE =
     makeQleverInternalIriConst<constants::details::strings::hasWord>();
+
+// Internal predicates that link an RDF 1.2 triple term to its components.
+// See the storage description in `index/IndexBuilderTypes.h`.
+namespace constants::details::strings {
+constexpr inline std::string_view ttSubject{"tt-subject"};
+constexpr inline std::string_view ttPredicate{"tt-predicate"};
+constexpr inline std::string_view ttObject{"tt-object"};
+}  // namespace constants::details::strings
+constexpr inline std::string_view TRIPLE_TERM_SUBJECT_PREDICATE =
+    makeQleverInternalIriConst<constants::details::strings::ttSubject>();
+constexpr inline std::string_view TRIPLE_TERM_PREDICATE_PREDICATE =
+    makeQleverInternalIriConst<constants::details::strings::ttPredicate>();
+constexpr inline std::string_view TRIPLE_TERM_OBJECT_PREDICATE =
+    makeQleverInternalIriConst<constants::details::strings::ttObject>();
 
 // TODO<joka921> Move them to their own file, make them strings, remove
 // duplications, etc.
@@ -279,6 +286,12 @@ constexpr std::string_view SF_PREFIX = "http://www.opengis.net/ont/sf#";
 // the index configuration.
 constexpr inline std::string_view DATE_OF_INDEX_BUILD_KEY =
     "date-of-index-build";
+
+// The key under which the index configuration stores whether the vocabulary is
+// sorted by ICU collation (`true`) or by Unicode codepoints (`false`). The name
+// is historical: the codepoint order was first only used by binaries without
+// ICU (Unicode) support.
+constexpr inline std::string_view HAS_ICU_SUPPORT_KEY = "has-icu-support";
 
 // The datetime format used for the `date-of-index-build` entry in the index
 // configuration (the time when the build started), e.g.

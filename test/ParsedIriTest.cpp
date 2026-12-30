@@ -103,6 +103,19 @@ TEST(ParsedIri, ToIriString) {
             "<HTTP://A/b/./c/%7e>");
 }
 
+// Test that `iriWithoutAngleBrackets` returns the unchanged IRI reference.
+TEST(ParsedIri, IriWithoutAngleBrackets) {
+  EXPECT_EQ(ParsedIri("https://example.com/path").iriWithoutAngleBrackets(),
+            "https://example.com/path");
+  EXPECT_EQ(ParsedIri("relative/./path").iriWithoutAngleBrackets(),
+            "relative/./path");
+  EXPECT_EQ(ParsedIri("").iriWithoutAngleBrackets(), "");
+  EXPECT_EQ(ParsedIri("http://a/b/c/d;p?q")
+                .resolveIri("../g")
+                .iriWithoutAngleBrackets(),
+            "http://a/b/g");
+}
+
 // Test that `splitIriReference` splits every string into the five components
 // from RFC 3986, appendix B.
 TEST(ParsedIri, SplitIriReference) {
@@ -264,6 +277,10 @@ TEST(ParsedIri, ResolveUriSpecialCases) {
   // A base with an authority and an empty path.
   EXPECT_EQ(resolve("http://a", "g"), "http://a/g");
   EXPECT_EQ(resolve("http://a?q", ""), "http://a?q");
+  // The base is not normalized (SPARQL 1.1, section 4.1.1.2), so its dot
+  // segments are kept for an empty reference, but removed after merging.
+  EXPECT_EQ(resolve("http://a/b/../c/", ""), "http://a/b/../c/");
+  EXPECT_EQ(resolve("http://a/b/../c/", "x"), "http://a/c/x");
   // The fragment of the base is never used.
   EXPECT_EQ(resolve("http://a/b#f", ""), "http://a/b");
   EXPECT_EQ(resolve("http://a/b#f", "#g"), "http://a/b#g");

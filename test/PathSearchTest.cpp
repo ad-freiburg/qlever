@@ -54,6 +54,92 @@ TEST(PathSearchTest, constructor) {
   PathSearch p = PathSearch(qec, std::move(subtree), config);
 }
 
+// Test that the columns of the start, end, and edge property variables are part
+// of the cache key, because the cache key of the subtree doesn't determine
+// them.
+TEST(PathSearchTest, cacheKeyContainsColumnsOfSubtree) {
+  auto qec = getQec();
+  qec->getQueryTreeCache().clearAll();
+  PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
+                                 IdColumn{V(0)},
+                                 IdColumn{V(1)},
+                                 Var{"?start"},
+                                 Var{"?end"},
+                                 Var{"?edgeIndex"},
+                                 Var{"?pathIndex"},
+                                 {}};
+  // The subtrees are already sorted by the start and end column, so that no
+  // `Sort` (whose cache key would contain these columns) is added.
+  auto makePathSearch = [&qec, &config](VectorTable table, Vars vars,
+                                        std::vector<ColumnIndex> sortedOn) {
+    return PathSearch{qec,
+                      ad_utility::makeExecutionTree<ValuesForTesting>(
+                          qec, makeIdTableFromVector(table), std::move(vars),
+                          false, std::move(sortedOn)),
+                      config};
+  };
+  auto expectSameSubtreeKeyButDifferentKey = [](const PathSearch& a,
+                                                const PathSearch& b) {
+    EXPECT_EQ(a.getChildren().at(0)->getCacheKey(),
+              b.getChildren().at(0)->getCacheKey());
+    EXPECT_NE(a.getCacheKey(), b.getCacheKey());
+  };
+
+  // The same edge (so the same cache key of the subtree) in both directions.
+  auto forward = makePathSearch({{0, 1}}, {Var{"?start"}, Var{"?end"}}, {0, 1});
+  auto backward =
+      makePathSearch({{0, 1}}, {Var{"?end"}, Var{"?start"}}, {1, 0});
+  expectSameSubtreeKeyButDifferentKey(forward, backward);
+  EXPECT_EQ(forward.getResult()->idTableView().numRows(), 1);
+  EXPECT_EQ(backward.getResult()->idTableView().numRows(), 0);
+
+  // The same edge with the edge property in a different column.
+  config.edgeProperties_ = {Var{"?property"}};
+  auto propertyFirst = makePathSearch(
+      {{0, 1, 5, 6}},
+      {Var{"?start"}, Var{"?end"}, Var{"?property"}, Var{"?other"}}, {0, 1});
+  auto propertySecond = makePathSearch(
+      {{0, 1, 5, 6}},
+      {Var{"?start"}, Var{"?end"}, Var{"?other"}, Var{"?property"}}, {0, 1});
+  expectSameSubtreeKeyButDifferentKey(propertyFirst, propertySecond);
+  EXPECT_EQ(propertyFirst.getResult()->idTableView()(0, 4), V(5));
+  EXPECT_EQ(propertySecond.getResult()->idTableView()(0, 4), V(6));
+}
+
+// Test that the cache key contains the settings `cartesian_` and
+// `numPathsPerTarget_`, because they change the result.
+TEST(PathSearchTest, cacheKeyContainsCartesianAndNumPathsPerTarget) {
+  // A search with the default settings (`cartesian_` is true and
+  // `numPathsPerTarget_` is not set) over a single edge.
+  auto qec = getQec();
+  PathSearchConfiguration config{PathSearchAlgorithm::ALL_PATHS,
+                                 IdColumn{V(0)},
+                                 IdColumn{V(1)},
+                                 Var{"?start"},
+                                 Var{"?end"},
+                                 Var{"?edgeIndex"},
+                                 Var{"?pathIndex"},
+                                 {}};
+  auto getKey = [&qec](PathSearchConfiguration config) {
+    return PathSearch{qec,
+                      ad_utility::makeExecutionTree<ValuesForTesting>(
+                          qec, makeIdTableFromVector({{0, 1}}),
+                          Vars{Var{"?start"}, Var{"?end"}}),
+                      std::move(config)}
+        .getCacheKey();
+  };
+
+  // The same search with `cartesian_` set to false has a different key.
+  auto notCartesian = config;
+  notCartesian.cartesian_ = false;
+  EXPECT_NE(getKey(config), getKey(notCartesian));
+
+  // The same search with `numPathsPerTarget_` set has a different key.
+  auto onePathPerTarget = config;
+  onePathPerTarget.numPathsPerTarget_ = 1;
+  EXPECT_NE(getKey(config), getKey(onePathPerTarget));
+}
+
 TEST(PathSearchTest, emptyGraph) {
   auto sub = makeIdTableFromVector({});
   sub.setNumColumns(2);
