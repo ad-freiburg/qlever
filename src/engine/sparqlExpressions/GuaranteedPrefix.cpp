@@ -78,6 +78,74 @@ std::optional<GuaranteedPrefix> GuaranteedPrefix::fromChildOrNullopt(
 }
 
 // _____________________________________________________________________________
+PrefixCandidateRanges getPrefixCandidateRanges(const Index::Vocab& vocab,
+                                               std::string_view prefix,
+                                               bool caseInsensitive) {
+  const auto& localeManager = vocab.getLocaleManager();
+  const auto& comparator = vocab.getCaseComparator();
+  using Range = PrefixCandidateRanges::Range;
+  using C = std::decay_t<decltype(comparator)>;
+  // The range of the words of each kind that start with a given string.
+  auto literalRange = [&vocab](std::string_view s) {
+    return vocab.prefixRanges(absl::StrCat("\"", s)).ranges()[0];
+  };
+  auto literalWithDatatypeRange = [&vocab](std::string_view s) {
+    return vocab.prefixRangesOfLiteralsWithDatatype(s).ranges()[0];
+  };
+  auto literalWithLanguageTagRange = [&vocab](std::string_view s) {
+    return vocab.prefixRangesOfLiteralsWithLanguageTag(s).ranges()[0];
+  };
+  auto iriRange = [&vocab](std::string_view s) {
+    return vocab.prefixRanges(absl::StrCat("<", s)).ranges()[0];
+  };
+  auto isEmpty = [](const Range& range) { return range.first == range.second; };
+
+  // The prefixes for the words that are compared by codepoints. A case variant
+  // is only extended if a word of one of these kinds starts with it.
+  std::vector<std::string> exactPrefixes;
+  if (!caseInsensitive) {
+    exactPrefixes.emplace_back(prefix);
+  } else if (comparator.hasExactPrefixRanges('"')) {
+    exactPrefixes = LocaleManager::getCaseVariantsOfPrefix(
+        prefix, [&](std::string_view variant) {
+          return !isEmpty(literalRange(variant)) ||
+                 !isEmpty(literalWithDatatypeRange(variant)) ||
+                 !isEmpty(iriRange(variant));
+        });
+  }
+  // The prefixes for the words that are compared by collation. Because of
+  // contractions, the range of a single prefix may miss words that start
+  // with it (see `getPrefixesCoveringExtensions`).
+  auto collationPrefixes = localeManager.getPrefixesCoveringExtensions(
+      caseInsensitive
+          ? localeManager.getLongestPrefixWithCaseInvariantSortKey(prefix)
+          : prefix);
+
+  PrefixCandidateRanges result;
+  auto addRanges = [&](char firstChar, std::vector<Range>& ranges,
+                       const auto& getRange) {
+    const auto& prefixes = comparator.hasExactPrefixRanges(firstChar)
+                               ? exactPrefixes
+                               : collationPrefixes;
+    for (const auto& p : prefixes) {
+      ranges.push_back(getRange(p));
+    }
+    return !prefixes.front().empty();
+  };
+  result.restrictsLiterals_ = addRanges('"', result.literals_, literalRange);
+  if (!comparator.usesLegacyVocabularyOrder()) {
+    addRanges(C::literalWithDatatypeMarker, result.literalsWithDatatype_,
+              literalWithDatatypeRange);
+  }
+  if (comparator.usesCollationForLanguageTags()) {
+    addRanges(C::literalWithLanguageTagMarker, result.literalsWithLanguageTag_,
+              literalWithLanguageTagRange);
+  }
+  addRanges('<', result.iris_, iriRange);
+  return result;
+}
+
+// _____________________________________________________________________________
 std::optional<ExpressionResult> GuaranteedPrefix::evaluateOrNullopt(
     const SparqlExpression& expression, EvaluationContext* context,
     absl::FunctionRef<Id(Id)> evaluateOnId,
@@ -87,49 +155,37 @@ std::optional<ExpressionResult> GuaranteedPrefix::evaluateOrNullopt(
     return std::nullopt;
   }
   const auto& vocab = context->_qec.getIndex().getVocab();
-  const auto& localeManager = vocab.getLocaleManager();
   const auto& comparator = vocab.getCaseComparator();
   if (functionIsExactlyThePrefixCheck && !caseInsensitive_ &&
       comparator.hasExactPrefixRanges('"')) {
     return evaluateWithExactRanges(context, evaluateOnId);
   }
-  // The case-invariant prefix below is the one of the collation. It is not
-  // valid for the words that are compared by codepoints.
-  if (caseInsensitive_ && comparator.usesCollationForLanguageTags()) {
+  // The ranges outside of which a vocabulary entry cannot match. Most of the
+  // ranges of case variants are empty, so keep only the other ones.
+  std::call_once(rangesForRejection_->computed_, [this, &vocab]() {
+    auto ranges = getPrefixCandidateRanges(vocab, prefix_, caseInsensitive_);
+    auto& cache = *rangesForRejection_;
+    cache.restricts_ = ranges.restrictsLiterals_;
+    auto addNonEmpty = [](auto& target, const auto& source) {
+      ql::ranges::copy_if(
+          source, std::back_inserter(target),
+          [](const auto& range) { return range.first != range.second; });
+    };
+    addNonEmpty(cache.literals_, ranges.literals_);
+    addNonEmpty(cache.literals_, ranges.literalsWithDatatype_);
+    addNonEmpty(cache.literals_, ranges.literalsWithLanguageTag_);
+    addNonEmpty(cache.iris_, ranges.iris_);
+  });
+  if (!rangesForRejection_->restricts_) {
     return std::nullopt;
   }
-  std::string_view prefix =
-      caseInsensitive_
-          ? localeManager.getLongestPrefixWithCaseInvariantSortKey(prefix_)
-          : std::string_view{prefix_};
-  if (prefix.empty()) {
-    return std::nullopt;
-  }
-  // Because of contractions, the range of a single prefix may miss entries
-  // that start with it, so use the union of the ranges of all the covering
-  // prefixes (see `getPrefixesCoveringExtensions`).
-  using PrefixRanges = std::decay_t<decltype(vocab)>::PrefixRanges;
-  std::vector<PrefixRanges> literalRanges;
-  std::vector<PrefixRanges> iriRanges;
-  for (const auto& coveringPrefix :
-       localeManager.getPrefixesCoveringExtensions(prefix)) {
-    literalRanges.push_back(
-        vocab.prefixRanges(absl::StrCat("\"", coveringPrefix)));
-    // Empty unless the literals with a datatype form a block of their own.
-    literalRanges.push_back(
-        vocab.prefixRangesOfLiteralsWithDatatype(coveringPrefix));
-    // The same for the literals with a language tag.
-    literalRanges.push_back(
-        vocab.prefixRangesOfLiteralsWithLanguageTag(coveringPrefix));
-    if (irisCanMatch_) {
-      iriRanges.push_back(
-          vocab.prefixRanges(absl::StrCat("<", coveringPrefix)));
-    }
-  }
-  auto isInNone = [](const std::vector<PrefixRanges>& ranges,
-                     VocabIndex index) {
-    return ql::ranges::none_of(ranges, [index](const PrefixRanges& range) {
-      return range.contain(index);
+  const auto& literalRanges = rangesForRejection_->literals_;
+  const auto& iriRanges = rangesForRejection_->iris_;
+  using Range = PrefixCandidateRanges::Range;
+  auto isInNone = [](const std::vector<Range>& ranges, VocabIndex index) {
+    return ql::ranges::none_of(ranges, [index](const Range& range) {
+      return range.first.get() <= index.get() &&
+             index.get() < range.second.get();
     });
   };
   // All values that are not in the vocabulary (local vocab entries, encoded

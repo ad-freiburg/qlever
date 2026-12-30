@@ -249,7 +249,8 @@ TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
       << R"(<s1> <p> "ab", "ab"@en, "Ab", "AB"@en, "abc", "abc"@de, "b", "a" .
 <s2> <p> "ab"^^<t>, "abd"^^<t>, "\u00e4b", "\u00e4b"@en, "ab\"c", "ab\\" .
 <s3> <p> <ab>, <abc>, <a>, <a-b>, <b>, 12, 123, true, "12", "12"@en .
-<ab> <q> "x" . <abc> <q> "y" . <b> <q> "z" . <a> <q> "u" .)";
+<s4> <p> "aB", "\u212Ab", "\u212A"@en, "\u017Ft", <AB>, <Ab-c>, "T", "TRUE" .
+<ab> <q> "x" . <abc> <q> "y" . <b> <q> "z" . <a> <q> "u" . <AB> <q> "v" .)";
   absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
   auto tsv = ad_utility::MediaType::tsv;
   // The rows of the result of a query, sorted.
@@ -262,7 +263,8 @@ TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
   // For each filter, the form that the prefix evaluation recognizes and a
   // form that it does not recognize (and which is hence evaluated row by row).
   std::vector<std::pair<std::string, std::string>> filters;
-  for (std::string_view prefix : {"a", "ab", "abc", "A", "b", "1", "12", "t"}) {
+  for (std::string_view prefix :
+       {"a", "ab", "abc", "A", "b", "1", "12", "t", "k", "st", "tr"}) {
     for (std::string_view argument : {"?v", "STR(?v)"}) {
       for (std::string_view negation : {"", "!"}) {
         filters.emplace_back(absl::StrCat(negation, "STRSTARTS(", argument,
@@ -273,6 +275,10 @@ TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
             absl::StrCat(negation, "REGEX(", argument, ", \"^", prefix, "\")"),
             absl::StrCat(negation, "REGEX(COALESCE(", argument, "), \"^",
                          prefix, "\")"));
+        filters.emplace_back(absl::StrCat(negation, "REGEX(", argument, ", \"^",
+                                          prefix, "\", \"i\")"),
+                             absl::StrCat(negation, "REGEX(COALESCE(", argument,
+                                          "), \"^", prefix, "\", \"i\")"));
       }
     }
   }
@@ -313,7 +319,8 @@ TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
         // answered by a range search, which also matches strings that only
         // start with the prefix on the primary level of the collation.
         if (order.name_ == "legacy" &&
-            fast.find("REGEX(") != std::string::npos) {
+            fast.find("REGEX(") != std::string::npos &&
+            !ql::ends_with(fast, "\"i\")")) {
           continue;
         }
         // NOTE: With the legacy order, a negated `STRSTARTS` without `STR`

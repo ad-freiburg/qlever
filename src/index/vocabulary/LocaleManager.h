@@ -12,6 +12,8 @@
 #ifndef QLEVER_SRC_INDEX_VOCABULARY_LOCALEMANAGER_H
 #define QLEVER_SRC_INDEX_VOCABULARY_LOCALEMANAGER_H
 
+#include <absl/functional/function_ref.h>
+
 #ifndef QLEVER_NO_UNICODE
 #include <unicode/coll.h>
 #include <unicode/locid.h>
@@ -160,6 +162,54 @@ class LocaleManagerBase {
       std::string_view s, size_t prefixLength) {
     auto [numCodepoints, prefix] = ad_utility::getUTF8Prefix(s, prefixLength);
     return {numCodepoints, getCodepointSortKey(prefix)};
+  }
+
+ protected:
+  // The implementation of `getCaseVariantsOfPrefix` of the subclasses, which
+  // differ in how they compute the case variants of the first code point of a
+  // string (`variantsOfNextCodepoint`, the code point itself included, empty
+  // if the case variants are not known).
+  static std::vector<std::string> getCaseVariantsOfPrefixImpl(
+      std::string_view s,
+      absl::FunctionRef<std::vector<std::string>(std::string_view)>
+          variantsOfNextCodepoint,
+      absl::FunctionRef<bool(std::string_view)> canBeExtended,
+      size_t maxNumExtended) {
+    // The case variants of `s.substr(0, pos)` that are still extended, and
+    // the case variants of shorter prefixes that are not.
+    std::vector<std::string> extended{""};
+    std::vector<std::string> result;
+    size_t pos = 0;
+    while (pos < s.size() && !extended.empty()) {
+      auto variants = variantsOfNextCodepoint(s.substr(pos));
+      if (variants.empty() ||
+          extended.size() * variants.size() > maxNumExtended) {
+        break;
+      }
+      // Advance by the code point of `s` (its case variants can have other
+      // lengths in UTF-8).
+      size_t length = 1;
+      while (pos + length < s.size() &&
+             (static_cast<unsigned char>(s[pos + length]) & 0xC0) == 0x80) {
+        ++length;
+      }
+      pos += length;
+      std::vector<std::string> next;
+      for (const auto& prefix : extended) {
+        for (const auto& variant : variants) {
+          auto candidate = absl::StrCat(prefix, variant);
+          if (pos < s.size() && !canBeExtended(candidate)) {
+            result.push_back(std::move(candidate));
+          } else {
+            next.push_back(std::move(candidate));
+          }
+        }
+      }
+      extended = std::move(next);
+    }
+    result.insert(result.end(), std::make_move_iterator(extended.begin()),
+                  std::make_move_iterator(extended.end()));
+    return result;
   }
 };
 
@@ -521,11 +571,9 @@ class LocaleManagerICU : public LocaleManagerBase {
   // `USET_CASE_INSENSITIVE`, which contains all simple case variants (the ones
   // that RE2 matches), and possibly more.
   //
-  // TODO<#4114> With the codepoint order, `compare` is byte-wise, so the
-  // result ends before the first code point that has a case variant. This is
-  // sound, but leaves no prefix for most case-insensitive regexes. To keep
-  // them efficient, the prefix ranges of the case variants of the prefix (e.g.
-  // the upper and lower case one) would have to be used together instead.
+  // NOTE: With the codepoint order, `compare` is byte-wise, so the result ends
+  // before the first code point that has a case variant. Use
+  // `getCaseVariantsOfPrefix` there instead.
   [[nodiscard]] std::string_view getLongestPrefixWithCaseInvariantSortKey(
       std::string_view s) const {
     const auto* bytes = reinterpret_cast<const uint8_t*>(s.data());
@@ -553,6 +601,56 @@ class LocaleManagerICU : public LocaleManagerBase {
       }
     }
     return s;
+  }
+
+  // Return case variants of prefixes of the UTF-8 string `s` (strings that a
+  // prefix of `s` matches when the case is ignored, as by the `i` flag of a
+  // regex), such that every word that starts with a case variant of `s` starts
+  // with exactly one of them. For example, for "ab" return "ab", "aB", "Ab",
+  // "AB". This also holds when words are compared by codepoints, where the
+  // case variants of a prefix are spread over the whole vocabulary.
+  //
+  // The number of case variants doubles with each letter, but few of them
+  // occur in a vocabulary. A case variant is therefore only extended by the
+  // next code point of `s` if `canBeExtended` returns true for it (if no word
+  // starts with it, also none starts with one of its extensions).
+  //
+  // NOTE: If more than `maxNumExtended` case variants would have to be
+  // extended at once, the result consists of case variants of a proper prefix
+  // of `s`. If already the first code point of `s` has more case variants (or
+  // is invalid), the result is the empty string alone, which restricts
+  // nothing.
+  //
+  // NOTE: The case variants of a code point are computed via
+  // `USET_CASE_INSENSITIVE`, which contains all simple case variants (the ones
+  // that RE2 matches, e.g. also U+212A for "k"), and possibly more.
+  [[nodiscard]] static std::vector<std::string> getCaseVariantsOfPrefix(
+      std::string_view s,
+      absl::FunctionRef<bool(std::string_view)> canBeExtended,
+      size_t maxNumExtended = 64) {
+    auto variantsOfNextCodepoint =
+        [](std::string_view suffix) -> std::vector<std::string> {
+      const auto* bytes = reinterpret_cast<const uint8_t*>(suffix.data());
+      int32_t end = 0;
+      UChar32 codepoint;
+      U8_NEXT(bytes, end, static_cast<int32_t>(suffix.size()), codepoint);
+      if (codepoint < 0) {
+        return {};
+      }
+      icu::UnicodeSet set{codepoint, codepoint};
+      set.closeOver(USET_CASE_INSENSITIVE);
+      std::vector<std::string> variants;
+      for (icu::UnicodeSetIterator it{set}; it.next();) {
+        // RE2 only matches single code points as case variants.
+        if (!it.isString()) {
+          icu::UnicodeString(it.getCodepoint())
+              .toUTF8String(variants.emplace_back());
+        }
+      }
+      return variants;
+    };
+    return LocaleManagerBase::getCaseVariantsOfPrefixImpl(
+        s, variantsOfNextCodepoint, canBeExtended, maxNumExtended);
   }
 
  private:
@@ -740,6 +838,36 @@ class LocaleManagerNoICU : public LocaleManagerBase {
       return static_cast<unsigned char>(c) >= 0x80 || absl::ascii_isalpha(c);
     });
     return s.substr(0, static_cast<size_t>(end - s.begin()));
+  }
+
+  // See `LocaleManagerICU::getCaseVariantsOfPrefix`. Without ICU, only the
+  // case variants of the ASCII characters are known (those of "k" and "s"
+  // include U+212A and U+017F), so the prefix ends before the first other one.
+  [[nodiscard]] static std::vector<std::string> getCaseVariantsOfPrefix(
+      std::string_view s,
+      absl::FunctionRef<bool(std::string_view)> canBeExtended,
+      size_t maxNumExtended = 64) {
+    auto variantsOfNextCodepoint =
+        [](std::string_view suffix) -> std::vector<std::string> {
+      char c = suffix[0];
+      if (static_cast<unsigned char>(c) >= 0x80) {
+        return {};
+      }
+      if (!absl::ascii_isalpha(c)) {
+        return {std::string(1, c)};
+      }
+      char lower = absl::ascii_tolower(c);
+      std::vector<std::string> variants{std::string(1, lower),
+                                        std::string(1, absl::ascii_toupper(c))};
+      if (lower == 'k') {
+        variants.emplace_back("\xE2\x84\xAA");
+      } else if (lower == 's') {
+        variants.emplace_back("\xC5\xBF");
+      }
+      return variants;
+    };
+    return LocaleManagerBase::getCaseVariantsOfPrefixImpl(
+        s, variantsOfNextCodepoint, canBeExtended, maxNumExtended);
   }
 
   // Every byte is its own sort weight (see `getSortKey`), so the prefix range

@@ -12,11 +12,14 @@
 
 #include <absl/functional/function_ref.h>
 
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "engine/sparqlExpressions/SparqlExpression.h"
+#include "index/Index.h"
 #include "index/vocabulary/EncodedIriManager.h"
 
 namespace sparqlExpression::detail {
@@ -50,6 +53,37 @@ bool canStringOfDatatypeStartWith(Datatype datatype, std::string_view prefix);
 bool canEncodedIriStartWith(const EncodedIriManager& encodedIriManager,
                             std::string_view prefix);
 
+// The ranges of the vocabulary that together contain all words whose string
+// starts with a given prefix, for each of the four kinds of words (a range
+// can be empty, and a kind of word without a block of its own has none).
+// Depending on the order of the vocabulary, the ranges can also contain other
+// words.
+struct PrefixCandidateRanges {
+  using Range = std::pair<VocabIndex, VocabIndex>;
+  std::vector<Range> literals_;
+  std::vector<Range> literalsWithDatatype_;
+  std::vector<Range> literalsWithLanguageTag_;
+  std::vector<Range> iris_;
+  // False iff the ranges contain all literals (because the prefix is empty or
+  // because none of it can be used).
+  bool restrictsLiterals_ = false;
+};
+
+// Return the `PrefixCandidateRanges` for the `prefix`. If `caseInsensitive`,
+// they contain all words whose string starts with a case variant of the
+// prefix (as matched by the `i` flag of a regex). For words that are compared
+// by codepoints, these are the ranges of the case variants that occur in the
+// vocabulary (see `getCaseVariantsOfPrefix`), and for words that are compared
+// by collation, the ranges of the part of the prefix whose case variants all
+// lie in them (see `getLongestPrefixWithCaseInvariantSortKey`).
+//
+// NOTE: The computation needs several binary searches in the vocabulary per
+// range, and the result only depends on the index, so do not repeat it for
+// each block of an input.
+PrefixCandidateRanges getPrefixCandidateRanges(const Index::Vocab& vocab,
+                                               std::string_view prefix,
+                                               bool caseInsensitive);
+
 class GuaranteedPrefix {
  private:
   Variable variable_;
@@ -62,10 +96,23 @@ class GuaranteedPrefix {
   // The same for a literal with a datatype (like `"abc"^^<type>`).
   bool literalsWithDatatypeCanMatch_;
   // If true, the strings only start with a case variant of the prefix (for a
-  // `REGEX` with the `i` flag). The prefix is then shortened to the part whose
-  // case variants lie in the same ranges, which depends on the locale of the
-  // index (see `getLongestPrefixWithCaseInvariantSortKey`).
+  // `REGEX` with the `i` flag). The ranges of all case variants of the prefix
+  // are then used if words are compared by codepoints (see
+  // `getCaseVariantsOfPrefix`). Otherwise, the prefix is shortened to the part
+  // whose case variants lie in the same ranges, which depends on the locale of
+  // the index (see `getLongestPrefixWithCaseInvariantSortKey`).
   bool caseInsensitive_;
+  // The ranges of literals and of IRIs outside of which `evaluateOrNullopt`
+  // rejects vocabulary entries, computed on the first evaluation (see
+  // `getPrefixCandidateRanges`). Copies share them.
+  struct RangesForRejection {
+    std::once_flag computed_;
+    bool restricts_ = false;
+    std::vector<PrefixCandidateRanges::Range> literals_;
+    std::vector<PrefixCandidateRanges::Range> iris_;
+  };
+  std::shared_ptr<RangesForRejection> rangesForRejection_ =
+      std::make_shared<RangesForRejection>();
 
  public:
   // Return the `GuaranteedPrefix` for the first argument `child` of the

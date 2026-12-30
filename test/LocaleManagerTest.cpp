@@ -355,6 +355,56 @@ TEST(LocaleManager, NoICUPrefixSortKey) {
 }
 
 // _____________________________________________________________________________
+// Test that `getCaseVariantsOfPrefix` returns all case variants of a string,
+// extends only those for which the callback returns true, and falls back to a
+// shorter prefix if too many would have to be extended.
+TEST(LocaleManagerTest, getCaseVariantsOfPrefix) {
+  using ::testing::UnorderedElementsAre;
+  auto always = [](std::string_view) { return true; };
+  auto testForAllLocaleManagers = [&always](const auto& variants) {
+    EXPECT_THAT(variants("ab", always),
+                UnorderedElementsAre("ab", "aB", "Ab", "AB"));
+    EXPECT_THAT(variants("a-1", always), UnorderedElementsAre("a-1", "A-1"));
+    EXPECT_THAT(variants("", always), UnorderedElementsAre(""));
+    // The Kelvin sign U+212A is a case variant of "k", and the long s U+017F
+    // one of "s".
+    EXPECT_THAT(variants("K", always),
+                UnorderedElementsAre("k", "K", "\xe2\x84\xaa"));
+    EXPECT_THAT(variants("s", always),
+                UnorderedElementsAre("s", "S", "\xc5\xbf"));
+    // A case variant that cannot be extended is part of the result as it is.
+    auto onlyLowerCaseA = [](std::string_view s) { return s == "a"; };
+    EXPECT_THAT(variants("abc", onlyLowerCaseA),
+                UnorderedElementsAre("A", "ab", "aB"));
+    // The last code point is added without asking the callback.
+    auto never = [](std::string_view) { return false; };
+    EXPECT_THAT(variants("a", never), UnorderedElementsAre("a", "A"));
+    EXPECT_THAT(variants("ab", never), UnorderedElementsAre("a", "A"));
+  };
+  testForAllLocaleManagers([](std::string_view s, const auto& canBeExtended) {
+    return LocaleManagerICU::getCaseVariantsOfPrefix(s, canBeExtended);
+  });
+  testForAllLocaleManagers([](std::string_view s, const auto& canBeExtended) {
+    return LocaleManagerNoICU::getCaseVariantsOfPrefix(s, canBeExtended);
+  });
+
+  // With at most four case variants to extend, the third letter is not added.
+  EXPECT_THAT(LocaleManagerICU::getCaseVariantsOfPrefix("abc", always, 4),
+              UnorderedElementsAre("ab", "aB", "Ab", "AB"));
+  EXPECT_THAT(LocaleManagerICU::getCaseVariantsOfPrefix("abc", always, 1),
+              UnorderedElementsAre(""));
+  // With ICU, also the case variants of other code points are known.
+  EXPECT_THAT(
+      LocaleManagerICU::getCaseVariantsOfPrefix("\xc3\xa4x", always),
+      UnorderedElementsAre("\xc3\xa4x", "\xc3\xa4X", "\xc3\x84x", "\xc3\x84X"));
+  EXPECT_THAT(LocaleManagerNoICU::getCaseVariantsOfPrefix("x\xc3\xa4x", always),
+              UnorderedElementsAre("x", "X"));
+  // An invalid code point ends the prefix.
+  EXPECT_THAT(LocaleManagerICU::getCaseVariantsOfPrefix("a\xffz", always),
+              UnorderedElementsAre("a", "A"));
+}
+
+// _____________________________________________________________________________
 // Test that `getLongestPrefixWithCaseInvariantSortKey` ends before the first
 // code point that has a case variant with a different `PRIMARY` weight.
 TEST(LocaleManagerTest, getLongestPrefixWithCaseInvariantSortKey) {

@@ -183,7 +183,9 @@ class PrefixRegexExpression : public PrefilterExpression {
   // prefiltered, see `GuaranteedPrefix::getPrefilterExpressionForMetadata`).
   bool isNegated_;
   // If true, the values only start with a case variant of the prefix (for a
-  // `REGEX()` with the `i` flag). The prefix is then shortened via
+  // `REGEX()` with the `i` flag). The blocks of all case variants of the
+  // prefix are then kept if words are compared by codepoints (see
+  // `getCaseVariantsOfPrefix`), and otherwise the prefix is shortened via
   // `getLongestPrefixWithCaseInvariantSortKey`.
   bool caseInsensitive_;
   // If true, the expression is applied to `STR(?var)` instead of to `?var`.
