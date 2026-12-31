@@ -46,7 +46,12 @@ void PathQuery::addParameter(const SparqlTriple& triple) {
       throw PathSearchException(
           "The parameter <numPathsPerTarget> expects an integer");
     }
-    numPathsPerTarget_ = object.getInt();
+    int64_t value = object.getInt();
+    if (value < 0) {
+      throw PathSearchException(
+          "The parameter <numPathsPerTarget> must not be negative");
+    }
+    numPathsPerTarget_ = static_cast<uint64_t>(value);
   } else if (predString == "maxDepth") {
     if (!object.isInt()) {
       throw PathSearchException("The parameter <maxDepth> expects an integer");
