@@ -179,6 +179,18 @@ std::optional<ExpressionResult> GuaranteedPrefix::evaluateOrNullopt(
   if (!rangesForRejection_->restricts_) {
     return std::nullopt;
   }
+  // Without `STR()`, a function that is UNDEF for IRIs and for literals with
+  // a datatype (like `STRSTARTS`) must not be `false` for them (otherwise its
+  // negation is true, and a `BIND` yields `false` instead of no value). If the
+  // literals with a datatype do not form a block of their own (legacy order),
+  // they cannot be told from the other literals by their `Id`, so no
+  // vocabulary entry can be rejected.
+  bool literalsCanBeRejected =
+      literalsWithDatatypeCanMatch_ ||
+      !vocab.getCaseComparator().usesLegacyVocabularyOrder();
+  if (!literalsCanBeRejected && !irisCanMatch_) {
+    return std::nullopt;
+  }
   const auto& literalRanges = rangesForRejection_->literals_;
   const auto& iriRanges = rangesForRejection_->iris_;
   using Range = PrefixCandidateRanges::Range;
@@ -192,7 +204,7 @@ std::optional<ExpressionResult> GuaranteedPrefix::evaluateOrNullopt(
   // IRIs, numbers, ...) are left to `evaluateOnId`.
   auto literalsWithDatatype = vocab.prefixRangesOfLiteralsWithDatatype("");
   auto isRejected = [this, &vocab, &literalRanges, &iriRanges, &isInNone,
-                     &literalsWithDatatype](Id id) {
+                     &literalsWithDatatype, literalsCanBeRejected](Id id) {
     // TODO<RobinTF> Handle encoded IRIs more efficiently
     if (id.getDatatype() != Datatype::VocabIndex) {
       return false;
@@ -211,7 +223,7 @@ std::optional<ExpressionResult> GuaranteedPrefix::evaluateOrNullopt(
       return false;
     }
     if (vocab.isLiteral(index)) {
-      return isInNone(literalRanges, index);
+      return literalsCanBeRejected && isInNone(literalRanges, index);
     }
     return irisCanMatch_ && vocab.isIri(index) && isInNone(iriRanges, index);
   };
