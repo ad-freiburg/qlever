@@ -134,6 +134,11 @@ class SimpleStringComparatorImpl {
     return locManager_.getSortKey(s, Level::PRIMARY);
   }
 
+  // Return true iff the lower bound of a prefix search is the same for the
+  // prefix as such and for its `getSortKeyOfPrefix`. Plain strings have no
+  // closing character that a prefix lacks, so this is always the case here.
+  [[nodiscard]] static constexpr bool comparesPrefixLikeWord() { return true; }
+
   /// Obtain access to the held `LocaleManagerT`
   [[nodiscard]] const LocaleManagerT& getLocaleManager() const {
     return locManager_;
@@ -473,6 +478,13 @@ class TripleComponentComparatorImpl {
   // Return true iff IRIs are compared including their closing `>` (see
   // `legacyVocabularyOrder_`).
   [[nodiscard]] bool usesLegacyVocabularyOrder() const {
+    return legacyVocabularyOrder_;
+  }
+
+  // Return true iff the lower bound of a prefix search is the same for the
+  // prefix as such and for its `getSortKeyOfPrefix`. With the legacy order,
+  // a prefix has always been compared like a full word.
+  [[nodiscard]] bool comparesPrefixLikeWord() const {
     return legacyVocabularyOrder_;
   }
 
