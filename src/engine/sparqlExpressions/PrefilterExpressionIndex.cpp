@@ -495,7 +495,8 @@ ValueId PrefilterExpression::getValueIdFromIdOrLocalVocabEntry(
 std::unique_ptr<PrefilterExpression> PrefixRegexExpression::logicalComplement()
     const {
   return make<PrefixRegexExpression>(prefixLiteral_, !isNegated_,
-                                     caseInsensitive_, appliedToStr_);
+                                     caseInsensitive_, keepSplitOffLiterals_,
+                                     appliedToStr_);
 }
 
 //______________________________________________________________________________
@@ -507,6 +508,7 @@ bool PrefixRegexExpression::operator==(const PrefilterExpression& other) const {
   }
   return isNegated_ == otherPrefixRegex->isNegated_ &&
          caseInsensitive_ == otherPrefixRegex->caseInsensitive_ &&
+         keepSplitOffLiterals_ == otherPrefixRegex->keepSplitOffLiterals_ &&
          appliedToStr_ == otherPrefixRegex->appliedToStr_ &&
          prefixLiteral_ == otherPrefixRegex->prefixLiteral_;
 }
@@ -524,6 +526,7 @@ std::string PrefixRegexExpression::asString(
       prefixLiteral_.toStringRepresentation(),
       ".\nExpression is negated: ", isNegated_ ? "true.\n" : "false.\n",
       caseInsensitive_ ? "Case-insensitive.\n" : "",
+      keepSplitOffLiterals_ ? "Keeps split-off literals.\n" : "",
       appliedToStr_ ? "Applied to STR().\n" : "");
 }
 
@@ -650,6 +653,20 @@ BlockMetadataRanges PrefixRegexExpression::evaluateOnStr(
 
 //______________________________________________________________________________
 BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
+    const IndexImpl& index, const ValueIdSubrange& idRange,
+    BlockMetadataSpan blockRange, bool getTotalComplement) const {
+  auto result =
+      evaluateOnPrefixRanges(index, idRange, blockRange, getTotalComplement);
+  if (!keepSplitOffLiterals_) {
+    return result;
+  }
+  return detail::logicalOps::getUnionOfBlockRanges(
+      result, GreaterThanExpression(lastIdBeforeSplitOffLiterals())
+                  .evaluateImpl(index, idRange, blockRange, false));
+}
+
+//______________________________________________________________________________
+BlockMetadataRanges PrefixRegexExpression::evaluateOnPrefixRanges(
     const IndexImpl& index, const ValueIdSubrange& idRange,
     BlockMetadataSpan blockRange, bool getTotalComplement) const {
   static_assert(Datatype::LocalVocabIndex > Datatype::VocabIndex);
