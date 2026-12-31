@@ -217,6 +217,34 @@ TEST(LibQlever, prefixCheckOnSortedColumnWithWordFromUpdate) {
             "?o\n\"aba\"\n\"abz\"\n\"abc\"^^<t>\n");
 }
 
+// Test that with the legacy order of the vocabulary, `STRSTARTS` without `STR`
+// is UNDEF (and not `false`) for a literal with a datatype also when the
+// literal is not in the range of the prefix, so that its negation does not
+// hold for it and a `BIND` yields no value.
+TEST(LibQlever, strStartsIsUndefForLiteralsWithDatatypeWithLegacyOrder) {
+  std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
+  ad_utility::makeOfstream(filename)
+      << R"(<s> <p> "ab", "b", "ab"^^<t>, "b"^^<t>, "b"@en, <ab>, <b> .)";
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
+  IndexBuilderConfig c;
+  c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
+  c.baseName_ = gtestCurrentTestName();
+  c.vocabularyOrder_ = ad_utility::VocabularyOrder::Legacy;
+  Qlever::buildIndex(c);
+  EngineConfig ec{c};
+  Qlever engine{ec};
+  auto tsv = ad_utility::MediaType::tsv;
+  EXPECT_EQ(engine.query("SELECT ?o { <s> <p> ?o FILTER(!STRSTARTS(?o, \"a\")) "
+                         "} ORDER BY ?o",
+                         tsv),
+            "?o\n\"b\"\n\"b\"@en\n");
+  EXPECT_EQ(engine.query("SELECT ?o ?x { <s> <p> ?o BIND(STRSTARTS(?o, \"a\") "
+                         "AS ?x) } ORDER BY ?o",
+                         tsv),
+            "?o\t?x\n<ab>\t\n<b>\t\n\"ab\"\ttrue\n\"ab\"^^<t>\t\n\"b\"\tfalse\n"
+            "\"b\"^^<t>\t\n\"b\"@en\tfalse\n");
+}
+
 // Test that an index sorts IRIs including their closing `>` (as older versions
 // of QLever do) unless it is built with the codepoint order.
 TEST(LibQlever, iriOrderDependsOnCodepointOrder) {
@@ -322,13 +350,6 @@ TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
         if (order == VocabularyOrder::Legacy &&
             fast.find("REGEX(") != std::string::npos &&
             !ql::ends_with(fast, "\"i\")")) {
-          continue;
-        }
-        // NOTE: With the legacy order, a negated `STRSTARTS` without `STR`
-        // wrongly returns the literals with a datatype (their block cannot be
-        // told from the `Id`).
-        if (order == VocabularyOrder::Legacy &&
-            ql::starts_with(fast, "!STRSTARTS(?v")) {
           continue;
         }
         EXPECT_EQ(
