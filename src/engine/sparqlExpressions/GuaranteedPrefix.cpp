@@ -181,9 +181,10 @@ std::optional<ExpressionResult> GuaranteedPrefix::evaluateOrNullopt(
   }
   // Without `STR()`, a function that is UNDEF for IRIs and for literals with
   // a datatype (like `STRSTARTS`) must not be `false` for them (otherwise its
-  // negation is true). If the literals with a datatype do not form a block of
-  // their own (legacy order), they cannot be told from the other literals by
-  // their `Id`, so no vocabulary entry can be rejected.
+  // negation is true, and a `BIND` yields `false` instead of no value). If the
+  // literals with a datatype do not form a block of their own (legacy order),
+  // they cannot be told from the other literals by their `Id`, so no
+  // vocabulary entry can be rejected.
   bool literalsCanBeRejected =
       literalsWithDatatypeCanMatch_ ||
       !vocab.getCaseComparator().usesLegacyVocabularyOrder();
