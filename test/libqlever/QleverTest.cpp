@@ -346,13 +346,6 @@ TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
             !ql::ends_with(fast, "\"i\")")) {
           continue;
         }
-        // NOTE: With the legacy order, a negated `STRSTARTS` without `STR`
-        // wrongly returns the literals with a datatype (their block cannot be
-        // told from the `Id`).
-        if (order == VocabularyOrder::Legacy &&
-            ql::starts_with(fast, "!STRSTARTS(?v")) {
-          continue;
-        }
         EXPECT_EQ(
             rows(engine, absl::StrReplaceAll(pattern, {{"%s", fast}})),
             rows(engine, absl::StrReplaceAll(pattern, {{"%s", reference}})))
