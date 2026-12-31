@@ -1945,7 +1945,7 @@ bool IndexImpl::codepointOrderForBuilding(bool codepointOrder,
 bool IndexImpl::codepointOrderForLoading(const nlohmann::json& configuration,
                                          bool binaryHasIcu) {
   // An index is sorted either by ICU collation or by codepoints (the latter
-  // if it was built without ICU, or with `setCodepointOrderForIndexBuilding`).
+  // if it was built without ICU, or with another order than the legacy one).
   // Indexes built before this was recorded were always sorted by ICU
   // collation, hence the default of `true`. A binary with ICU can use both
   // orders, a binary without ICU only the codepoint order.
@@ -1988,7 +1988,7 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
                 << std::endl;
   }
 
-  // Indexes built without `setCodepointOrderForIndexBuilding` (and all indexes
+  // Indexes built without `setVocabularyOrderForIndexBuilding` (and all indexes
   // from before the setting existed) have the legacy order of the vocabulary
   // (see `legacyVocabularyOrder_`). The value was already checked by
   // `checkIndexFormatVersion` above.
@@ -2375,7 +2375,9 @@ void IndexImpl::readIndexBuilderSettings() {
              "changing the locale requires a complete rebuild of the index."
           << std::endl;
     }
-    codepointOrder_ = codepointOrderForBuilding(codepointOrderForIndexBuilding_,
+    bool codepointOrderRequested = vocabularyOrderForIndexBuilding_ ==
+                                   ad_utility::VocabularyOrder::Codepoint;
+    codepointOrder_ = codepointOrderForBuilding(codepointOrderRequested,
                                                 ad_utility::useICUDefault);
     if (codepointOrder_) {
       AD_LOG_INFO << "The vocabulary will be sorted by Unicode codepoints, "
@@ -2386,7 +2388,7 @@ void IndexImpl::readIndexBuilderSettings() {
     // new order. In particular, an index built without ICU and without that
     // request is sorted by codepoints in the legacy way, so that older
     // versions of QLever without ICU still load it correctly.
-    legacyVocabularyOrder_ = !codepointOrderForIndexBuilding_;
+    legacyVocabularyOrder_ = !codepointOrderRequested;
     LocaleConfig localeConfig{lang, country, ignorePunctuation, codepointOrder_,
                               legacyVocabularyOrder_};
     vocab_.setLocale(localeConfig);
