@@ -13,6 +13,7 @@
 
 #include <array>
 
+#include "backports/StartsWithAndEndsWith.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/SparqlExpressionGenerators.h"
 
@@ -183,14 +184,11 @@ std::optional<ExpressionResult> GuaranteedPrefix::evaluateOrNullopt(
   // a datatype (like `STRSTARTS`) must not be `false` for them (otherwise its
   // negation is true, and a `BIND` yields `false` instead of no value). If the
   // literals with a datatype do not form a block of their own (legacy order),
-  // they cannot be told from the other literals by their `Id`, so no
-  // vocabulary entry can be rejected.
-  bool literalsCanBeRejected =
+  // they cannot be told from the other literals by their `Id`, but only by
+  // their word, which ends with the `>` of the datatype.
+  bool datatypeIsKnownFromId =
       literalsWithDatatypeCanMatch_ ||
       !vocab.getCaseComparator().usesLegacyVocabularyOrder();
-  if (!literalsCanBeRejected && !irisCanMatch_) {
-    return std::nullopt;
-  }
   const auto& literalRanges = rangesForRejection_->literals_;
   const auto& iriRanges = rangesForRejection_->iris_;
   using Range = PrefixCandidateRanges::Range;
@@ -204,7 +202,7 @@ std::optional<ExpressionResult> GuaranteedPrefix::evaluateOrNullopt(
   // IRIs, numbers, ...) are left to `evaluateOnId`.
   auto literalsWithDatatype = vocab.prefixRangesOfLiteralsWithDatatype("");
   auto isRejected = [this, &vocab, &literalRanges, &iriRanges, &isInNone,
-                     &literalsWithDatatype, literalsCanBeRejected](Id id) {
+                     &literalsWithDatatype, datatypeIsKnownFromId](Id id) {
     // TODO<RobinTF> Handle encoded IRIs more efficiently
     if (id.getDatatype() != Datatype::VocabIndex) {
       return false;
@@ -223,7 +221,11 @@ std::optional<ExpressionResult> GuaranteedPrefix::evaluateOrNullopt(
       return false;
     }
     if (vocab.isLiteral(index)) {
-      return literalsCanBeRejected && isInNone(literalRanges, index);
+      // NOTE: Looking up the word is much cheaper than `evaluateOnId`, which
+      // is left to do for the literals with a datatype (for which the result
+      // is UNDEF).
+      return isInNone(literalRanges, index) &&
+             (datatypeIsKnownFromId || !ql::ends_with(vocab[index], '>'));
     }
     return irisCanMatch_ && vocab.isIri(index) && isInNone(iriRanges, index);
   };
@@ -242,7 +244,7 @@ std::optional<ExpressionResult> GuaranteedPrefix::evaluateOrNullopt(
 ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
     EvaluationContext* context, absl::FunctionRef<Id(Id)> evaluateOnId) const {
   const auto& vocab = context->_qec.getIndex().getVocab();
-  using Range = std::pair<VocabIndex, VocabIndex>;
+  using Range = ExactRangeBlock::Range;
   auto contains = [](const Range& range, VocabIndex index) {
     return range.first.get() <= index.get() && index.get() < range.second.get();
   };
@@ -256,43 +258,47 @@ ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
   // and `matches_` is `std::nullopt`. If the block is `exact_`, exactly the
   // entries in `matches_` start with the prefix (and it is one range),
   // otherwise each entry in `matches_` has to be checked.
-  struct Block {
-    Range block_;
-    std::optional<std::vector<Range>> matches_;
-    bool exact_ = true;
-  };
-  auto firstRange = [](const auto& prefixRanges) {
-    return prefixRanges.ranges()[0];
-  };
-  const auto& comparator = vocab.getCaseComparator();
-  std::vector<Range> matchesWithLanguageTag;
-  if (comparator.usesCollationForLanguageTags()) {
-    for (const auto& coveringPrefix :
-         vocab.getLocaleManager().getPrefixesCoveringExtensions(prefix_)) {
-      matchesWithLanguageTag.push_back(firstRange(
-          vocab.prefixRangesOfLiteralsWithLanguageTag(coveringPrefix)));
+  //
+  // NOTE: The blocks are computed only once, because this function is called
+  // for each block of a lazy input, and each range needs a binary search in
+  // the vocabulary.
+  using Block = ExactRangeBlock;
+  std::call_once(blocksForExactRanges_->computed_, [this, &vocab]() {
+    auto& cache = *blocksForExactRanges_;
+    auto firstRange = [](const auto& prefixRanges) {
+      return prefixRanges.ranges()[0];
+    };
+    const auto& comparator = vocab.getCaseComparator();
+    std::vector<Range> matchesWithLanguageTag;
+    if (comparator.usesCollationForLanguageTags()) {
+      for (const auto& coveringPrefix :
+           vocab.getLocaleManager().getPrefixesCoveringExtensions(prefix_)) {
+        matchesWithLanguageTag.push_back(firstRange(
+            vocab.prefixRangesOfLiteralsWithLanguageTag(coveringPrefix)));
+      }
+    } else {
+      matchesWithLanguageTag.push_back(
+          firstRange(vocab.prefixRangesOfLiteralsWithLanguageTag("")));
     }
-  } else {
-    matchesWithLanguageTag.push_back(
-        firstRange(vocab.prefixRangesOfLiteralsWithLanguageTag("")));
-  }
-  using Matches = std::optional<std::vector<Range>>;
-  std::array<Block, 4> blocks{
-      Block{firstRange(vocab.prefixRanges("\"")),
-            std::vector{
-                firstRange(vocab.prefixRanges(absl::StrCat("\"", prefix_)))}},
-      Block{firstRange(vocab.prefixRangesOfLiteralsWithDatatype("")),
-            literalsWithDatatypeCanMatch_
-                ? Matches{{firstRange(
-                      vocab.prefixRangesOfLiteralsWithDatatype(prefix_))}}
-                : std::nullopt},
-      Block{firstRange(vocab.prefixRangesOfLiteralsWithLanguageTag("")),
-            std::move(matchesWithLanguageTag),
-            !comparator.usesCollationForLanguageTags()},
-      Block{vocab.getRangeOfIris(),
-            irisCanMatch_ ? Matches{{firstRange(vocab.prefixRanges(
-                                absl::StrCat("<", prefix_)))}}
-                          : std::nullopt}};
+    using Matches = std::optional<std::vector<Range>>;
+    cache.blocks_ = std::array<Block, 4>{
+        Block{firstRange(vocab.prefixRanges("\"")),
+              std::vector{
+                  firstRange(vocab.prefixRanges(absl::StrCat("\"", prefix_)))}},
+        Block{firstRange(vocab.prefixRangesOfLiteralsWithDatatype("")),
+              literalsWithDatatypeCanMatch_
+                  ? Matches{{firstRange(
+                        vocab.prefixRangesOfLiteralsWithDatatype(prefix_))}}
+                  : std::nullopt},
+        Block{firstRange(vocab.prefixRangesOfLiteralsWithLanguageTag("")),
+              std::move(matchesWithLanguageTag),
+              !comparator.usesCollationForLanguageTags()},
+        Block{vocab.getRangeOfIris(),
+              irisCanMatch_ ? Matches{{firstRange(vocab.prefixRanges(
+                                  absl::StrCat("<", prefix_)))}}
+                            : std::nullopt}};
+  });
+  const auto& blocks = blocksForExactRanges_->blocks_;
 
   // If the input is sorted by the variable and all its values are from
   // consecutive exact blocks for which the function is `true` or `false`, the
@@ -442,8 +448,9 @@ ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
 
 // _____________________________________________________________________________
 std::vector<PrefilterExprVariablePair>
-GuaranteedPrefix::getPrefilterExpressionForMetadata(bool isNegated) const {
-  if (isNegated) {
+GuaranteedPrefix::getPrefilterExpressionForMetadata(
+    bool isNegated, bool canSkipBlocksForNegation) const {
+  if (isNegated && !canSkipBlocksForNegation) {
     return {};
   }
   std::vector<PrefilterExprVariablePair> prefilterVec;
