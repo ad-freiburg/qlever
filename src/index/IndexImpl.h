@@ -42,6 +42,7 @@
 #include "index/TextMetaData.h"
 #include "index/TextScoring.h"
 #include "index/VocabularyMerger.h"
+#include "index/VocabularyOrder.h"
 #include "index/compressedRelationWriter/CompressedRelationWriter.h"
 #include "index/vocabulary/EncodedIriManager.h"
 #include "index/vocabulary/EncodedIriPattern.h"
@@ -281,23 +282,23 @@ class IndexImpl {
   // `LocaleManagerICU`).
   //
   // NOTE: During the index build, this is set from
-  // `codepointOrderForIndexBuilding_`. When an index is loaded, it is taken
+  // `vocabularyOrderForIndexBuilding_`. When an index is loaded, it is taken
   // from its configuration (see `codepointOrderForBuilding` and
   // `codepointOrderForLoading`). A binary without ICU always uses the
   // codepoint order.
   bool codepointOrder_ = !ad_utility::useICUDefault;
 
-  // The setting for `codepointOrder_` that was requested for the index build
-  // (only relevant during index building, see
-  // `setCodepointOrderForIndexBuilding`).
-  bool codepointOrderForIndexBuilding_ = false;
+  // The order of the vocabulary that was requested for the index build (only
+  // relevant during index building, see `setVocabularyOrderForIndexBuilding`).
+  ad_utility::VocabularyOrder vocabularyOrderForIndexBuilding_{
+      ad_utility::VocabularyOrder::Legacy};
 
   // If true, the vocabulary has the legacy order (see
   // `qlever::vocabularyOrderSetting`): IRIs are compared including their
   // closing `>`, and literals with a datatype are sorted among the other
   // literals (see `TripleComponentComparatorImpl`). A new index has this order
-  // unless the codepoint order was requested for it (see
-  // `setCodepointOrderForIndexBuilding`). An index is loaded with it iff its
+  // unless another order was requested for it (see
+  // `setVocabularyOrderForIndexBuilding`). An index is loaded with it iff its
   // critical setting `qlever::vocabularyOrderSetting` has the legacy value
   // (which includes an index without the setting).
   bool legacyVocabularyOrder_ = true;
@@ -545,11 +546,11 @@ class IndexImpl {
     geoPointEncodingForIndexBuilding_ = encoding;
   }
 
-  // Sort the vocabulary by the Unicode codepoints of the words instead of by
-  // the ICU collation of the locale (see `codepointOrder_`). Without ICU, the
-  // codepoint order is always used, so `false` has no effect then.
-  void setCodepointOrderForIndexBuilding(bool codepointOrder) {
-    codepointOrderForIndexBuilding_ = codepointOrder;
+  // Set the order of the vocabulary of the index that is built (see
+  // `codepointOrder_` and `legacyVocabularyOrder_`). Without ICU, strings are
+  // always compared by codepoints, also with the legacy order.
+  void setVocabularyOrderForIndexBuilding(ad_utility::VocabularyOrder order) {
+    vocabularyOrderForIndexBuilding_ = order;
   }
 
   // Return whether an index that is built with the requested `codepointOrder`

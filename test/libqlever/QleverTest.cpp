@@ -144,7 +144,7 @@ TEST(LibQlever, buildIndexAndRunQuery) {
 #endif
 }
 
-// Test that queries on an index built with `codepointOrder_` sort and filter
+// Test that queries on an index built with the codepoint order sort and filter
 // strings by their Unicode codepoints.
 TEST(LibQlever, codepointOrder) {
   // Four literals with the codepoint order "B" < "Z" < "a" < "b" (with the ICU
@@ -157,7 +157,7 @@ TEST(LibQlever, codepointOrder) {
   IndexBuilderConfig c;
   c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
   c.baseName_ = "LibQlever.codepointOrder";
-  c.codepointOrder_ = true;
+  c.vocabularyOrder_ = ad_utility::VocabularyOrder::Codepoint;
   Qlever::buildIndex(c);
   EngineConfig ec{c};
   Qlever engine{ec};
@@ -185,7 +185,7 @@ TEST(LibQlever, codepointOrder) {
 }
 
 // Test that an index sorts IRIs including their closing `>` (as older versions
-// of QLever do) unless it is built with `codepointOrder_`.
+// of QLever do) unless it is built with the codepoint order.
 TEST(LibQlever, iriOrderDependsOnCodepointOrder) {
   std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
   ad_utility::makeOfstream(filename) << "<s> <p> <x/a>, <x/a-b> .";
@@ -196,7 +196,8 @@ TEST(LibQlever, iriOrderDependsOnCodepointOrder) {
     IndexBuilderConfig c;
     c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
     c.baseName_ = absl::StrCat(gtestCurrentTestName(), codepointOrder);
-    c.codepointOrder_ = codepointOrder;
+    c.vocabularyOrder_ = codepointOrder ? ad_utility::VocabularyOrder::Codepoint
+                                        : ad_utility::VocabularyOrder::Legacy;
     Qlever::buildIndex(c);
     EngineConfig ec{c};
     Qlever engine{ec};
