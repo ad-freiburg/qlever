@@ -607,7 +607,7 @@ TEST(RegexExpression, prefixRegexInsideAggregate) {
   const auto* child = aggregate->children()[0].get();
   ASSERT_TRUE(child->isInsideAggregate());
 
-  TestContext ctx;
+  TestContext ctx{true};
   ctx.context._groupedVariables = {Variable{"?vocab"}};
   ctx.context._isPartOfGroupBy = true;
   auto T = Id::makeFromBool(true);
