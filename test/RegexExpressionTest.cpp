@@ -668,14 +668,12 @@ TEST(RegexExpression, getEstimatesForFilterExpression) {
       generalExpression->getEstimatesForFilterExpression(10000, Variable{"?a"}),
       hasEstimate(10, 10010));
 
-  // The same regex on `STR(?a)` falls back to the default estimates, so that
-  // the query planner does not evaluate it early on many rows (no blocks of an
-  // index scan are skipped for it).
+  // The same holds for such a regex on `STR(?a)`.
   auto generalStrExpression =
       makeRegexExpression("?a", "^abc.*d", std::nullopt, true);
   EXPECT_THAT(generalStrExpression->getEstimatesForFilterExpression(
                   10000, Variable{"?a"}),
-              hasEstimate(10000, 10000));
+              hasEstimate(10, 10010));
 
   // Constant flags are merged into the regex before the prefix is derived, so a
   // prefix regex with flags is prefiltered (and estimated) as well.

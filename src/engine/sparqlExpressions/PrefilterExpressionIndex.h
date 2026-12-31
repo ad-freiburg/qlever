@@ -215,13 +215,14 @@ class PrefixRegexExpression : public PrefilterExpression {
                                    bool getTotalComplement) const override;
 
   // The implementation of `evaluateImpl` for an expression on `STR(?var)`
-  // with the given `prefix`, for a vocabulary in which the range of a prefix
-  // contains exactly the words that start with it. Keep the blocks that can
-  // contain a word from the range of the prefix among the literals without a
-  // datatype, the literals with a datatype, or the IRIs, and all blocks with
-  // values of which the string cannot be judged by their `Id`.
+  // with the given `prefix`. Keep the blocks that can contain a word from one
+  // of the ranges of the prefix (among the literals and among the IRIs), and
+  // all blocks with values of which the string cannot be judged by their
+  // `Id`. The ranges contain all words that start with the prefix (with an
+  // order by collation also others, which only costs time).
   static BlockMetadataRanges evaluateOnStr(const IndexImpl& index,
                                            std::string_view prefix,
+                                           bool caseInsensitive,
                                            const ValueIdSubrange& idRange,
                                            BlockMetadataSpan blockRange);
 };

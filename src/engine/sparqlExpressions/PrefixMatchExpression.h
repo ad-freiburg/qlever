@@ -51,6 +51,8 @@ class PrefixMatchExpression : public SparqlExpression {
   PrefixMatchExpression(const PrefixMatchExpression&) = delete;
   PrefixMatchExpression& operator=(const PrefixMatchExpression&) = delete;
 
+  const std::string& prefix() const { return prefix_; }
+
   std::vector<PrefilterExprVariablePair> getPrefilterExpressionForMetadata(
       const LocalVocabContext& context, bool isNegated) const override;
 

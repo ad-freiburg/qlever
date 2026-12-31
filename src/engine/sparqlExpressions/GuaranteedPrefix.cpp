@@ -275,13 +275,6 @@ ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
   bool encodedIrisCanMatch = canEncodedIriStartWith(
       context->_qec.getIndex().encodedIriManager(), prefix_);
   auto evaluate = [&](Id id) {
-    // Inside of `STR()`, values of some datatypes can be told not to start
-    // with the prefix without computing their string.
-    if (childIsStrExpression_ &&
-        (!canStringOfDatatypeStartWith(id.getDatatype(), prefix_) ||
-         (id.getDatatype() == Datatype::EncodedVal && !encodedIrisCanMatch))) {
-      return Id::makeFromBool(false);
-    }
     if (id.getDatatype() == Datatype::VocabIndex) {
       auto index = id.getVocabIndex();
       for (const auto& block : blocks) {
@@ -291,6 +284,14 @@ ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
                      : Id::makeUndefined();
         }
       }
+      return evaluateOnId(id);
+    }
+    // Inside of `STR()`, values of some datatypes can be told not to start
+    // with the prefix without computing their string.
+    if (childIsStrExpression_ &&
+        (!canStringOfDatatypeStartWith(id.getDatatype(), prefix_) ||
+         (id.getDatatype() == Datatype::EncodedVal && !encodedIrisCanMatch))) {
+      return Id::makeFromBool(false);
     }
     return evaluateOnId(id);
   };

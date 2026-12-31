@@ -234,9 +234,19 @@ class RegexExpression : public RegexExpressionBase {
 
   std::vector<PrefilterExprVariablePair> getPrefilterExpressionForMetadata(
       const LocalVocabContext& context, bool isNegated) const override {
+    // NOTE: On `STR(?var)`, the range search has no prefilter. The one from
+    // below is used instead, which keeps all blocks with values from the
+    // ranges of the range search, provided that both use the same prefix
+    // (they differ for a regex like `^a{2}`).
     if (legacyPrefixMatch_ && context.hasLegacyVocabularyOrder()) {
-      return legacyPrefixMatch_->getPrefilterExpressionForMetadata(context,
-                                                                   isNegated);
+      const GuaranteedPrefix& prefix = prefixInfo_.value().prefix_;
+      if (!prefix.childIsStrExpression()) {
+        return legacyPrefixMatch_->getPrefilterExpressionForMetadata(context,
+                                                                     isNegated);
+      }
+      if (prefix.prefix() != legacyPrefixMatch_->prefix()) {
+        return {};
+      }
     }
     if (!prefixInfo_.has_value()) {
       return {};
@@ -262,11 +272,9 @@ class RegexExpression : public RegexExpressionBase {
     }
     // NOTE: A small size estimate makes the query planner evaluate the filter
     // early, on many rows. Only use it if the blocks of an index scan can be
-    // skipped for the prefix, which is not the case for `STR(?var)` and (with
-    // the codepoint order) for a case-insensitive regex.
-    if (!prefixInfo_.has_value() ||
-        prefixInfo_->prefix_.childIsStrExpression() ||
-        prefixInfo_->prefix_.isCaseInsensitive()) {
+    // skipped for the prefix, which is not the case for a case-insensitive
+    // regex with the codepoint order.
+    if (!prefixInfo_.has_value() || prefixInfo_->prefix_.isCaseInsensitive()) {
       return RegexExpressionBase::getEstimatesForFilterExpression(
           inputSize, firstSortedVariable);
     }
