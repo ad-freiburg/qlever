@@ -196,7 +196,7 @@ TEST(LibQlever, prefixCheckOnSortedColumnWithWordFromUpdate) {
   IndexBuilderConfig c;
   c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
   c.baseName_ = std::string{gtestCurrentTestName()};
-  c.codepointOrder_ = true;
+  c.vocabularyOrder_ = ad_utility::VocabularyOrder::Codepoint;
   Qlever::buildIndex(c);
   EngineConfig ec{c};
   ec.persistUpdates_ = false;
