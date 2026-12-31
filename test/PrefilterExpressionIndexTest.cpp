@@ -1762,7 +1762,7 @@ TEST_F(PrefilterExpressionOnMetadataTest, testPrefixRegexOnStrWithEncodedIris) {
                   std::string_view prefix, bool caseInsensitive = false) {
     std::vector<std::string> result;
     for (const auto& block :
-         toVec(prefixRegex(L(prefix), false, caseInsensitive, true)
+         toVec(prefixRegex(L(prefix), false, caseInsensitive, false, true)
                    ->evaluate(qec->getIndex().getImpl(), blocks, 2))) {
       auto it = ql::ranges::find(blocks, block);
       result.push_back(numbers.at(
