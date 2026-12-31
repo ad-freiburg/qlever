@@ -676,20 +676,12 @@ TEST(RegexExpression, getEstimatesForFilterExpression) {
               hasEstimate(10, 10010));
 
   // Constant flags are merged into the regex before the prefix is derived, so a
-  // prefix regex with flags is prefiltered (and estimated) as well.
-  for (const char* flags : {"", "s", "U", "sU"}) {
+  // prefix regex with flags is prefiltered (and estimated) as well, also if it
+  // is case-insensitive.
+  for (const char* flags : {"", "s", "U", "i", "isU"}) {
     auto withFlags = makeRegexExpression("?a", "^abc", flags);
     EXPECT_THAT(withFlags->getEstimatesForFilterExpression(10000, std::nullopt),
                 hasEstimate(10, 10010))
-        << "flags: \"" << flags << "\"";
-  }
-  // A case-insensitive prefix regex falls back to the default estimates, so
-  // that the query planner does not evaluate it early on many rows (with the
-  // codepoint order, no blocks of an index scan are skipped for it).
-  for (const char* flags : {"i", "isU"}) {
-    auto withFlags = makeRegexExpression("?a", "^abc", flags);
-    EXPECT_THAT(withFlags->getEstimatesForFilterExpression(10000, std::nullopt),
-                hasEstimate(10000, 10000))
         << "flags: \"" << flags << "\"";
   }
   // With the `m` flag, `^` also matches after a newline, so no prefix can be
