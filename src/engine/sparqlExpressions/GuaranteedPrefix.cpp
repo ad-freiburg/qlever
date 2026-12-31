@@ -13,6 +13,7 @@
 
 #include <array>
 
+#include "backports/StartsWithAndEndsWith.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/SparqlExpressionGenerators.h"
 
@@ -130,14 +131,11 @@ std::optional<ExpressionResult> GuaranteedPrefix::evaluateOrNullopt(
   // a datatype (like `STRSTARTS`) must not be `false` for them (otherwise its
   // negation is true, and a `BIND` yields `false` instead of no value). If the
   // literals with a datatype do not form a block of their own (legacy order),
-  // they cannot be told from the other literals by their `Id`, so no
-  // vocabulary entry can be rejected.
-  bool literalsCanBeRejected =
+  // they cannot be told from the other literals by their `Id`, but only by
+  // their word, which ends with the `>` of the datatype.
+  bool datatypeIsKnownFromId =
       literalsWithDatatypeCanMatch_ ||
       !vocab.getCaseComparator().usesLegacyVocabularyOrder();
-  if (!literalsCanBeRejected && !irisCanMatch_) {
-    return std::nullopt;
-  }
   auto isInNone = [](const std::vector<PrefixRanges>& ranges,
                      VocabIndex index) {
     return ql::ranges::none_of(ranges, [index](const PrefixRanges& range) {
@@ -148,7 +146,7 @@ std::optional<ExpressionResult> GuaranteedPrefix::evaluateOrNullopt(
   // IRIs, numbers, ...) are left to `evaluateOnId`.
   auto literalsWithDatatype = vocab.prefixRangesOfLiteralsWithDatatype("");
   auto isRejected = [this, &vocab, &literalRanges, &iriRanges, &isInNone,
-                     &literalsWithDatatype, literalsCanBeRejected](Id id) {
+                     &literalsWithDatatype, datatypeIsKnownFromId](Id id) {
     // TODO<RobinTF> Handle encoded IRIs more efficiently
     if (id.getDatatype() != Datatype::VocabIndex) {
       return false;
@@ -167,7 +165,11 @@ std::optional<ExpressionResult> GuaranteedPrefix::evaluateOrNullopt(
       return false;
     }
     if (vocab.isLiteral(index)) {
-      return literalsCanBeRejected && isInNone(literalRanges, index);
+      // NOTE: Looking up the word is much cheaper than `evaluateOnId`, which
+      // is left to do for the literals with a datatype (for which the result
+      // is UNDEF).
+      return isInNone(literalRanges, index) &&
+             (datatypeIsKnownFromId || !ql::ends_with(vocab[index], '>'));
     }
     return irisCanMatch_ && vocab.isIri(index) && isInNone(iriRanges, index);
   };
