@@ -186,14 +186,21 @@ class PrefixRegexExpression : public PrefilterExpression {
   // `REGEX()` with the `i` flag). The prefix is then shortened via
   // `getLongestPrefixWithCaseInvariantSortKey`.
   bool caseInsensitive_;
+  // If true, all blocks with literals that a split vocabulary keeps apart
+  // (for example, the WKT literals of a geo-split vocabulary) are kept. This
+  // is needed for a `REGEX()`, which also matches the content of literals
+  // with a datatype. The ranges of the prefix do not cover these literals.
+  bool keepSplitOffLiterals_;
 
  public:
   explicit PrefixRegexExpression(const TripleComponent::Literal& prefixLiteral,
                                  bool isNegated = false,
-                                 bool caseInsensitive = false)
+                                 bool caseInsensitive = false,
+                                 bool keepSplitOffLiterals = false)
       : prefixLiteral_(prefixLiteral),
         isNegated_(isNegated),
-        caseInsensitive_(caseInsensitive) {}
+        caseInsensitive_(caseInsensitive),
+        keepSplitOffLiterals_(keepSplitOffLiterals) {}
 
   std::unique_ptr<PrefilterExpression> logicalComplement() const override;
   bool operator==(const PrefilterExpression& other) const override;
@@ -205,6 +212,13 @@ class PrefixRegexExpression : public PrefilterExpression {
                                    const ValueIdSubrange& idRange,
                                    BlockMetadataSpan blockRange,
                                    bool getTotalComplement) const override;
+
+  // The implementation of `evaluateImpl` without the blocks that are kept
+  // because of `keepSplitOffLiterals_`.
+  BlockMetadataRanges evaluateOnPrefixRanges(const IndexImpl& index,
+                                             const ValueIdSubrange& idRange,
+                                             BlockMetadataSpan blockRange,
+                                             bool getTotalComplement) const;
 };
 
 // Helper struct for a compact class implementation regarding the logical
@@ -378,6 +392,9 @@ class RelationalExpression : public PrefilterExpression {
   // If `getTotalComplement` is set to `true`, this method returns
   // the total complement over all datatype `ValueId`s from the
   // provided `CompressedBlockMetadata` values.
+  // Declare `PrefixRegexExpression` as a friend because its `evaluateImpl`
+  // requires access to the `evaluateImpl` declared here.
+  friend class PrefixRegexExpression;
   BlockMetadataRanges evaluateImpl(const IndexImpl& index,
                                    const ValueIdSubrange& idRange,
                                    BlockMetadataSpan blockRange,

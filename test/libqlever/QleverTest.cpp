@@ -361,6 +361,54 @@ TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
   }
 }
 
+// Test that a `REGEX` with a prefix also finds the literals that a split
+// vocabulary keeps apart (here the WKT literals of a geo-split vocabulary),
+// with blocks so tiny that the filter can skip blocks.
+TEST(LibQlever, prefixRegexOnSplitOffLiterals) {
+  std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
+  {
+    auto file = ad_utility::makeOfstream(filename);
+    file << "@prefix geo: <http://www.opengis.net/ont/geosparql#> .\n";
+    for (size_t i = 0; i < 8; ++i) {
+      file << "<s" << i << "> <p> \"LINESTRING(" << i
+           << " 1, 2 2)\"^^geo:wktLiteral, "
+           << "\"POLYGON((" << i << " 0, 1 1, 0 1, " << i
+           << " 0))\"^^geo:wktLiteral, \"LINESTRING" << i << "\", \"abc" << i
+           << "\" .\n";
+    }
+  }
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
+  auto tsv = ad_utility::MediaType::tsv;
+  using ad_utility::VocabularyOrder;
+  for (const auto& order :
+       {VocabularyOrder::Legacy, VocabularyOrder::Codepoint}) {
+    IndexBuilderConfig c;
+    c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
+    c.baseName_ = absl::StrCat(gtestCurrentTestName(), order.toString());
+    c.vocabularyOrder_ = order;
+    c.vocabType_ = ad_utility::VocabularyType{
+        ad_utility::VocabularyType::Enum::OnDiskCompressedGeoSplit};
+    c.indexRowsPerBlock_ = 2;
+    Qlever::buildIndex(c);
+    EngineConfig ec{c};
+    Qlever engine{ec};
+    auto count = [&](std::string_view filter) {
+      return engine.query(
+          absl::StrCat("SELECT (COUNT(*) AS ?c) { ?s <p> ?o FILTER(", filter,
+                       ") }"),
+          tsv);
+    };
+    EXPECT_EQ(count("REGEX(?o, \"^LINESTRING.\")"), "?c\n16\n")
+        << order.toString();
+    EXPECT_EQ(count("REGEX(?o, \"^POLYGON.*0\")"), "?c\n8\n")
+        << order.toString();
+    EXPECT_EQ(count("REGEX(?o, \"^polygon\", \"i\")"), "?c\n8\n")
+        << order.toString();
+    EXPECT_EQ(count("!REGEX(?o, \"^LINESTRING.\")"), "?c\n16\n")
+        << order.toString();
+  }
+}
+
 // _____________________________________________________________________________
 TEST(LibQlever, buildIndexWithAnExistingGlobalThreadPool) {
   // The global thread pool is created on its first use and cannot be resized
