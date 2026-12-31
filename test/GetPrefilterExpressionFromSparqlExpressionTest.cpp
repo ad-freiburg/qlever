@@ -643,13 +643,18 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   evalAndEqualityCheck(regexSparql(strSprql(varX), L("\"^Bob\"")),
                        pr(prefixRegex(L("\"Bob\""), false, false, true), varX));
   evalAndEqualityCheck(strStartsSprql(strSprql(L("\"\"")), L("\"Bob\"")));
-  // A negated `REGEX` or `STRSTARTS` is not prefiltered at all: the range of
-  // the prefix is computed on the PRIMARY level of the collation and hence also
-  // contains values that do not start with the prefix (e.g. "ÄBC" for the
-  // prefix "abc"). Those values satisfy the negated expression, so their blocks
-  // must not be dropped. See
+  // A negated `REGEX` with more than a prefix is not prefiltered at all: the
+  // range of the prefix is computed on the PRIMARY level of the collation and
+  // hence also contains values that do not start with the prefix (e.g. "ÄBC"
+  // for the prefix "abc"). Those values satisfy the negated expression, so
+  // their blocks must not be dropped. See
   // `GuaranteedPrefix::getPrefilterExpressionForMetadata`.
-  evalAndEqualityCheck(notSprqlExpr(strStartsSprql(varX, L("\"de\""))));
+  //
+  // NOTE: Do not expect the same for the negated `STRSTARTS`. With the legacy
+  // order of the vocabulary (as here), it is prefiltered by the inexact range
+  // as it has always been done.
+  evalAndEqualityCheck(notSprqlExpr(strStartsSprql(varX, L("\"de\""))),
+                       pr(notExpr(prefixRegex(L("\"de\""))), varX));
   evalAndEqualityCheck(notSprqlExpr(regexSparql(varX, L("\"^prefix[0-9]\""))));
   evalAndEqualityCheck(notSprqlExpr(regexSparql(varX, L("\"^prefix\""))));
   // NOTE: With the legacy order of the vocabulary, a regex that is just
