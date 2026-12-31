@@ -1728,6 +1728,74 @@ TEST_F(PrefilterExpressionOnMetadataTest, testPrefixRegexWithContractions) {
 }
 
 //______________________________________________________________________________
+// Test that the prefilter of a prefix check on `STR(?var)` keeps exactly the
+// blocks with IRIs encoded in the `Id` that start with the prefix (see
+// `getEncodedIriPrefixRanges`).
+TEST_F(PrefilterExpressionOnMetadataTest, testPrefixRegexOnStrWithEncodedIris) {
+  ad_utility::testing::TestIndexConfig config{
+      "<http://ex/1> <http://ex/0> \"a\" ."};
+  config.encodedPrefixesWithoutAngleBrackets =
+      std::vector<std::string>{"http://ex/"};
+  auto* qec = ad_utility::testing::getQec(std::move(config));
+  const auto& manager = qec->getIndex().encodedIriManager();
+  // The numbers of the IRIs, in the order of their `Id`s.
+  std::vector<std::string> numbers{"1",   "10", "12", "120",
+                                   "129", "13", "2",  "21"};
+  std::vector<Id> ids;
+  for (const auto& number : numbers) {
+    ids.push_back(
+        manager.encode(absl::StrCat("<http://ex/", number, ">")).value());
+  }
+  ASSERT_TRUE(ql::ranges::is_sorted(ids));
+
+  // Return the numbers of the first IRIs of the `blocks` that the prefilter
+  // for the `prefix` keeps.
+  auto kept = [&](const std::vector<CompressedBlockMetadata>& blocks,
+                  std::string_view prefix, bool caseInsensitive = false) {
+    std::vector<std::string> result;
+    for (const auto& block :
+         toVec(prefixRegex(L(prefix), false, caseInsensitive, true)
+                   ->evaluate(qec->getIndex().getImpl(), blocks, 2))) {
+      auto it = ql::ranges::find(blocks, block);
+      result.push_back(numbers.at(
+          ql::ranges::find(ids, it->firstTriple_.col2Id_) - ids.begin()));
+    }
+    return result;
+  };
+  using ::testing::ElementsAre;
+  using ::testing::ElementsAreArray;
+
+  // One block per IRI.
+  std::vector<CompressedBlockMetadata> single;
+  for (Id id : ids) {
+    single.push_back(makeBlock(id, id));
+  }
+  EXPECT_THAT(kept(single, "http://ex/12"), ElementsAre("12", "120", "129"));
+  EXPECT_THAT(kept(single, "http://ex/1"),
+              ElementsAre("1", "10", "12", "120", "129", "13"));
+  EXPECT_THAT(kept(single, "http://ex/2"), ElementsAre("2", "21"));
+  EXPECT_THAT(kept(single, "http://ex/"), ElementsAreArray(numbers));
+  EXPECT_THAT(kept(single, "http://e"), ElementsAreArray(numbers));
+  EXPECT_THAT(kept(single, "http://ex/3"), ElementsAre());
+  EXPECT_THAT(kept(single, "http://ex/1a"), ElementsAre());
+  EXPECT_THAT(kept(single, "http://other/1"), ElementsAre());
+  EXPECT_THAT(kept(single, "HTTP://EX/12", true),
+              ElementsAre("12", "120", "129"));
+
+  // Blocks with several IRIs: "1" to "10", "12" to "129", "13" to "2", and
+  // "21". The IRIs that start with `http://ex/120` lie strictly between the
+  // first and the last IRI of the second block.
+  std::vector<CompressedBlockMetadata> multi{
+      makeBlock(ids[0], ids[1]), makeBlock(ids[2], ids[4]),
+      makeBlock(ids[5], ids[6]), makeBlock(ids[7], ids[7])};
+  EXPECT_THAT(kept(multi, "http://ex/120"), ElementsAre("12"));
+  EXPECT_THAT(kept(multi, "http://ex/12"), ElementsAre("12"));
+  EXPECT_THAT(kept(multi, "http://ex/1"), ElementsAre("1", "12", "13"));
+  EXPECT_THAT(kept(multi, "http://ex/2"), ElementsAre("13", "21"));
+  EXPECT_THAT(kept(multi, "http://ex/11"), ElementsAre());
+}
+
+//______________________________________________________________________________
 // Check for correctness given only one CompressedBlockMetadata value is
 // provided.
 TEST_F(PrefilterExpressionOnMetadataTest, testWithFewBlockMetadataValues) {

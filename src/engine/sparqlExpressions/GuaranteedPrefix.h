@@ -53,6 +53,32 @@ bool canStringOfDatatypeStartWith(Datatype datatype, std::string_view prefix);
 bool canEncodedIriStartWith(const EncodedIriManager& encodedIriManager,
                             std::string_view prefix);
 
+// A range of the `Id`s of IRIs that are encoded in the `Id` (both bounds are
+// included). If `exact_`, all IRIs in the range start with the prefix for
+// which the range was computed, otherwise each of them has to be checked.
+struct EncodedIriPrefixRange {
+  Id first_;
+  Id last_;
+  bool exact_;
+
+  bool contains(Id id) const {
+    return first_.getBits() <= id.getBits() && id.getBits() <= last_.getBits();
+  }
+};
+
+// Return the ranges of `Id`s that together contain all IRIs encoded in the
+// `Id` (see `EncodedIriManager`) that start with the `prefix` (which is
+// without the leading `<`), sorted by `first_`. If `caseInsensitive`, they
+// contain all encoded IRIs that start with a case variant of the prefix.
+//
+// NOTE: The digits of a plain prefix pattern are encoded such that the order
+// of the `Id`s is the lexicographic order of the IRIs, so the IRIs that
+// continue the prefix of the pattern with given digits form one exact range.
+// For all other patterns, the range consists of all IRIs of the pattern.
+std::vector<EncodedIriPrefixRange> getEncodedIriPrefixRanges(
+    const EncodedIriManager& encodedIriManager, std::string_view prefix,
+    bool caseInsensitive);
+
 // The ranges of the vocabulary that together contain all words whose string
 // starts with a given prefix, for each of the four kinds of words (a range
 // can be empty, and a kind of word without a block of its own has none).

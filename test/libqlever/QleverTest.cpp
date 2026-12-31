@@ -243,7 +243,8 @@ TEST(LibQlever, iriOrderDependsOnCodepointOrder) {
 
 // Test that prefix filters give the same results as their evaluation row by
 // row, for all vocabulary orders, on a sorted and on an unsorted column, and
-// for literals of all kinds, IRIs, and numbers.
+// for literals of all kinds, IRIs (also such that are encoded in the `Id`),
+// and numbers.
 TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
   std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
   ad_utility::makeOfstream(filename)
@@ -251,7 +252,9 @@ TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
 <s2> <p> "ab"^^<t>, "abd"^^<t>, "\u00e4b", "\u00e4b"@en, "ab\"c", "ab\\" .
 <s3> <p> <ab>, <abc>, <a>, <a-b>, <b>, 12, 123, true, "12", "12"@en .
 <s4> <p> "aB", "\u212Ab", "\u212A"@en, "\u017Ft", <AB>, <Ab-c>, "T", "TRUE" .
-<ab> <q> "x" . <abc> <q> "y" . <b> <q> "z" . <a> <q> "u" . <AB> <q> "v" .)";
+<s5> <p> <x/1>, <x/12>, <x/123>, <x/13>, <x/2>, <x/a>, <X/1>, "x/1" .
+<ab> <q> "x" . <abc> <q> "y" . <b> <q> "z" . <a> <q> "u" . <AB> <q> "v" .
+<x/1> <q> "e" . <x/12> <q> "f" . <x/2> <q> "g" .)";
   absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
   auto tsv = ad_utility::MediaType::tsv;
   // The rows of the result of a query, sorted.
@@ -265,7 +268,8 @@ TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
   // form that it does not recognize (and which is hence evaluated row by row).
   std::vector<std::pair<std::string, std::string>> filters;
   for (std::string_view prefix :
-       {"a", "ab", "abc", "A", "b", "1", "12", "t", "k", "st", "tr"}) {
+       {"a", "ab", "abc", "A", "b", "1", "12", "t", "k", "st", "tr", "x/",
+        "x/1", "x/12", "X/1", "x/3", "x/a"}) {
     for (std::string_view argument : {"?v", "STR(?v)"}) {
       for (std::string_view negation : {"", "!"}) {
         filters.emplace_back(absl::StrCat(negation, "STRSTARTS(", argument,
@@ -301,6 +305,7 @@ TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
     c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
     c.baseName_ = absl::StrCat(gtestCurrentTestName(), order.toString());
     c.vocabularyOrder_ = order;
+    c.prefixesForIdEncodedIris_ = {"x/"};
     Qlever::buildIndex(c);
     EngineConfig ec{c};
     Qlever engine{ec};

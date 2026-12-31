@@ -598,11 +598,27 @@ BlockMetadataRanges PrefixRegexExpression::evaluateOnStr(
   addBlocksOf(GreaterEqualExpression{
       Id::makeFromVocabIndex(vocab.getRangeOfIris().second)});
 
+  // The IRIs that are encoded in the `Id` and start with the prefix also lie
+  // in ranges of `Id`s (which are sorted and disjoint).
+  std::vector<ValueIdItPair> encodedIriRanges;
+  for (const auto& range : sparqlExpression::detail::getEncodedIriPrefixRanges(
+           index.encodedIriManager(), prefix, caseInsensitive)) {
+    encodedIriRanges.emplace_back(
+        std::lower_bound(idRange.begin(), idRange.end(), range.first_,
+                         &valueIdComparators::compareByBits),
+        std::upper_bound(idRange.begin(), idRange.end(), range.last_,
+                         &valueIdComparators::compareByBits));
+  }
+  // NOTE: An empty range between the first and the last `Id` of a block stands
+  // for that block (see `mapValueIdItPairToBlockRange`), so it must be kept.
+  result = getUnionOfBlockRanges(
+      result, detail::mapping::mapValueIdItRangesToBlockItRanges(
+                  encodedIriRanges, idRange, blockRange));
+
   // Values of all other datatypes can also have a string that starts with the
   // prefix, for example, the number 123 for the prefix "12". Some datatypes
-  // can be excluded by the first character of the prefix, and the IRIs that
-  // are encoded in the `Id` by the prefixes of their patterns. Without regard
-  // to the case, this must hold for all case variants of the prefix.
+  // can be excluded by the first character of the prefix. Without regard to
+  // the case, this must hold for all case variants of the prefix.
   std::vector<std::string> variants{std::string{prefix}};
   if (caseInsensitive) {
     variants = LocaleManager::getCaseVariantsOfPrefix(
@@ -613,17 +629,14 @@ BlockMetadataRanges PrefixRegexExpression::evaluateOnStr(
        {Datatype::Bool, Datatype::Int, Datatype::Double,
         Datatype::SecondaryVocabIndex, Datatype::TextRecordIndex,
         Datatype::Date, Datatype::GeoPoint, Datatype::WordVocabIndex,
-        Datatype::BlankNodeIndex, Datatype::EncodedVal,
-        Datatype::TripleTermIndex}) {
+        Datatype::BlankNodeIndex, Datatype::TripleTermIndex}) {
     using namespace sparqlExpression::detail;
     if (ql::ranges::any_of(variants, [&](const std::string& variant) {
           // The empty string restricts nothing.
           if (variant.empty()) {
             return true;
           }
-          return canStringOfDatatypeStartWith(datatype, variant) &&
-                 (datatype != Datatype::EncodedVal ||
-                  canEncodedIriStartWith(index.encodedIriManager(), variant));
+          return canStringOfDatatypeStartWith(datatype, variant);
         })) {
       otherDatatypes.push_back(datatype);
     }

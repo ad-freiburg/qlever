@@ -832,3 +832,84 @@ TEST(RegexExpression, canStringOfDatatypeStartWith) {
   EXPECT_FALSE(canEncodedIriStartWith(manager, "Albert"));
   EXPECT_FALSE(canEncodedIriStartWith(EncodedIriManager{}, "http://x/"));
 }
+
+// Test that the ranges of `getEncodedIriPrefixRanges` contain exactly the IRIs
+// of a plain prefix pattern that start with the prefix, and all IRIs of
+// another pattern if they can start with it.
+TEST(RegexExpression, getEncodedIriPrefixRanges) {
+  using encodedIri::Part;
+  using encodedIri::Pattern;
+  using sparqlExpression::detail::getEncodedIriPrefixRanges;
+  EncodedIriManager manager{
+      {"http://x/entity/Q", "http://y/node/"},
+      {Pattern{"http://z/r_", {Part{8, {}, "_"}, Part{8, {}, ""}}}}};
+  // Whether an IRI is in one of the ranges for the `prefix`, and whether it is
+  // in an exact range.
+  auto contains = [&manager](std::string_view prefix, std::string_view iri,
+                             bool caseInsensitive = false) {
+    Id id = manager.encode(iri).value();
+    return ql::ranges::any_of(
+        getEncodedIriPrefixRanges(manager, prefix, caseInsensitive),
+        [id](const auto& range) { return range.contains(id); });
+  };
+  auto allExact = [&manager](std::string_view prefix) {
+    return ql::ranges::all_of(getEncodedIriPrefixRanges(manager, prefix, false),
+                              [](const auto& range) { return range.exact_; });
+  };
+
+  // An extension of the prefix of a plain prefix pattern by digits.
+  for (std::string_view iri :
+       {"<http://x/entity/Q42>", "<http://x/entity/Q420>",
+        "<http://x/entity/Q4299999999999>"}) {
+    EXPECT_TRUE(contains("http://x/entity/Q42", iri)) << iri;
+  }
+  for (std::string_view iri :
+       {"<http://x/entity/Q4>", "<http://x/entity/Q41>",
+        "<http://x/entity/Q43>", "<http://x/entity/Q5>",
+        "<http://x/entity/Q142>", "<http://y/node/42>", "<http://z/r_42_1>"}) {
+    EXPECT_FALSE(contains("http://x/entity/Q42", iri)) << iri;
+  }
+  EXPECT_THAT(getEncodedIriPrefixRanges(manager, "http://x/entity/Q42", false),
+              ::testing::SizeIs(1));
+  EXPECT_TRUE(allExact("http://x/entity/Q42"));
+  EXPECT_TRUE(contains("http://x/entity/Q0", "<http://x/entity/Q007>"));
+  EXPECT_FALSE(contains("http://x/entity/Q0", "<http://x/entity/Q1>"));
+
+  // A prefix of the prefix of a pattern (or of several patterns).
+  EXPECT_TRUE(contains("http://x/entity/Q", "<http://x/entity/Q1>"));
+  EXPECT_FALSE(contains("http://x/entity/Q", "<http://y/node/1>"));
+  EXPECT_TRUE(contains("http://", "<http://x/entity/Q1>"));
+  EXPECT_TRUE(contains("http://", "<http://y/node/1>"));
+  EXPECT_TRUE(contains("http://", "<http://z/r_1_2>"));
+  EXPECT_TRUE(allExact("http://"));
+
+  // A prefix that no IRI of a plain prefix pattern starts with: no digit
+  // after the prefix of the pattern, something after the digits, and more
+  // digits than fit into an `Id`.
+  using ::testing::IsEmpty;
+  EXPECT_THAT(getEncodedIriPrefixRanges(manager, "http://x/entity/P", false),
+              IsEmpty());
+  EXPECT_THAT(getEncodedIriPrefixRanges(manager, "http://x/entity/Qa", false),
+              IsEmpty());
+  EXPECT_THAT(getEncodedIriPrefixRanges(manager, "http://x/entity/Q4a", false),
+              IsEmpty());
+  EXPECT_THAT(getEncodedIriPrefixRanges(
+                  manager, "http://x/entity/Q12345678901234", false),
+              IsEmpty());
+  EXPECT_THAT(getEncodedIriPrefixRanges(manager, "Albert", false), IsEmpty());
+
+  // For a pattern that is not a plain prefix, an extension of its prefix by
+  // a digit yields all its IRIs, which then have to be checked.
+  EXPECT_TRUE(contains("http://z/r_1", "<http://z/r_12_3>"));
+  EXPECT_TRUE(contains("http://z/r_1", "<http://z/r_2_3>"));
+  EXPECT_FALSE(allExact("http://z/r_1"));
+  EXPECT_THAT(getEncodedIriPrefixRanges(manager, "http://z/r_x", false),
+              IsEmpty());
+
+  // Without regard to the case, the case variants of the prefix count.
+  EXPECT_FALSE(contains("HTTP://X/ENTITY/q42", "<http://x/entity/Q42>"));
+  EXPECT_TRUE(contains("HTTP://X/ENTITY/q42", "<http://x/entity/Q42>", true));
+  EXPECT_TRUE(contains("HTTP://X/ENTITY/q42", "<http://x/entity/Q421>", true));
+  EXPECT_FALSE(contains("HTTP://X/ENTITY/q42", "<http://x/entity/Q43>", true));
+  EXPECT_TRUE(contains("HTTP://", "<http://y/node/1>", true));
+}
