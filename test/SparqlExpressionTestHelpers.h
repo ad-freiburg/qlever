@@ -44,7 +44,9 @@ struct TestContext {
   // or sorted by codepoints.
   static QueryExecutionContext* makeQec(bool legacyVocabularyOrder) {
     ad_utility::testing::TestIndexConfig config{turtleInput};
-    config.codepointOrder = !legacyVocabularyOrder;
+    config.vocabularyOrder = legacyVocabularyOrder
+                                 ? ad_utility::VocabularyOrder::Legacy
+                                 : ad_utility::VocabularyOrder::Codepoint;
     return ad_utility::testing::getQec(std::move(config));
   }
   QueryExecutionContext* qec;
