@@ -32,7 +32,9 @@ inline std::vector<std::string> filterObjects(
     const std::string& kg, std::string_view filter,
     bool legacyVocabularyOrder = false) {
   TestIndexConfig config{kg};
-  config.codepointOrder = !legacyVocabularyOrder;
+  config.vocabularyOrder = legacyVocabularyOrder
+                               ? ad_utility::VocabularyOrder::Legacy
+                               : ad_utility::VocabularyOrder::Codepoint;
   auto* qec = getQec(std::move(config));
   auto cancellationHandle =
       std::make_shared<ad_utility::CancellationHandle<>>();
