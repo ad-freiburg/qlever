@@ -266,6 +266,101 @@ TEST(LibQlever, iriOrderDependsOnCodepointOrder) {
   }
 }
 
+// Test that prefix filters give the same results as their evaluation row by
+// row, for all vocabulary orders, on a sorted and on an unsorted column, and
+// for literals of all kinds, IRIs, numbers, and blank nodes. The blocks of the
+// index are tiny, so that the filters can skip blocks.
+TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
+  std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
+  ad_utility::makeOfstream(filename)
+      << R"(<s1> <p> "ab", "ab"@en, "Ab", "AB"@en, "abc", "abc"@de, "b", "a" .
+<s2> <p> "ab"^^<t>, "abd"^^<t>, "\u00e4b", "\u00e4b"@en, "ab\"c", "ab\\" .
+<s3> <p> <ab>, <abc>, <a>, <a-b>, <b>, 12, 123, true, "12", "12"@en .
+<s4> <p> _:x, _:y, "ac"@en, "Ac", "B", "ac", "aB", 1.5, <A> .
+<ab> <q> "x" . <abc> <q> "y" . <b> <q> "z" . <a> <q> "u" .)";
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
+  auto tsv = ad_utility::MediaType::tsv;
+  // The rows of the result of a query, sorted.
+  auto rows = [&tsv](Qlever& engine, const std::string& query) {
+    std::vector<std::string> result =
+        absl::StrSplit(engine.query(query, tsv), '\n', absl::SkipEmpty());
+    ql::ranges::sort(result);
+    return result;
+  };
+  // For each filter, the form that the prefix evaluation recognizes and a
+  // form that it does not recognize (and which is hence evaluated row by row).
+  std::vector<std::pair<std::string, std::string>> filters;
+  for (std::string_view prefix : {"a", "ab", "abc", "A", "b", "1", "12", "t"}) {
+    for (std::string_view argument : {"?v", "STR(?v)"}) {
+      for (std::string_view negation : {"", "!"}) {
+        filters.emplace_back(absl::StrCat(negation, "STRSTARTS(", argument,
+                                          ", \"", prefix, "\")"),
+                             absl::StrCat(negation, "STRSTARTS(COALESCE(",
+                                          argument, "), \"", prefix, "\")"));
+        filters.emplace_back(
+            absl::StrCat(negation, "REGEX(", argument, ", \"^", prefix, "\")"),
+            absl::StrCat(negation, "REGEX(COALESCE(", argument, "), \"^",
+                         prefix, "\")"));
+      }
+    }
+  }
+  // The object of a scan (sorted), the same after a join (not sorted), and
+  // the subject of a scan.
+  std::vector<std::string> patterns{
+      "SELECT ?v { ?s <p> ?v FILTER(%s) }",
+      "SELECT ?v { ?s <p> ?v . ?s <p> ?w FILTER(%s) }",
+      "SELECT ?v { ?v <q> ?o FILTER(%s) }"};
+
+  using ad_utility::VocabularyOrder;
+  std::vector<VocabularyOrder> orders{VocabularyOrder::Legacy,
+                                      VocabularyOrder::Codepoint};
+  for (const auto& order : orders) {
+    IndexBuilderConfig c;
+    c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
+    c.baseName_ = absl::StrCat(gtestCurrentTestName(), order.toString());
+    c.vocabularyOrder_ = order;
+    c.indexRowsPerBlock_ = 2;
+    Qlever::buildIndex(c);
+    EngineConfig ec{c};
+    Qlever engine{ec};
+    for (const auto& pattern : patterns) {
+      for (const auto& [fast, reference] : filters) {
+        // NOTE: With the legacy order, a `REGEX` that is just `^prefix` is
+        // answered by a range search, which also matches strings that only
+        // start with the prefix on the primary level of the collation.
+        if (order == VocabularyOrder::Legacy &&
+            fast.find("REGEX(") != std::string::npos) {
+          continue;
+        }
+        // NOTE: With the legacy order, the blocks for a negated `STRSTARTS`
+        // on a variable are skipped by the inexact range as it has always
+        // been done, which misses e.g. "Ab" for the prefix "ab".
+        if (order == VocabularyOrder::Legacy &&
+            fast.find("!STRSTARTS(?v") != std::string::npos) {
+          continue;
+        }
+        EXPECT_EQ(
+            rows(engine, absl::StrReplaceAll(pattern, {{"%s", fast}})),
+            rows(engine, absl::StrReplaceAll(pattern, {{"%s", reference}})))
+            << order.toString() << ": " << pattern << " with " << fast;
+      }
+    }
+    // The range search of `ql:prefix-match` finds the literals of all kinds
+    // (they form up to three blocks of the vocabulary).
+    using V = std::vector<std::string>;
+    auto prefixMatch = [&](std::string_view prefix) {
+      return rows(engine,
+                  absl::StrCat("SELECT ?v { ?s <p> ?v FILTER ql:prefix-match("
+                               "?v, \"",
+                               prefix, "\") }"));
+    };
+    EXPECT_EQ(prefixMatch("abc"), (V{"\"abc\"", "\"abc\"@de", "?v"}))
+        << order.toString();
+    EXPECT_EQ(prefixMatch("abd"), (V{"\"abd\"^^<t>", "?v"}))
+        << order.toString();
+  }
+}
+
 // _____________________________________________________________________________
 TEST(LibQlever, buildIndexWithAnExistingGlobalThreadPool) {
   // The global thread pool is created on its first use and cannot be resized
