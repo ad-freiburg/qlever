@@ -251,7 +251,13 @@ class RegexExpression : public RegexExpressionBase {
       return legacyPrefixMatch_->getEstimatesForFilterExpression(
           inputSize, firstSortedVariable);
     }
-    if (!prefixInfo_.has_value()) {
+    // NOTE: A small size estimate makes the query planner evaluate the filter
+    // early, on many rows. Only use it if the blocks of an index scan can be
+    // skipped for the prefix, which is not the case for `STR(?var)` and (with
+    // the codepoint order) for a case-insensitive regex.
+    if (!prefixInfo_.has_value() ||
+        prefixInfo_->prefix_.childIsStrExpression() ||
+        prefixInfo_->prefix_.isCaseInsensitive()) {
       return RegexExpressionBase::getEstimatesForFilterExpression(
           inputSize, firstSortedVariable);
     }

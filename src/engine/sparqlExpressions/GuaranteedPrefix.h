@@ -68,6 +68,7 @@ class GuaranteedPrefix {
   const Variable& variable() const { return variable_; }
   const std::string& prefix() const { return prefix_; }
   bool childIsStrExpression() const { return childIsStrExpression_; }
+  bool isCaseInsensitive() const { return caseInsensitive_; }
 
   // Evaluate the function of `expression` on `context`: rows whose value is a
   // vocabulary entry outside the range of the prefix are `false`, all other
