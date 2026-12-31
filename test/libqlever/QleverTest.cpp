@@ -239,7 +239,7 @@ TEST(LibQlever, strStartsIsUndefForLiteralsWithDatatypeWithLegacyOrder) {
                          "AS ?x) } ORDER BY ?o",
                          tsv),
             "?o\t?x\n<ab>\t\n<b>\t\n\"ab\"\ttrue\n\"ab\"^^<t>\t\n\"b\"\tfalse\n"
-            "\"b\"^^<t>\t\n\"b\"@en\tfalse\n");
+            "\"b\"@en\tfalse\n\"b\"^^<t>\t\n");
 }
 
 // Test that an index sorts IRIs including their closing `>` (as older versions
