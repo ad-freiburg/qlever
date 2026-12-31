@@ -170,6 +170,7 @@ void VariableCounter::operator()(const Load&) {
 void VariableCounter::operator()(const NamedCachedResult& op) {
   // `NamedCachedResult` does not know any variables at parsing time if the user
   // does not fill in a no-op child graph pattern to make them visible.
+  mightMissVariables_ = true;
   (*this)(op.childGraphPattern_);
 }
 

@@ -314,4 +314,13 @@ TEST(VariableCounterTest, MagicServices) {
       counts({{V{"?n"}, 1}, {V{"?x"}, 1}, {V{"?y"}, 1}}));
 }
 
+// _____________________________________________________________________________
+TEST(VariableCounterTest, MightMissVariables) {
+  EXPECT_FALSE(parseAndCount("SELECT * { ?x <p> ?y }").mightMissVariables());
+  // The variables of a cached result are not known, also if it is nested.
+  EXPECT_TRUE(parseAndCount("SELECT * { ?x <p> ?y OPTIONAL { SERVICE "
+                            "ql:cached-result-with-name-myQuery {} } }")
+                  .mightMissVariables());
+}
+
 }  // namespace

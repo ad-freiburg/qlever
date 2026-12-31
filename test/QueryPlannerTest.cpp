@@ -495,6 +495,78 @@ TEST(QueryPlanner, nonDeterministicFiltersAreAppliedLast) {
                 h::ExistsJoin(join, ::testing::_)));
 }
 
+// A filter on a variable that might be UNDEF is applied before the next
+// OPTIONAL (which might multiply the rows) if no later pattern can bind the
+// variable.
+TEST(QueryPlanner, filtersOnFinalVariablesAreAppliedBeforeNextOptional) {
+  auto scan = h::IndexScanFromStrings;
+  auto ab = scan("?a", "<p>", "?b");
+  auto ac = scan("?a", "<q>", "?c");
+  auto ad = scan("?a", "<r>", "?d");
+  auto early = [&](const std::string& filter) {
+    return h::OptionalJoin(h::Filter(filter, h::OptionalJoin(ab, ac)), ad);
+  };
+  auto late = [&](const std::string& filter) {
+    return h::Filter(filter, h::OptionalJoin(h::OptionalJoin(ab, ac), ad));
+  };
+  auto query = [](const std::string& filter, const std::string& rest = "") {
+    return absl::StrCat(
+        "SELECT * { ?a <p> ?b OPTIONAL { ?a <q> ?c } OPTIONAL { ?a <r> ?d } ",
+        rest, " FILTER(", filter, ") }");
+  };
+  h::expect(query("!BOUND(?c)"), early("!BOUND(?c)"));
+  h::expect(query("?b != ?c"), early("?b != ?c"));
+
+  // The variable is bound by the last OPTIONAL, or the filter is not
+  // deterministic.
+  h::expect(query("!BOUND(?d)"), late("!BOUND(?d)"));
+  h::expect(query("?c < RAND()"), late("?c < RAND()"));
+
+  // Return true iff there is a `Filter` below an `OptionalJoin`, that is, if
+  // the filter is applied early.
+  auto isEarly = [](const std::string& queryString) {
+    auto contains = [](const auto& self, const QueryExecutionTree& tree,
+                       bool belowOptional) -> bool {
+      const auto* operation = tree.getRootOperation().get();
+      if (belowOptional && dynamic_cast<const ::Filter*>(operation)) {
+        return true;
+      }
+      belowOptional |=
+          dynamic_cast<const ::OptionalJoin*>(operation) != nullptr;
+      return ql::ranges::any_of(
+          tree.getRootOperation()->getChildren(),
+          [&](const auto* child) { return self(self, *child, belowOptional); });
+    };
+    auto qet = h::parseAndPlan(queryString, ad_utility::testing::getQec());
+    return contains(contains, *qet, false);
+  };
+  // A later pattern only matters if it can still bind `?c`.
+  EXPECT_TRUE(isEarly(query("?c != <y>", "OPTIONAL { ?a <s> ?e }")));
+  EXPECT_FALSE(isEarly(query("?c != <y>", "OPTIONAL { ?a <s> ?c }")));
+  EXPECT_FALSE(isEarly(query("?c != <y>", "VALUES ?c { <x> }")));
+
+  // Inside of `GRAPH ?g`, the triples bind `?g` without mentioning it.
+  std::string pattern =
+      "{ VALUES (?a ?g) { (<x> UNDEF) } OPTIONAL { ?a <q> ?c } "
+      "FILTER(?g != <h>) }";
+  EXPECT_TRUE(isEarly(absl::StrCat("SELECT * ", pattern)));
+  EXPECT_FALSE(isEarly(absl::StrCat("SELECT * { GRAPH ?g ", pattern, " }")));
+
+  // The filter is the condition of the outer OPTIONAL, because `?b` is not
+  // always bound inside of it, so it must not be applied inside.
+  auto cleanup = setRuntimeParameterForTest<
+      &RuntimeParameters::optionalJoinConditionEnabled_>(true);
+  EXPECT_FALSE(
+      isEarly("SELECT * { ?a <p> ?b OPTIONAL { VALUES (?a ?b) { (<x> UNDEF) } "
+              "OPTIONAL { ?a <q> ?c } FILTER(?b != <y>) } }"));
+
+  // An EXISTS on a variable from outside of an OPTIONAL is only an error if the
+  // variable is not bound at the end of the OPTIONAL.
+  EXPECT_NO_THROW(isEarly(
+      "SELECT * { ?a <p> ?b OPTIONAL { ?a <q> ?c OPTIONAL { ?a <r> ?d } "
+      "{ ?a <s> ?b } FILTER EXISTS { ?b <t> ?c } } }"));
+}
+
 TEST(QueryPlanner, threeVarTriples) {
   auto scan = h::IndexScanFromStrings;
   using enum Permutation::Enum;
