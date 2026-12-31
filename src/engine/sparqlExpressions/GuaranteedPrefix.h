@@ -12,6 +12,7 @@
 
 #include <absl/functional/function_ref.h>
 
+#include <array>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -118,6 +119,23 @@ class GuaranteedPrefix {
   std::shared_ptr<RangesForRejection> rangesForRejection_ =
       std::make_shared<RangesForRejection>();
 
+  // One of the consecutive blocks of the vocabulary, with the ranges of the
+  // entries that start with the prefix (see `evaluateWithExactRanges`).
+  struct ExactRangeBlock {
+    using Range = std::pair<VocabIndex, VocabIndex>;
+    Range block_;
+    std::optional<std::vector<Range>> matches_;
+    bool exact_ = true;
+  };
+  // The blocks for `evaluateWithExactRanges`, computed on first use and shared
+  // between copies, like `rangesForRejection_`.
+  struct BlocksForExactRanges {
+    std::once_flag computed_;
+    std::array<ExactRangeBlock, 4> blocks_;
+  };
+  std::shared_ptr<BlocksForExactRanges> blocksForExactRanges_ =
+      std::make_shared<BlocksForExactRanges>();
+
  public:
   // Return the `GuaranteedPrefix` for the first argument `child` of the
   // function, or `std::nullopt` if `child` is neither `?var` nor `STR(?var)`
@@ -159,13 +177,14 @@ class GuaranteedPrefix {
   // with it. Otherwise, the prefilter keeps all blocks (see
   // `PrefixRegexExpression`).
   //
-  // NOTE: A negated function is not prefiltered. That would require that no
-  // block which may contain a *non*-match is dropped, which does not hold, as
-  // the range also contains values that do not start with the prefix (e.g.
-  // "ABC" for "abc"). Such values satisfy the negated function, but their
-  // block would be dropped.
+  // NOTE: For a negated function, the blocks that can be skipped are those
+  // with only values for which the function is true. They are only known if
+  // the function is exactly the check for the prefix and the ranges of the
+  // prefix are exact (otherwise a range also contains values for which the
+  // function is false, for example, "ABC" for "abc" with the legacy order).
+  // The caller says so with `canSkipBlocksForNegation`.
   std::vector<PrefilterExprVariablePair> getPrefilterExpressionForMetadata(
-      bool isNegated) const;
+      bool isNegated, bool canSkipBlocksForNegation) const;
 
  private:
   GuaranteedPrefix(Variable variable, std::string prefix,
