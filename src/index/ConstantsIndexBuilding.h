@@ -28,8 +28,11 @@ constexpr inline int NUM_TRIPLES_PER_PARTIAL_VOCAB = 10'000'000;
 // streams faster.
 constexpr inline size_t PARSER_MIN_TRIPLES_AT_ONCE = 10'000;
 
-inline std::atomic<size_t>& BUFFER_SIZE_JOIN_PATTERNS_WITH_OSP() {
-  static std::atomic<size_t> value = 50'000;
+// The maximal number of rows of a subject that the pattern creation buffers to
+// wait for the pattern of the subject, see `PatternCreator`. Can be set to a
+// small value in tests.
+inline std::atomic<size_t>& MAX_BUFFERED_ROWS_PER_SUBJECT_FOR_PATTERNS() {
+  static std::atomic<size_t> value = 100'000;
   return value;
 }
 

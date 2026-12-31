@@ -57,10 +57,14 @@ ChunkwisePermutationWriter::ChunkwisePermutationWriter(
                             storeException(std::move(exception));
                           }},
       numChunks_{numChunks},
-      chunkWriters_(numChunks) {
+      chunkWriters_(numChunks),
+      hook_{options.hook_} {
   AD_CONTRACT_CHECK(numChunks > 0,
                     "A chunkwise permutation writer needs at least one chunk");
   chunkResults_.setNumSlots(numChunks);
+  if (hook_ != nullptr) {
+    hook_->start(numChunks);
+  }
   // This logic only works for permutations that have the graph as the fourth
   // column.
   AD_CORRECTNESS_CHECK(permutation.keys().at(3) == 3);
@@ -118,29 +122,43 @@ net::awaitable<bool> ChunkwisePermutationWriter::pushImpl(size_t chunkIndex,
   SharedBlock sharedBlock;
   try {
     auto timer = statistics_.chunkTimer_.startMeasurement();
+    if (hook_ != nullptr) {
+      block = hook_->transformInputBlock(chunkIndex, std::move(block));
+    }
     sharedBlock = chunkWriter(chunkIndex).processBlock(std::move(block));
+    if (hook_ != nullptr && sharedBlock != nullptr) {
+      sharedBlock = hook_->processBlock(chunkIndex, std::move(sharedBlock));
+    }
   } catch (...) {
     storeException(std::current_exception());
     co_return false;
   }
-  if (sharedBlock != nullptr) {
-    // NOTE: The aliasing `shared_ptr` keeps this writer (and hence the
-    // dispatcher and the `storeException` that it reports to) alive until the
-    // last callback for the block is done.
-    std::shared_ptr<ConcurrentCallbackDispatcher> dispatcher{
-        shared_from_this(), &callbackDispatcher_};
-    if (!co_await ConcurrentCallbackDispatcher::asyncDispatch(
-            std::move(dispatcher), std::move(sharedBlock))) {
-      co_return false;
-    }
+  if (!co_await dispatchToCallbacks(std::move(sharedBlock))) {
+    co_return false;
   }
   co_return !stopRequested();
+}
+
+// _____________________________________________________________________________
+net::awaitable<bool> ChunkwisePermutationWriter::dispatchToCallbacks(
+    SharedBlock block) {
+  if (block == nullptr) {
+    co_return true;
+  }
+  // NOTE: The aliasing `shared_ptr` keeps this writer (and hence the
+  // dispatcher and the `storeException` that it reports to) alive until the
+  // last callback for the block is done.
+  std::shared_ptr<ConcurrentCallbackDispatcher> dispatcher{
+      shared_from_this(), &callbackDispatcher_};
+  co_return co_await ConcurrentCallbackDispatcher::asyncDispatch(
+      std::move(dispatcher), std::move(block));
 }
 
 // _____________________________________________________________________________
 net::awaitable<bool> ChunkwisePermutationWriter::finishChunkImpl(
     size_t chunkIndex) {
   std::optional<ChunkResult> result;
+  SharedBlock lastBlockOfHook;
   if (!stopRequested()) {
     try {
       auto timer = statistics_.chunkTimer_.startMeasurement();
@@ -148,9 +166,19 @@ net::awaitable<bool> ChunkwisePermutationWriter::finishChunkImpl(
       // The chunk is done, so its writer (and the temporary file of its twin
       // sorter) can go.
       chunkWriters_.at(chunkIndex).reset();
+      if (hook_ != nullptr) {
+        lastBlockOfHook = hook_->finishChunk(chunkIndex);
+      }
     } catch (...) {
+      result.reset();
       storeException(std::current_exception());
     }
+  }
+  // The last block of the hook is passed on before the result is delivered,
+  // so that a delivered result always belongs to a chunk that is complete.
+  if (result.has_value() &&
+      !co_await dispatchToCallbacks(std::move(lastBlockOfHook))) {
+    co_return false;
   }
   // NOTE: A chunk without a result doesn't deliver anything. In that case a
   // stop has been requested (by `storeException` above, or before), which
@@ -177,6 +205,9 @@ void ChunkwisePermutationWriter::consolidate() {
   while (std::optional<ChunkResult> chunk = takeNextChunk()) {
     statistics_.consolidationWorkTimer_.cont();
     consolidator_.addChunkResult(chunkIndex, std::move(chunk).value());
+    if (hook_ != nullptr) {
+      hook_->consolidateChunk(chunkIndex);
+    }
     statistics_.consolidationWorkTimer_.stop();
     ++chunkIndex;
   }

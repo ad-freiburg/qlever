@@ -17,7 +17,6 @@
 #include <cstdio>
 #include <functional>
 #include <future>
-#include <numeric>
 #include <optional>
 #include <type_traits>
 #include <utility>
@@ -26,7 +25,6 @@
 #include "backports/StartsWithAndEndsWith.h"
 #include "backports/algorithm.h"
 #include "backports/filesystem.h"
-#include "engine/AddCombinedRowToTable.h"
 #include "global/FileSuffixConstants.h"
 #include "global/RuntimeParameters.h"
 #include "index/Index.h"
@@ -51,13 +49,11 @@
 #include "util/ParallelExecutor.h"
 #include "util/ProgressBar.h"
 #include "util/Synchronized.h"
-#include "util/ThreadSafeQueue.h"
 #include "util/Timer.h"
 #include "util/TypeTraits.h"
 #include "util/UnicodeSupport.h"
 #include "util/Views.h"
 #include "util/blockSort/BoostSortHeaders.h"
-#include "util/joinAlgorithms/JoinAlgorithms.h"
 #include "util/json.h"
 #include "util/views/UniqueBlockView.h"
 
@@ -143,217 +139,26 @@ std::unique_ptr<AsyncRdfParserBase> IndexImpl::makeRdfParser(
 #endif
 }
 
-// Several helper functions for joining the OSP permutation with the patterns.
-namespace {
-// Return an input range of the blocks that are returned by the external sorter
-// to which `sorterPtr` points. Only the subset/permutation specified by the
-// `columnIndices` will be returned for each block.
-template <typename T1, typename T2>
-static auto lazyScanWithPermutedColumns(T1& sorterPtr, T2 columnIndices) {
-  auto setSubset = [columnIndices](auto& idTable) {
-    idTable.setColumnSubset(columnIndices);
-    return std::move(idTable);
-  };
-
-  return ad_utility::CachingTransformInputRange{
-      sorterPtr->template getSortedBlocks<0>(), setSubset};
-}
-
-// Perform a lazy optional block join on the first column of `leftInput` and
-// `rightInput`. The `resultCallback` will be called for each block of resulting
-// rows. Assumes that `leftInput` and `rightInput` have 6 columns in total, so
-// the result will have 5 columns.
-template <typename T1, typename T2, typename F>
-static auto lazyOptionalJoinOnFirstColumn(T1& leftInput, T2& rightInput,
-                                          F resultCallback) {
-  auto projection = [](const auto& row) -> Id { return row[0]; };
-  auto projectionForComparator = [](const auto& rowOrId) -> ConstIdRef {
-    using T = std::decay_t<decltype(rowOrId)>;
-    if constexpr (ad_utility::SimilarTo<T, Id>) {
-      return rowOrId;
-    } else {
-      return rowOrId[0];
-    }
-  };
-  auto comparator = [&projectionForComparator](const auto& l, const auto& r) {
-    return projectionForComparator(l).compareWithoutLocalVocab(
-               projectionForComparator(r)) < 0;
-  };
-
-  // There are 6 columns in the result (4 from the triple + graph ID, as well as
-  // subject patterns of the subject and object).
-  IdTable outputTable{NumColumnsIndexBuilding + 2,
-                      ad_utility::makeUnlimitedAllocator<Id>()};
-  // The first argument is the number of join columns.
-  auto rowAdder = ad_utility::AddCombinedRowToIdTable{
-      1,
-      std::move(outputTable),
-      std::make_shared<ad_utility::CancellationHandle<>>(),
-      true,
-      BUFFER_SIZE_JOIN_PATTERNS_WITH_OSP(),
-      resultCallback};
-
-  ad_utility::zipperJoinForBlocksWithoutUndef(leftInput, rightInput, comparator,
-                                              rowAdder, projection, projection,
-                                              ad_utility::OptionalJoinTag{});
-  rowAdder.flush();
-}
-
-// Return the array {2, 1, 0, 3, 4, 5, ..., numColumns - 1};
-template <size_t numColumns>
-constexpr auto makePermutationFirstThirdSwitched = []() {
-  static_assert(numColumns >= 3);
-  std::array<ColumnIndex, numColumns> permutation{};
-  std::iota(permutation.begin(), permutation.end(), ColumnIndex{0});
-  std::swap(permutation[0], permutation[2]);
-  return permutation;
-};
-// In the pattern column replace UNDEF (which is created by the optional join)
-// by the special `NoPattern` ID and undo the permutation of the columns that
-// was only needed for the join algorithm.
-template <typename T>
-static auto fixBlockAfterPatternJoin(T block) {
-  // The permutation must be the inverse of the original permutation, which just
-  // switches the third column (the object) into the first column (where the
-  // join column is expected by the algorithms).
-  static QL_CONSTEXPR auto permutation =
-      makePermutationFirstThirdSwitched<NumColumnsIndexBuilding + 2>();
-  block.value().setColumnSubset(permutation);
-  ql::ranges::for_each(
-      block.value().getColumn(ADDITIONAL_COLUMN_INDEX_OBJECT_PATTERN),
-      [](IdRef id) {
-        if (id.isUndefined()) {
-          id = Id::makeFromInt(Pattern::NoPattern);
-        }
-      });
-  return std::move(block.value()).template toStatic<0>();
-}
-}  // namespace
-
-// ____________________________________________________________________________
+// _____________________________________________________________________________
 template <typename InternalTripleSorter>
-std::unique_ptr<ExternalSorter<SortByPSO, NumColumnsIndexBuilding + 2>>
-IndexImpl::buildOspWithPatterns(
-    PatternCreator::TripleSorter sortersFromPatternCreator,
+void IndexImpl::addHasPatternTriples(
+    const SubjectPatterns& subjectPatterns,
     InternalTripleSorter& internalTripleSorter) {
-  auto&& [hasPatternPredicateSortedByPSO, secondSorter] =
-      sortersFromPatternCreator;
-  // We need the patterns twice: once for the additional column, and once for
-  // the additional permutation.
-  hasPatternPredicateSortedByPSO->moveResultOnMerge() = false;
-
-  // Lambda that creates and returns a generator that reads the `has-pattern`
-  // relation. Only reads columns 0 and 2 (subject and object pattern), since
-  // column 1 is always the `has-pattern` predicate. The relation is sorted by
-  // PSO, so the result is sorted by subject and then object.
-  //
-  // NOTE: We will iterate over the `hasPatternPredicateSortedByPSO` twice. It
-  // is important that the respective generators are not active at the same
-  // time, otherwise the assertion `!mergeIsActive_.load()` in
-  // `CompressedExternalIdTableSorter::getSortedBlocks` will fail. We therefore
-  // scope the lifetime of this generator inside the `joinWithPatternThread`.
-  // That is, when we are done with the join (which we now explicitly wait
-  // for before starting the second generator, see below), the generator is
-  // destroyed.
-  auto getLazyPatternScan = [&]() {
-    return lazyScanWithPermutedColumns(hasPatternPredicateSortedByPSO,
-                                       std::array<ColumnIndex, 2>{0, 2});
-  };
-
-  // Create a producer-consumer queue with space for up to four `IdTable`s.
-  ad_utility::data_structures::ThreadSafeQueue<IdTable> queue{4};
-
-  // The permutation (2, 1, 0, 3) switches the third column (the object) with
-  // the first column (where the join column is expected by the algorithms).
-  // This permutation is reverted as part of the `fixBlockAfterPatternJoin`
-  // function.
-  auto ospAsBlocksTransformed = lazyScanWithPermutedColumns(
-      secondSorter,
-      makePermutationFirstThirdSwitched<NumColumnsIndexBuilding + 1>());
-
-  // Run the actual join between the OSP permutation and the `has-pattern`
-  // predicate on a background thread. The result will be pushed to the `queue`
-  // so that we can consume it asynchronously.
-  ad_utility::JThread joinWithPatternThread{
-      [&queue, &ospAsBlocksTransformed,
-       lazyPatternScan = getLazyPatternScan()]() mutable {
-        // Setup the callback for the join that will buffer the results and push
-        // them to the queue.
-        IdTable outputBufferTable{NumColumnsIndexBuilding + 2,
-                                  ad_utility::makeUnlimitedAllocator<Id>()};
-        auto pushToQueue = [&, bufferSize =
-                                   BUFFER_SIZE_JOIN_PATTERNS_WITH_OSP().load()](
-                               IdTable& table, LocalVocab&) {
-          if (table.numRows() >= bufferSize) {
-            if (!outputBufferTable.empty()) {
-              queue.push(std::move(outputBufferTable));
-              outputBufferTable.clear();
-            }
-            queue.push(std::move(table));
-          } else {
-            outputBufferTable.insertAtEnd(table);
-            if (outputBufferTable.size() >= bufferSize) {
-              queue.push(std::move(outputBufferTable));
-              outputBufferTable.clear();
-            }
-          }
-          table.clear();
-        };
-
-        lazyOptionalJoinOnFirstColumn(ospAsBlocksTransformed, lazyPatternScan,
-                                      pushToQueue);
-
-        // We still might have some buffered results left, push them to the
-        // queue and then finish the queue.
-        if (!outputBufferTable.empty()) {
-          queue.push(std::move(outputBufferTable));
-          outputBufferTable.clear();
-        }
-        queue.finish();
-      }};
-
-  // Set up a generator that yields blocks with the following columns:
-  // S P O PatternOfS PatternOfO, sorted by OPS.
-  // If an exception occurs in the block that is consuming the blocks yielded
-  // from this generator, we have to explicitly finish the `queue`, otherwise
-  // there will be a deadlock because the threads involved in the queue can
-  // never join.
-  auto get{[&queue]() -> std::optional<IdTableStatic<0>> {
-    if (auto block = queue.pop()) {
-      return fixBlockAfterPatternJoin(std::move(block));
-    }
-    return std::nullopt;
-  }};
-  using namespace ad_utility;
-  auto blockGenerator = InputRangeTypeErased{
-      CallbackOnEndView{InputRangeFromGetCallable{std::move(get)},
-                        [&queue]() noexcept { queue.finish(); }}};
-  // Actually create the permutations.
-  auto thirdSorter =
-      makeSorterPtr<ThirdPermutation, NumColumnsIndexBuilding + 2>("third");
-  createSecondPermutationPair(NumColumnsIndexBuilding + 2,
-                              std::move(blockGenerator), *thirdSorter);
-  joinWithPatternThread.join();
-  secondSorter->clear();
-  // Add the `ql:has-pattern` predicate to the sorter such that it will become
-  // part of the PSO and POS permutation.
-  AD_LOG_INFO << "Adding " << hasPatternPredicateSortedByPSO->size()
+  AD_LOG_INFO << "Adding " << subjectPatterns.numSubjects()
               << " triples to the POS and PSO permutation for "
                  "the internal `ql:has-pattern` ..."
               << std::endl;
   static_assert(NumColumnsIndexBuilding == 4,
                 "When adding additional payload columns, the following code "
                 "has to be changed");
+  Id hasPattern = idOfHasPatternDuringIndexBuilding_.value();
   Id internalGraph = idOfInternalGraphDuringIndexBuilding_.value();
-  // Note: We are getting the patterns sorted by PSO and then sorting them again
-  // by PSO.
-  // TODO<joka921> Simply get the output unsorted (should be cheaper).
-  for (const auto& row : hasPatternPredicateSortedByPSO->sortedView()) {
-    internalTripleSorter.push(
-        std::array<Id, 4>{row[0], row[1], row[2], internalGraph});
-  }
-  hasPatternPredicateSortedByPSO->clear();
-  return thirdSorter;
+  subjectPatterns.forEachSubject(
+      [&internalTripleSorter, hasPattern, internalGraph](
+          Id subject, Pattern::PatternId pattern) {
+        internalTripleSorter.push(std::array<Id, 4>{
+            subject, hasPattern, Id::makeFromInt(pattern), internalGraph});
+      });
 }
 
 // _____________________________________________________________________________
@@ -560,27 +365,43 @@ void IndexImpl::createFromFilesAfterPreparation(
         NumColumnsIndexBuilding,
         ChunkwiseInput{thirdSorter, RemoveDuplicates::False});
   } else {
-    // Load all permutations and also load the patterns. In this case the
-    // `createFirstPermutationPair` function returns the next sorter, already
-    // enriched with the patterns of the subjects in the triple.
-    //
-    // NOTE: The pattern creation needs the triples in order, so the first
-    // pair of permutations is written from the sequential (deduplicated)
-    // output of the sorter, and the second pair from the output of the join
-    // with the patterns (see `buildOspWithPatterns`). Only the last pair is
-    // written directly from the chunks of the merge of its sorter.
-    BlocksOfTriples firstSorterWithUnique =
-        ad_utility::uniqueBlockView(firstSorter.getSortedOutput());
-    auto patternOutput = createFirstPermutationPair(
-        NumColumnsIndexBuilding, std::move(firstSorterWithUnique));
+    // Load all permutations and also load the patterns. All the pairs are
+    // written directly from the chunks of the merge of the respective sorter:
+    // The patterns are created while the SPO and SOP permutations are written,
+    // and the triples are passed on to the second sorter with the additional
+    // column for the patterns of the subjects (see `PatternCreator`). The
+    // patterns of the objects are added while the OSP and OPS permutations are
+    // written (see `SubjectPatterns`), and the triples are passed on to the
+    // third sorter with both additional columns.
+    auto& firstSorterSpo =
+        dynamic_cast<ExternalSorter<FirstPermutation>&>(firstSorter);
+    auto secondSorter =
+        makeSorter<SecondPermutation, NumColumnsIndexBuilding + 1>("second");
+    std::unique_ptr<SubjectPatterns> subjectPatterns =
+        createFirstPermutationPair(
+            NumColumnsIndexBuilding,
+            ChunkwiseInput{firstSorterSpo, RemoveDuplicates::True},
+            secondSorter);
     firstSorter.clearUnderlying();
-    auto thirdSorterPtr =
-        buildOspWithPatterns(std::move(patternOutput.value()),
-                             *indexBuilderData.sorter_.internalTriplesPso_);
+    AD_CORRECTNESS_CHECK(subjectPatterns != nullptr);
+    // Add the `ql:has-pattern` predicate to the internal sorter such that it
+    // will become part of the internal PSO and POS permutations.
+    addHasPatternTriples(*subjectPatterns,
+                         *indexBuilderData.sorter_.internalTriplesPso_);
+
+    auto thirdSorter =
+        makeSorter<ThirdPermutation, NumColumnsIndexBuilding + 2>("third");
+    createSecondPermutationPair(
+        NumColumnsIndexBuilding + 2,
+        ChunkwiseInput{secondSorter, RemoveDuplicates::False,
+                       subjectPatterns.get()},
+        thirdSorter);
+    secondSorter.clear();
+    subjectPatterns.reset();
     createInternalPsoAndPosAndSetMetadata();
     createThirdPermutationPair(
         NumColumnsIndexBuilding + 2,
-        ChunkwiseInput{*thirdSorterPtr, RemoveDuplicates::False});
+        ChunkwiseInput{thirdSorter, RemoveDuplicates::False});
   }
   setPermutationsInConfiguration(permutationsToBuild());
 
@@ -1231,9 +1052,40 @@ IndexImpl::createPermutationPairImpl(size_t numColumns,
   // `chunkwisePermutationWriter::createPermutationPair`), so the sorted blocks
   // are consumed sequentially by the classical writer.
   if constexpr (isChunkwise) {
-    return createPermutationPairImpl(
-        numColumns, fileName1, fileName2, toSequentialInput(sortedTriples),
-        permutation, std::move(executor), AD_FWD(callbacks)...);
+    if (sortedTriples.hook_ == nullptr) {
+      return createPermutationPairImpl(
+          numColumns, fileName1, fileName2, toSequentialInput(sortedTriples),
+          permutation, std::move(executor), AD_FWD(callbacks)...);
+    }
+    // Call the functions of the hook like the chunkwise writer does, for a
+    // single chunk, see `chunkwisePermutationWriter::ChunkHook`.
+    using chunkwisePermutationWriter::SharedBlock;
+    auto& hook = *sortedTriples.hook_;
+    hook.start(1);
+    BlocksOfTriples transformedBlocks{ad_utility::CachingTransformInputRange{
+        toSequentialInput(sortedTriples), [&hook](auto& block) {
+          return hook.transformInputBlock(0, std::move(block));
+        }}};
+    std::vector<std::function<void(const IdTableStatic<0>&)>>
+        callbacksAfterHook{toSequentialBlockCallback(AD_FWD(callbacks))...};
+    auto passOn = [&callbacksAfterHook](const SharedBlock& block) {
+      if (block == nullptr) {
+        return;
+      }
+      for (auto& callback : callbacksAfterHook) {
+        callback(*block);
+      }
+    };
+    auto result = createPermutationPairImpl(
+        numColumns, fileName1, fileName2, std::move(transformedBlocks),
+        permutation, std::move(executor),
+        [&hook, &passOn](const IdTableStatic<0>& block) {
+          passOn(hook.processBlock(
+              0, std::make_shared<const IdTableStatic<0>>(block.clone())));
+        });
+    passOn(hook.finishChunk(0));
+    hook.consolidateChunk(0);
+    return result;
   }
 #endif
   IndexMetaData metaData1;
@@ -1258,6 +1110,7 @@ IndexImpl::createPermutationPairImpl(size_t numColumns,
       chunkwisePermutationWriter::Options options;
       options.removeDuplicates_ =
           sortedTriples.removeDuplicates_ == RemoveDuplicates::True;
+      options.hook_ = sortedTriples.hook_;
       // The twin sorters of the chunks share the memory of the sorter that is
       // being consumed, and the consolidation of the boundary relations (which
       // runs while the chunks are suspended) may use all of it, see
@@ -2765,50 +2618,32 @@ void IndexImpl::createPSOAndPOS(size_t numColumns, Input sortedTriples,
 // _____________________________________________________________________________
 CPP_template_def(typename Input, typename... NextSorter)(
     requires(sizeof...(NextSorter) <= 1))
-std::optional<PatternCreator::TripleSorter> IndexImpl::createSPOAndSOP(
+std::unique_ptr<SubjectPatterns> IndexImpl::createSPOAndSOP(
     size_t numColumns, Input sortedTriples, NextSorter&... nextSorter) {
-  std::optional<PatternCreator::TripleSorter> result;
+  static_assert(sizeof...(nextSorter) == 1);
+  static_assert(ad_utility::isInstantiation<Input, ChunkwiseInput>,
+                "The SPO and SOP permutations are written from a "
+                "`ChunkwiseInput`");
+  // The pattern creation needs the triples in order, which it gets as the hook
+  // of the writer. It also replaces the blocks that are passed on to the
+  // `nextSorter` by blocks with the additional column for the patterns of the
+  // subjects.
+  std::optional<PatternCreator> patternCreator;
   if (usePatterns_) {
-    // The pattern creation needs the triples in order.
-    AD_CORRECTNESS_CHECK(
-        (!ad_utility::isInstantiation<Input, ChunkwiseInput>),
-        "The patterns can't be built while the SPO and SOP permutations are "
-        "written chunkwise");
-    // We will return the next sorter.
-    AD_CORRECTNESS_CHECK(sizeof...(nextSorter) == 0);
-    // For now (especially for testing) We build the new pattern format as well
-    // as the old one to see that they match.
-    PatternCreator patternCreator{
-        getPatternFilename(), idOfHasPatternDuringIndexBuilding_.value(),
-        memoryLimitIndexBuilding() / NUM_EXTERNAL_SORTERS_AT_SAME_TIME};
-    auto pushTriplesToPatterns =
-        [&patternCreator](const IdTableStatic<0>& block) {
-          static_assert(NumColumnsIndexBuilding == 4,
-                        "this place probably has to be changed when additional "
-                        "payload columns are added");
-          for (const auto& triple : block) {
-            auto tripleArr =
-                std::array<Id, 4>{triple[0], triple[1], triple[2], triple[3]};
-            patternCreator.processTriple(tripleArr);
-          }
-        };
-    size_t numSubjects =
-        createPermutationPair(numColumns, std::move(sortedTriples), *spo_,
-                              *sop_, pushTriplesToPatterns);
-    patternCreator.finish();
-    configurationJson_["num-subjects"] =
-        NumNormalAndInternal::fromNormal(numSubjects);
-    writeConfiguration();
-    result = std::move(patternCreator).getTripleSorter();
-  } else {
-    AD_CORRECTNESS_CHECK(sizeof...(nextSorter) == 1);
-    size_t numSubjects =
-        createPermutationPair(numColumns, std::move(sortedTriples), *spo_,
-                              *sop_, pushToNextSorter(nextSorter)...);
-    configurationJson_["num-subjects"] =
-        NumNormalAndInternal::fromNormal(numSubjects);
-    writeConfiguration();
+    patternCreator.emplace(getPatternFilename(),
+                           MAX_BUFFERED_ROWS_PER_SUBJECT_FOR_PATTERNS());
+    sortedTriples.hook_ = &patternCreator.value();
   }
+  size_t numSubjects =
+      createPermutationPair(numColumns, std::move(sortedTriples), *spo_, *sop_,
+                            pushToNextSorter(nextSorter)...);
+  std::unique_ptr<SubjectPatterns> result;
+  if (patternCreator.has_value()) {
+    result = patternCreator->finish();
+  }
+  configurationJson_["num-subjects"] =
+      NumNormalAndInternal::fromNormal(numSubjects);
+  writeConfiguration();
   return result;
 }
 

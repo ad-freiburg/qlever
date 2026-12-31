@@ -20,6 +20,10 @@
 #include "engine/idTable/CompressedExternalIdTable.h"
 #include "engine/idTable/IdTable.h"
 #include "index/KeyOrder.h"
+// NOTE: `ChunkHook.h` defines the `Block` and `SharedBlock` types, which are
+// also available in the C++17 mode of the build (unlike the rest of this
+// file), so that code which exists in both modes can refer to them.
+#include "index/chunkwisePermutationWriter/ChunkHook.h"
 #include "index/compressedRelationWriter/CompressedRelationHelpersImpl.h"
 #include "index/compressedRelationWriter/CompressedRelationWriter.h"
 #include "index/compressedRelationWriter/RelationBlockCutter.h"
@@ -27,17 +31,6 @@
 #include "util/InputRangeUtils.h"
 #include "util/NoCopyNoMove.h"
 #include "util/memorySize/MemorySize.h"
-
-namespace chunkwisePermutationWriter {
-// The blocks of sorted triples that the writer consumes, and a block that is
-// shared with other consumers, which may hold on to it asynchronously.
-//
-// NOTE: These types are also available in the C++17 mode of the build (unlike
-// the rest of this file), so that code which exists in both modes can refer
-// to them.
-using Block = IdTableStatic<0>;
-using SharedBlock = std::shared_ptr<const Block>;
-}  // namespace chunkwisePermutationWriter
 
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
 
