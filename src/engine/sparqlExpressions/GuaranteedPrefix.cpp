@@ -59,6 +59,78 @@ bool canEncodedIriStartWith(const EncodedIriManager& encodedIriManager,
 }
 
 // _____________________________________________________________________________
+std::vector<EncodedIriPrefixRange> getEncodedIriPrefixRanges(
+    const EncodedIriManager& encodedIriManager, std::string_view prefix,
+    bool caseInsensitive) {
+  using M = EncodedIriManager;
+  // The digits of an IRI have no case variants, so a variant is only extended
+  // as long as it agrees with the prefix of a pattern.
+  std::vector<std::string> variants{std::string{prefix}};
+  if (caseInsensitive) {
+    variants = LocaleManager::getCaseVariantsOfPrefix(
+        prefix, [&encodedIriManager](std::string_view variant) {
+          return canEncodedIriStartWith(encodedIriManager, variant);
+        });
+  }
+  std::vector<EncodedIriPrefixRange> result;
+  auto addRange = [&result](size_t tag, uint64_t first, uint64_t last,
+                            bool exact) {
+    result.push_back({M::makeIdFromPrefixIdxAndPayload(tag, first),
+                      M::makeIdFromPrefixIdxAndPayload(tag, last), exact});
+  };
+  static constexpr uint64_t maxPayload =
+      ad_utility::bitMaskForLowerBits(M::NumBitsEncoding);
+  for (const auto& variant : variants) {
+    for (size_t tag = 0; tag < encodedIriManager.patterns_.size(); ++tag) {
+      const auto& pattern = encodedIriManager.patterns_[tag];
+      // The `prefix_` of a pattern starts with `<`.
+      std::string_view patternPrefix =
+          std::string_view{pattern.prefix_}.substr(1);
+      if (ql::starts_with(patternPrefix, variant)) {
+        addRange(tag, 0, maxPayload, true);
+        continue;
+      }
+      if (!ql::starts_with(variant, patternPrefix)) {
+        continue;
+      }
+      // The prefix of the pattern is always followed by a digit.
+      std::string_view rest =
+          std::string_view{variant}.substr(patternPrefix.size());
+      if (encodedIri::leadingDigits(rest).empty()) {
+        continue;
+      }
+      if (!encodedIri::isPlainPrefixPattern(pattern, M::NumBitsEncoding)) {
+        addRange(tag, 0, maxPayload, false);
+        continue;
+      }
+      // An IRI of a plain prefix pattern consists of the prefix and digits
+      // (and of not more digits than fit into the `Id`).
+      if (encodedIri::leadingDigits(rest).size() != rest.size() ||
+          rest.size() > M::NumDigits) {
+        continue;
+      }
+      uint64_t first = M::encodeDecimalToNBit(rest);
+      size_t numBitsAfterRest =
+          M::NumBitsEncoding - rest.size() * M::NibbleSize;
+      addRange(tag, first,
+               first | ad_utility::bitMaskForLowerBits(numBitsAfterRest), true);
+    }
+  }
+  // All variants have the same length, so two of them yield the same range
+  // for a pattern or disjoint ranges.
+  auto key = [](const EncodedIriPrefixRange& range) {
+    return std::pair{range.first_.getBits(), range.last_.getBits()};
+  };
+  ql::ranges::sort(result, {}, key);
+  result.erase(std::unique(result.begin(), result.end(),
+                           [&key](const auto& a, const auto& b) {
+                             return key(a) == key(b);
+                           }),
+               result.end());
+  return result;
+}
+
+// _____________________________________________________________________________
 std::optional<GuaranteedPrefix> GuaranteedPrefix::fromChildOrNullopt(
     const SparqlExpression& child, std::string prefix,
     bool irisCanMatchWithoutStr, bool literalsWithDatatypeCanMatchWithoutStr,
@@ -198,12 +270,21 @@ std::optional<ExpressionResult> GuaranteedPrefix::evaluateOrNullopt(
              index.get() < range.second.get();
     });
   };
-  // All values that are not in the vocabulary (local vocab entries, encoded
-  // IRIs, numbers, ...) are left to `evaluateOnId`.
+  // An IRI that is encoded in the `Id` cannot match outside of the ranges of
+  // the prefix. All other values that are not in the vocabulary (local vocab
+  // entries, numbers, ...) are left to `evaluateOnId`.
   auto literalsWithDatatype = vocab.prefixRangesOfLiteralsWithDatatype("");
+  auto encodedIriRanges = getEncodedIriPrefixRanges(
+      context->_qec.getIndex().encodedIriManager(), prefix_, caseInsensitive_);
   auto isRejected = [this, &vocab, &literalRanges, &iriRanges, &isInNone,
-                     &literalsWithDatatype, datatypeIsKnownFromId](Id id) {
-    // TODO<RobinTF> Handle encoded IRIs more efficiently
+                     &literalsWithDatatype, &encodedIriRanges,
+                     datatypeIsKnownFromId](Id id) {
+    if (id.getDatatype() == Datatype::EncodedVal) {
+      return irisCanMatch_ &&
+             ql::ranges::none_of(encodedIriRanges, [id](const auto& range) {
+               return range.contains(id);
+             });
+    }
     if (id.getDatatype() != Datatype::VocabIndex) {
       return false;
     }
@@ -388,10 +469,11 @@ ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
   }
 
   // Otherwise decide each value by its `Id`. All values that are not in one
-  // of the blocks (local vocab entries, encoded IRIs, numbers, WKT literals of
-  // a geo vocabulary, ...) are left to `evaluateOnId`.
-  bool encodedIrisCanMatch = canEncodedIriStartWith(
-      context->_qec.getIndex().encodedIriManager(), prefix_);
+  // of the blocks (local vocab entries, numbers, WKT literals of a geo
+  // vocabulary, ...) are left to `evaluateOnId`, except for the IRIs that are
+  // encoded in the `Id`, which are decided by their ranges.
+  auto encodedIriRanges = getEncodedIriPrefixRanges(
+      context->_qec.getIndex().encodedIriManager(), prefix_, false);
   // NOTE: This is evaluated for each row, so keep the single range of an
   // exact block next to the range of the block.
   struct ExactBlock {
@@ -428,11 +510,22 @@ ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
       }
       return evaluateOnId(id);
     }
+    if (id.getDatatype() == Datatype::EncodedVal) {
+      // As for the IRIs of the vocabulary.
+      if (!irisCanMatch_) {
+        return Id::makeUndefined();
+      }
+      for (const auto& range : encodedIriRanges) {
+        if (range.contains(id)) {
+          return range.exact_ ? Id::makeFromBool(true) : evaluateOnId(id);
+        }
+      }
+      return Id::makeFromBool(false);
+    }
     // Inside of `STR()`, values of some datatypes can be told not to start
     // with the prefix without computing their string.
     if (childIsStrExpression_ &&
-        (!canStringOfDatatypeStartWith(id.getDatatype(), prefix_) ||
-         (id.getDatatype() == Datatype::EncodedVal && !encodedIrisCanMatch))) {
+        !canStringOfDatatypeStartWith(id.getDatatype(), prefix_)) {
       return Id::makeFromBool(false);
     }
     return evaluateOnId(id);
