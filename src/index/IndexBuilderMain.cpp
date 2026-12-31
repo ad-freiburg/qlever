@@ -255,7 +255,6 @@ int main(int argc, char** argv) {
   // rejects a negative value right away.
   std::optional<ad_utility::NonNegative> indexRowsPerBlock;
   bool noResourceUsageLog = false;
-  std::string vocabularyOrder;
   uint32_t resourceUsageIntervalS = 1;
 
   ad_utility::ParameterToProgramOptionFactory optionFactory{
@@ -363,7 +362,7 @@ int main(int argc, char** argv) {
       ad_utility::VocabularyType::getListOfValuesForIndexBuilding());
   add("vocabulary-type", po::value(&config.vocabType_), msg.c_str());
 
-  add("vocabulary-order", po::value(&vocabularyOrder)->default_value("legacy"),
+  add("vocabulary-order", po::value(&config.vocabularyOrder_),
       "The order of the IRIs and literals in the vocabulary: `legacy` (the "
       "default), `codepoint`, or `collation-for-language-tags`. The order "
       "affects ORDER BY, the comparisons `<` and `>` on strings, and prefix "
@@ -492,15 +491,6 @@ int main(int argc, char** argv) {
       return EXIT_SUCCESS;
     }
     po::notify(optionsMap);
-    if (vocabularyOrder == "codepoint") {
-      config.codepointOrder_ = true;
-    } else if (vocabularyOrder == "collation-for-language-tags") {
-      config.collationForLanguageTags_ = true;
-    } else if (vocabularyOrder != "legacy") {
-      throw std::runtime_error{
-          "The value of `--vocabulary-order` must be `legacy`, `codepoint`, "
-          "or `collation-for-language-tags`"};
-    }
   } catch (const std::exception& e) {
     std::cerr << "Error in command-line argument: " << e.what() << std::endl;
     std::cerr << boostOptions << std::endl;

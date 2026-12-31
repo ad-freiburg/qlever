@@ -1757,7 +1757,7 @@ TEST(IndexImpl, codepointOrder) {
   // Plain literals that are sorted differently by the ICU collation and by
   // codepoints.
   TestIndexConfig config{"<s> <p> \"a\" . <s> <p> \"B\" . <s> <p> \"Z\" ."};
-  config.codepointOrder = true;
+  config.vocabularyOrder = ad_utility::VocabularyOrder::Codepoint;
   auto index = makeTestIndex(std::move(config));
   // NOTE: `makeTestIndex` loads the index from disk, so this also checks that
   // the order is detected when the index is loaded.
@@ -1786,7 +1786,7 @@ TEST(IndexImpl, iriOrderWithoutClosingBracket) {
   {
     TestIndexConfig config{
         "<s> <p> <x/1> . <s> <p> <x/10> . <s> <p> <x/a> . <s> <p> <x/a/b> ."};
-    config.codepointOrder = true;
+    config.vocabularyOrder = ad_utility::VocabularyOrder::Codepoint;
     auto index = makeTestIndex(std::move(config));
     auto& impl = index.getImpl();
     // NOTE: `makeTestIndex` loads the index from disk, so this also checks that
