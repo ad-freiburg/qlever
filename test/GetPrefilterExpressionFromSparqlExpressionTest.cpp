@@ -598,13 +598,13 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
                        pr(prefixRegex(L("\"de\"")), varX));
   evalAndEqualityCheck(strStartsSprql(L("\"\""), varX));
   evalAndEqualityCheck(strStartsSprql(L("\"someRefStr\""), varX));
-  evalAndEqualityCheck(regexSparql(varX, L("\"^prefix\"")),
-                       pr(prefixRegex(L("\"prefix\"")), varX));
   // The prefilter of a `REGEX` that is evaluated as a regex keeps the literals
   // that a split vocabulary keeps apart (their content can match).
   auto regexPrefix = [](const auto& prefix, bool caseInsensitive = false) {
     return prefixRegex(prefix, false, caseInsensitive, true);
   };
+  evalAndEqualityCheck(regexSparql(varX, L("\"^prefix\"")),
+                       pr(regexPrefix(L("\"prefix\"")), varX));
   // A prefix regex followed by other regex syntax still prefilters on the
   // guaranteed literal prefix (here `prefix`).
   evalAndEqualityCheck(regexSparql(varX, L("\"^prefix[0-9]\"")),
@@ -666,7 +666,7 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   evalAndEqualityCheck(negatedStrStarts(),
                        pr(notExpr(prefixRegex(L("\"de\""))), varX));
   evalAndEqualityCheck(negatedPrefixRegex(),
-                       pr(notExpr(prefixRegex(L("\"prefix\""))), varX));
+                       pr(notExpr(regexPrefix(L("\"prefix\""))), varX));
   // With the legacy order of the vocabulary, the range of a prefix also
   // contains values that do not start with it (e.g. "ÄBC" for the prefix
   // "abc"), so neither of the two is prefiltered.
