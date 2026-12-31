@@ -245,6 +245,39 @@ TEST(LibQlever, strStartsIsUndefForLiteralsWithDatatypeWithLegacyOrder) {
             "\"b\"@en\tfalse\n\"b\"^^<t>\t\n");
 }
 
+// Test that a `REGEX` with a prefix finds the literals with a datatype for
+// both orders of the vocabulary, with blocks so tiny that the filter can skip
+// blocks (with the codepoint order, these literals are in a block of their
+// own).
+TEST(LibQlever, prefixRegexFindsLiteralsWithDatatype) {
+  std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
+  {
+    auto file = ad_utility::makeOfstream(filename);
+    for (size_t i = 0; i < 8; ++i) {
+      file << "<s" << i << "> <p> \"ab" << i << "\", \"ab" << i
+           << "\"^^<t>, \"xy" << i << "\", \"xy" << i << "\"^^<t> .\n";
+    }
+  }
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
+  using ad_utility::VocabularyOrder;
+  for (const auto& order :
+       {VocabularyOrder::Legacy, VocabularyOrder::Codepoint}) {
+    IndexBuilderConfig c;
+    c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
+    c.baseName_ = absl::StrCat(gtestCurrentTestName(), order.toString());
+    c.vocabularyOrder_ = order;
+    c.indexRowsPerBlock_ = 2;
+    Qlever::buildIndex(c);
+    EngineConfig ec{c};
+    Qlever engine{ec};
+    EXPECT_EQ(engine.query("SELECT (COUNT(*) AS ?c) { ?s <p> ?o "
+                           "FILTER(REGEX(?o, \"^ab\")) }",
+                           ad_utility::MediaType::tsv),
+              "?c\n16\n")
+        << order.toString();
+  }
+}
+
 // Test that an index sorts IRIs including their closing `>` (as older versions
 // of QLever do) unless it is built with the codepoint order.
 TEST(LibQlever, iriOrderDependsOnCodepointOrder) {
@@ -375,6 +408,54 @@ TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
     EXPECT_EQ(prefixMatch("abc"), (V{"\"abc\"", "\"abc\"@de", "?v"}))
         << order.toString();
     EXPECT_EQ(prefixMatch("abd"), (V{"\"abd\"^^<t>", "?v"}))
+        << order.toString();
+  }
+}
+
+// Test that a `REGEX` with a prefix also finds the literals that a split
+// vocabulary keeps apart (here the WKT literals of a geo-split vocabulary),
+// with blocks so tiny that the filter can skip blocks.
+TEST(LibQlever, prefixRegexOnSplitOffLiterals) {
+  std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
+  {
+    auto file = ad_utility::makeOfstream(filename);
+    file << "@prefix geo: <http://www.opengis.net/ont/geosparql#> .\n";
+    for (size_t i = 0; i < 8; ++i) {
+      file << "<s" << i << "> <p> \"LINESTRING(" << i
+           << " 1, 2 2)\"^^geo:wktLiteral, "
+           << "\"POLYGON((" << i << " 0, 1 1, 0 1, " << i
+           << " 0))\"^^geo:wktLiteral, \"LINESTRING" << i << "\", \"abc" << i
+           << "\" .\n";
+    }
+  }
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
+  auto tsv = ad_utility::MediaType::tsv;
+  using ad_utility::VocabularyOrder;
+  for (const auto& order :
+       {VocabularyOrder::Legacy, VocabularyOrder::Codepoint}) {
+    IndexBuilderConfig c;
+    c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
+    c.baseName_ = absl::StrCat(gtestCurrentTestName(), order.toString());
+    c.vocabularyOrder_ = order;
+    c.vocabType_ = ad_utility::VocabularyType{
+        ad_utility::VocabularyType::Enum::OnDiskCompressedGeoSplit};
+    c.indexRowsPerBlock_ = 2;
+    Qlever::buildIndex(c);
+    EngineConfig ec{c};
+    Qlever engine{ec};
+    auto count = [&](std::string_view filter) {
+      return engine.query(
+          absl::StrCat("SELECT (COUNT(*) AS ?c) { ?s <p> ?o FILTER(", filter,
+                       ") }"),
+          tsv);
+    };
+    EXPECT_EQ(count("REGEX(?o, \"^LINESTRING.\")"), "?c\n16\n")
+        << order.toString();
+    EXPECT_EQ(count("REGEX(?o, \"^POLYGON.*0\")"), "?c\n8\n")
+        << order.toString();
+    EXPECT_EQ(count("REGEX(?o, \"^polygon\", \"i\")"), "?c\n8\n")
+        << order.toString();
+    EXPECT_EQ(count("!REGEX(?o, \"^LINESTRING.\")"), "?c\n16\n")
         << order.toString();
   }
 }

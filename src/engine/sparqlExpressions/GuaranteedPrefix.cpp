@@ -457,7 +457,8 @@ GuaranteedPrefix::getPrefilterExpressionForMetadata(
   prefilterVec.emplace_back(
       std::make_unique<prefilterExpressions::PrefixRegexExpression>(
           TripleComponent::Literal::literalWithNormalizedContent(prefix_),
-          false, caseInsensitive_, childIsStrExpression_),
+          false, caseInsensitive_, literalsWithDatatypeCanMatch_,
+          childIsStrExpression_),
       variable_);
   return prefilterVec;
 }

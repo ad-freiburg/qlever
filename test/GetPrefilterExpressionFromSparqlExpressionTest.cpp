@@ -600,10 +600,15 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   evalAndEqualityCheck(strStartsSprql(L("\"someRefStr\""), varX));
   evalAndEqualityCheck(regexSparql(varX, L("\"^prefix\"")),
                        pr(prefixRegex(L("\"prefix\"")), varX));
+  // The prefilter of a `REGEX` that is evaluated as a regex keeps the literals
+  // that a split vocabulary keeps apart (their content can match).
+  auto regexPrefix = [](const auto& prefix, bool caseInsensitive = false) {
+    return prefixRegex(prefix, false, caseInsensitive, true);
+  };
   // A prefix regex followed by other regex syntax still prefilters on the
   // guaranteed literal prefix (here `prefix`).
   evalAndEqualityCheck(regexSparql(varX, L("\"^prefix[0-9]\"")),
-                       pr(prefixRegex(L("\"prefix\"")), varX));
+                       pr(regexPrefix(L("\"prefix\"")), varX));
   // A regex that is not anchored at the start, or that has a top-level
   // alternation, cannot be prefiltered.
   evalAndEqualityCheck(regexSparql(varX, L("\"prefix\"")));
@@ -611,10 +616,10 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   // Constant flags are taken into account for the prefiltering. Flags that
   // don't affect the meaning of the prefix are simply ignored...
   evalAndEqualityCheck(regexSparqlWithFlags(varX, L("\"^prefix\""), L("\"\"")),
-                       pr(prefixRegex(L("\"prefix\"")), varX));
+                       pr(regexPrefix(L("\"prefix\"")), varX));
   evalAndEqualityCheck(
       regexSparqlWithFlags(varX, L("\"^prefix\""), L("\"sU\"")),
-      pr(prefixRegex(L("\"prefix\"")), varX));
+      pr(regexPrefix(L("\"prefix\"")), varX));
   // ... whereas the `m` flag makes `^` match after every newline, so that a
   // prefilter would be unsound...
   evalAndEqualityCheck(
@@ -627,10 +632,10 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   // and uses the ranges of the case variants of the prefix (see
   // `getPrefixCandidateRanges`).
   evalAndEqualityCheck(regexSparqlWithFlags(varX, L("\"^PreFix\""), L("\"i\"")),
-                       pr(prefixRegex(L("\"PreFix\""), false, true), varX));
+                       pr(regexPrefix(L("\"PreFix\""), true), varX));
   evalAndEqualityCheck(
       regexSparqlWithFlags(varX, L("\"^prefix[0-9]\""), L("\"iU\"")),
-      pr(prefixRegex(L("\"prefix\""), false, true), varX));
+      pr(regexPrefix(L("\"prefix\""), true), varX));
   // Flags that are not known at query planning time also disable the
   // prefiltering (invalid constant flags are rejected at construction time, see
   // `RegexExpression, invalidConstruction`).
@@ -638,10 +643,12 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   // An expression on `STR(?var)` yields a prefilter that is marked
   // accordingly, since it not only has to match "Bob", but also "Bob"@en,
   // "Bob"^^<iri>, <Bob>, and so on (see `PrefixRegexExpression`).
-  evalAndEqualityCheck(strStartsSprql(strSprql(varX), L("\"Bob\"")),
-                       pr(prefixRegex(L("\"Bob\""), false, false, true), varX));
-  evalAndEqualityCheck(regexSparql(strSprql(varX), L("\"^Bob\"")),
-                       pr(prefixRegex(L("\"Bob\""), false, false, true), varX));
+  evalAndEqualityCheck(
+      strStartsSprql(strSprql(varX), L("\"Bob\"")),
+      pr(prefixRegex(L("\"Bob\""), false, false, true, true), varX));
+  evalAndEqualityCheck(
+      regexSparql(strSprql(varX), L("\"^Bob\"")),
+      pr(prefixRegex(L("\"Bob\""), false, false, true, true), varX));
   evalAndEqualityCheck(strStartsSprql(strSprql(L("\"\"")), L("\"Bob\"")));
   // A negated `REGEX` with more than a prefix is not prefiltered at all: the
   // range of the prefix is computed on the PRIMARY level of the collation and
