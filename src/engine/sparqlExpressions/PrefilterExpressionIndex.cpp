@@ -660,15 +660,43 @@ BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
     }
   }
 
-  // On `STR(?var)`, blocks are only skipped in the non-negated case. With an
-  // order by codepoints, the case-invariant prefix from above is not valid.
+  // On `STR(?var)`, the blocks of the negation that can be skipped are those
+  // with only literals from the exact range of the prefix (the string of each
+  // of them starts with the prefix). All other values are kept, in particular
+  // the IRIs. With an order by codepoints, the case-invariant prefix from above
+  // is not valid.
   if (appliedToStr_) {
     bool rangesAreExact =
         vocab.getLocaleManager().usesCodepointOrder() &&
         !vocab.getCaseComparator().usesLegacyVocabularyOrder();
-    if (isNegated_ || getTotalComplement || prefix.empty() ||
-        (caseInsensitive_ && rangesAreExact)) {
-      return {BlockMetadataRange{blockRange.begin(), blockRange.end()}};
+    BlockMetadataRanges allBlocks{
+        BlockMetadataRange{blockRange.begin(), blockRange.end()}};
+    if (getTotalComplement || prefix.empty() ||
+        (caseInsensitive_ && rangesAreExact) ||
+        (isNegated_ && (!rangesAreExact || caseInsensitive_))) {
+      return allBlocks;
+    }
+    if (isNegated_) {
+      auto [lowerVocabIndex, upperVocabIndex] = getVocabRange(prefix);
+      if (lowerVocabIndex == upperVocabIndex) {
+        return allBlocks;
+      }
+      // NOTE: The comparisons only hold for the entries of the vocabulary and
+      // the local vocab, so the values of all other datatypes are added.
+      return detail::logicalOps::getUnionOfBlockRanges(
+          OrExpression(
+              make<LessThanExpression>(Id::makeFromVocabIndex(lowerVocabIndex)),
+              make<GreaterThanExpression>(
+                  Id::makeFromVocabIndex(upperVocabIndex.decremented())))
+              .evaluateImpl(index, idRange, blockRange, false),
+          getRangesForDatatypes(
+              idRange, blockRange, false,
+              std::vector<Datatype>{
+                  Datatype::Bool, Datatype::Int, Datatype::Double,
+                  Datatype::SecondaryVocabIndex, Datatype::TextRecordIndex,
+                  Datatype::Date, Datatype::GeoPoint, Datatype::WordVocabIndex,
+                  Datatype::BlankNodeIndex, Datatype::EncodedVal,
+                  Datatype::TripleTermIndex}));
     }
     return evaluateOnStr(index, prefix, caseInsensitive_, idRange, blockRange);
   }

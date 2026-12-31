@@ -251,7 +251,9 @@ class RegexExpression : public RegexExpressionBase {
     if (!prefixInfo_.has_value()) {
       return {};
     }
-    return prefixInfo_->prefix_.getPrefilterExpressionForMetadata(isNegated);
+    return prefixInfo_->prefix_.getPrefilterExpressionForMetadata(
+        isNegated, prefixInfo_->isExactlyThePrefixCheck_ &&
+                       !context.hasLegacyVocabularyOrder());
   }
 
   // If we know a guaranteed prefix, assume that only 10^-k entries remain,
