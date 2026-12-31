@@ -656,7 +656,7 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   // `^prefix` is answered by the range search of `ql:prefix-match`, and is
   // prefiltered like it (see `RegexExpression::legacyPrefixMatch_`).
   ad_utility::testing::TestIndexConfig legacyConfig;
-  legacyConfig.codepointOrder = false;
+  legacyConfig.vocabularyOrder = ad_utility::VocabularyOrder::Legacy;
   auto* legacyQec = ad_utility::testing::getQec(std::move(legacyConfig));
   makeEvalAndEqualityCheck(legacyQec->getLocalVocabContext())(
       notSprqlExpr(regexSparql(varX, L("\"^prefix\""))),

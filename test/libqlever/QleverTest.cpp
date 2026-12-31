@@ -198,7 +198,7 @@ TEST(LibQlever, prefixCheckOnSortedColumnWithWordFromUpdate) {
   IndexBuilderConfig c;
   c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
   c.baseName_ = std::string{gtestCurrentTestName()};
-  c.codepointOrder_ = true;
+  c.vocabularyOrder_ = ad_utility::VocabularyOrder::Codepoint;
   Qlever::buildIndex(c);
   EngineConfig ec{c};
   ec.persistUpdates_ = false;
@@ -217,7 +217,7 @@ TEST(LibQlever, prefixCheckOnSortedColumnWithWordFromUpdate) {
 }
 
 // Test that an index sorts IRIs including their closing `>` (as older versions
-// of QLever do) unless it is built with `codepointOrder_`.
+// of QLever do) unless it is built with the codepoint order.
 TEST(LibQlever, iriOrderDependsOnCodepointOrder) {
   std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
   ad_utility::makeOfstream(filename) << "<s> <p> <x/a>, <x/a-b> .";
@@ -228,7 +228,8 @@ TEST(LibQlever, iriOrderDependsOnCodepointOrder) {
     IndexBuilderConfig c;
     c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
     c.baseName_ = absl::StrCat(gtestCurrentTestName(), codepointOrder);
-    c.codepointOrder_ = codepointOrder;
+    c.vocabularyOrder_ = codepointOrder ? ad_utility::VocabularyOrder::Codepoint
+                                        : ad_utility::VocabularyOrder::Legacy;
     Qlever::buildIndex(c);
     EngineConfig ec{c};
     Qlever engine{ec};
@@ -288,22 +289,17 @@ TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
       "SELECT ?v { ?s <p> ?v . ?s <p> ?w FILTER(%s) }",
       "SELECT ?v { ?v <q> ?o FILTER(%s) }"};
 
-  struct Order {
-    std::string name_;
-    bool codepointOrder_;
-    bool collationForLanguageTags_;
-  };
-  std::vector<Order> orders{{"legacy", false, false},
-                            {"codepoint", true, false}};
+  using ad_utility::VocabularyOrder;
+  std::vector<VocabularyOrder> orders{VocabularyOrder::Legacy,
+                                      VocabularyOrder::Codepoint};
   if constexpr (ad_utility::useICUDefault) {
-    orders.push_back({"collation-for-language-tags", false, true});
+    orders.push_back(VocabularyOrder::CollationForLanguageTags);
   }
   for (const auto& order : orders) {
     IndexBuilderConfig c;
     c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
-    c.baseName_ = absl::StrCat(gtestCurrentTestName(), order.name_);
-    c.codepointOrder_ = order.codepointOrder_;
-    c.collationForLanguageTags_ = order.collationForLanguageTags_;
+    c.baseName_ = absl::StrCat(gtestCurrentTestName(), order.toString());
+    c.vocabularyOrder_ = order;
     Qlever::buildIndex(c);
     EngineConfig ec{c};
     Qlever engine{ec};
@@ -311,13 +307,13 @@ TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
                   nlohmann::json::parse(ad_utility::makeIfstream(
                       c.baseName_ + CONFIGURATION_FILE)),
                   qlever::vocabularyOrderSetting),
-              order.name_);
+              order.toString());
     for (const auto& pattern : patterns) {
       for (const auto& [fast, reference] : filters) {
         // NOTE: With the legacy order, a `REGEX` that is just `^prefix` is
         // answered by a range search, which also matches strings that only
         // start with the prefix on the primary level of the collation.
-        if (order.name_ == "legacy" &&
+        if (order == VocabularyOrder::Legacy &&
             fast.find("REGEX(") != std::string::npos &&
             !ql::ends_with(fast, "\"i\")")) {
           continue;
@@ -325,13 +321,14 @@ TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
         // NOTE: With the legacy order, a negated `STRSTARTS` without `STR`
         // wrongly returns the literals with a datatype (their block cannot be
         // told from the `Id`).
-        if (order.name_ == "legacy" && ql::starts_with(fast, "!STRSTARTS(?v")) {
+        if (order == VocabularyOrder::Legacy &&
+            ql::starts_with(fast, "!STRSTARTS(?v")) {
           continue;
         }
         EXPECT_EQ(
             rows(engine, absl::StrReplaceAll(pattern, {{"%s", fast}})),
             rows(engine, absl::StrReplaceAll(pattern, {{"%s", reference}})))
-            << order.name_ << ": " << pattern << " with " << fast;
+            << order.toString() << ": " << pattern << " with " << fast;
       }
     }
     // The range search of `ql:prefix-match` finds the literals of all kinds
@@ -344,8 +341,9 @@ TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
                                prefix, "\") }"));
     };
     EXPECT_EQ(prefixMatch("abc"), (V{"\"abc\"", "\"abc\"@de", "?v"}))
-        << order.name_;
-    EXPECT_EQ(prefixMatch("abd"), (V{"\"abd\"^^<t>", "?v"})) << order.name_;
+        << order.toString();
+    EXPECT_EQ(prefixMatch("abd"), (V{"\"abd\"^^<t>", "?v"}))
+        << order.toString();
   }
 }
 

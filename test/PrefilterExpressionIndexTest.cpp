@@ -137,7 +137,7 @@ class PrefilterExpressionOnMetadataTest : public ::testing::Test {
   // vocabulary (ICU collation), and several tests are about the collation.
   QueryExecutionContext* qet = ad_utility::testing::getQec([] {
     ad_utility::testing::TestIndexConfig config{turtleInput};
-    config.codepointOrder = false;
+    config.vocabularyOrder = ad_utility::VocabularyOrder::Legacy;
     return config;
   }());
   const LocalVocabContext& lvc = qet->getLocalVocabContext();
@@ -1677,7 +1677,7 @@ TEST_F(PrefilterExpressionOnMetadataTest, testPrefixRegexWithContractions) {
   ad_utility::testing::TestIndexConfig config{turtle};
   config.encodedPrefixesWithoutAngleBrackets =
       std::vector<std::string>{"http://ex/"};
-  config.codepointOrder = false;
+  config.vocabularyOrder = ad_utility::VocabularyOrder::Legacy;
   auto* qec = ad_utility::testing::getQec(std::move(config));
 
   // One block per word, in the order of the `Id`s of the words.
