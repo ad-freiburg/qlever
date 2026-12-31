@@ -643,14 +643,33 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   evalAndEqualityCheck(regexSparql(strSprql(varX), L("\"^Bob\"")),
                        pr(prefixRegex(L("\"Bob\""), false, false, true), varX));
   evalAndEqualityCheck(strStartsSprql(strSprql(L("\"\"")), L("\"Bob\"")));
-  // A negated `REGEX` or `STRSTARTS` is not prefiltered at all: the range of
-  // the prefix is computed on the PRIMARY level of the collation and hence also
-  // contains values that do not start with the prefix (e.g. "ÄBC" for the
-  // prefix "abc"). Those values satisfy the negated expression, so their blocks
-  // must not be dropped. See
-  // `GuaranteedPrefix::getPrefilterExpressionForMetadata`.
-  evalAndEqualityCheck(notSprqlExpr(regexSparql(varX, L("\"^prefix\""))));
-  evalAndEqualityCheck(notSprqlExpr(strStartsSprql(varX, L("\"de\""))));
+  // A negated `REGEX` with more than a prefix is not prefiltered at all. The
+  // values in the range of the prefix that do not match the rest of the regex
+  // satisfy the negated expression, so their blocks must not be dropped.
+  evalAndEqualityCheck(notSprqlExpr(regexSparql(varX, L("\"^prefix[0-9]\""))));
+  // With the codepoint order of the vocabulary (as here), the range of a
+  // prefix contains exactly the values that start with it, so a negated
+  // `STRSTARTS` and a negated `REGEX` that is just `^prefix` are prefiltered.
+  auto negatedStrStarts = [&]() {
+    return notSprqlExpr(strStartsSprql(varX, L("\"de\"")));
+  };
+  auto negatedPrefixRegex = [&]() {
+    return notSprqlExpr(regexSparql(varX, L("\"^prefix\"")));
+  };
+  evalAndEqualityCheck(negatedStrStarts(),
+                       pr(notExpr(prefixRegex(L("\"de\""))), varX));
+  evalAndEqualityCheck(negatedPrefixRegex(),
+                       pr(notExpr(prefixRegex(L("\"prefix\""))), varX));
+  // With the legacy order of the vocabulary, the range of a prefix also
+  // contains values that do not start with it (e.g. "ÄBC" for the prefix
+  // "abc"), so neither of the two is prefiltered.
+  ad_utility::testing::TestIndexConfig legacyConfig;
+  legacyConfig.vocabularyOrder = ad_utility::VocabularyOrder::Legacy;
+  auto* legacyQec = ad_utility::testing::getQec(std::move(legacyConfig));
+  auto legacyCheck =
+      makeEvalAndEqualityCheck(legacyQec->getLocalVocabContext());
+  legacyCheck(negatedStrStarts());
+  legacyCheck(negatedPrefixRegex());
   // The dedicated `ql:prefix-match` function is prefiltered in the same way as
   // `STRSTARTS` (note that its argument is a plain prefix, not a regex). Unlike
   // `STRSTARTS`, it is also prefiltered when negated, as it is defined via the
