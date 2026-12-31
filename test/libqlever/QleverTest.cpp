@@ -328,6 +328,18 @@ TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
             << order.name_ << ": " << pattern << " with " << fast;
       }
     }
+    // The range search of `ql:prefix-match` finds the literals of all kinds
+    // (they form up to three blocks of the vocabulary).
+    using V = std::vector<std::string>;
+    auto prefixMatch = [&](std::string_view prefix) {
+      return rows(engine,
+                  absl::StrCat("SELECT ?v { ?s <p> ?v FILTER ql:prefix-match("
+                               "?v, \"",
+                               prefix, "\") }"));
+    };
+    EXPECT_EQ(prefixMatch("abc"), (V{"\"abc\"", "\"abc\"@de", "?v"}))
+        << order.name_;
+    EXPECT_EQ(prefixMatch("abd"), (V{"\"abd\"^^<t>", "?v"})) << order.name_;
   }
 }
 

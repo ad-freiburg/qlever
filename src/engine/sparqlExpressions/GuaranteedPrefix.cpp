@@ -11,6 +11,8 @@
 
 #include <absl/strings/str_cat.h>
 
+#include <array>
+
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/SparqlExpressionGenerators.h"
 
@@ -316,9 +318,29 @@ ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
   // a geo vocabulary, ...) are left to `evaluateOnId`.
   bool encodedIrisCanMatch = canEncodedIriStartWith(
       context->_qec.getIndex().encodedIriManager(), prefix_);
+  // NOTE: This is evaluated for each row, so keep the single range of an
+  // exact block next to the range of the block.
+  struct ExactBlock {
+    Range block_;
+    Range matches_;
+  };
+  std::array<ExactBlock, 4> exactBlocks;
+  for (size_t i = 0; i < blocks.size(); ++i) {
+    const Block& block = blocks[i];
+    bool isExact = block.exact_ && block.matches_.has_value();
+    // An empty range contains no index.
+    exactBlocks[i] =
+        isExact ? ExactBlock{block.block_, block.matches_.value().at(0)}
+                : ExactBlock{};
+  }
   auto evaluate = [&](Id id) {
     if (id.getDatatype() == Datatype::VocabIndex) {
       auto index = id.getVocabIndex();
+      for (const auto& block : exactBlocks) {
+        if (contains(block.block_, index)) {
+          return Id::makeFromBool(contains(block.matches_, index));
+        }
+      }
       for (const auto& block : blocks) {
         if (contains(block.block_, index)) {
           if (!block.matches_.has_value()) {
@@ -327,10 +349,7 @@ ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
           bool isCandidate = ql::ranges::any_of(
               block.matches_.value(),
               [&](const Range& range) { return contains(range, index); });
-          if (!isCandidate || block.exact_) {
-            return Id::makeFromBool(isCandidate);
-          }
-          return evaluateOnId(id);
+          return isCandidate ? evaluateOnId(id) : Id::makeFromBool(false);
         }
       }
       return evaluateOnId(id);

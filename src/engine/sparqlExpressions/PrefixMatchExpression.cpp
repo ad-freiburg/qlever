@@ -91,6 +91,9 @@ ExpressionResult PrefixMatchExpression::evaluateForChild(
     if (!vocab.getCaseComparator().usesLegacyVocabularyOrder()) {
       addRanges(vocab.prefixRangesOfLiteralsWithDatatype(prefix_));
     }
+    // The same holds for the literals with a language tag if they are sorted
+    // by collation (otherwise the range is empty).
+    addRanges(vocab.prefixRangesOfLiteralsWithLanguageTag(prefix_));
     if (childIsStrExpression_) {
       addRanges(vocab.prefixRanges("<" + prefix_));
     }

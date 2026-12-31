@@ -676,10 +676,10 @@ TEST(StringSortComparatorTest, CollationForLanguageTags) {
 
   // The other two orders have no such block.
   using Icu = TripleComponentComparatorImpl<LocaleManagerICU>;
-  EXPECT_FALSE(Icu(LocaleConfig{"en", "US", false, true})
+  EXPECT_FALSE(Icu(LocaleConfig{"en", "US", false, true, false})
                    .usesCollationForLanguageTags());
-  EXPECT_TRUE(
-      Icu(LocaleConfig{"en", "US", false, true}).hasExactPrefixRanges('"'));
+  EXPECT_TRUE(Icu(LocaleConfig{"en", "US", false, true, false})
+                  .hasExactPrefixRanges('"'));
   EXPECT_FALSE(Icu(LocaleConfig{"en", "US", false, false, true})
                    .hasExactPrefixRanges('"'));
 
