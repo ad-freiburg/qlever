@@ -90,13 +90,8 @@ class StrStartsExpression : public StrStartsExpressionBase {
     if (!prefix_.has_value()) {
       return {};
     }
-    // NOTE: With the legacy order, the ranges of the prefix are not exact, so
-    // skipping blocks for the negation can miss results (for example, "abc"
-    // for the prefix "A"). It is kept for `?var` for now, because it has
-    // always been done and it is what makes the negation fast there.
     return prefix_->getPrefilterExpressionForMetadata(
-        isNegated, !context.hasLegacyVocabularyOrder() ||
-                       !prefix_->childIsStrExpression());
+        isNegated, !context.hasLegacyVocabularyOrder());
   }
 };
 
