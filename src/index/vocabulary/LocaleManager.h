@@ -179,10 +179,7 @@ struct LocaleConfig {
   // `TripleComponentComparatorImpl::legacyVocabularyOrder_`). This is the order
   // of all indexes built before, with the ICU collation as well as with the
   // codepoint order. Only the `TripleComponentComparatorImpl` uses this.
-  //
-  // TODO<RobinTF> Drop this flag as soon as we make the next breaking change
-  // to the index format.
-  bool legacyVocabularyOrder_ = false;
+  bool legacyVocabularyOrder_ = true;
 };
 
 #ifndef QLEVER_NO_UNICODE

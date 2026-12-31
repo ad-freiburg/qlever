@@ -112,12 +112,6 @@ class UnicodeVocabulary {
 
     // A plain `lower_bound(prefix, ...)` would treat the prefix as a full word
     // and drop a trailing `>` of an IRI prefix (see `getSortKeyOfPrefix`).
-    //
-    // TODO<#3101> When rebasing #3101 onto this change, keep
-    // `getSortKeyOfPrefix` for the lower bound and remove this TODO. IRI prefix
-    // ranges contain exactly the IRIs whose `STR` starts with the prefix, so
-    // the `REGEX` evaluation of #3101 needs no special handling of prefixes
-    // that contain `>`.
     auto lb =
         lower_bound(_comparator.getSortKeyOfPrefix(prefix, SortLevel::PRIMARY),
                     SortLevel::PRIMARY);

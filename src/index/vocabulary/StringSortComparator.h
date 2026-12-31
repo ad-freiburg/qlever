@@ -507,7 +507,7 @@ class TripleComponentComparatorImpl {
   // of `qlever::vocabularyOrderSetting`: the full IRI is compared (so that e.g.
   // `<a-b>` comes before `<a>`), and all literals are sorted by their content,
   // which ends at the first quotation mark that is not preceded by a backslash.
-  bool legacyVocabularyOrder_ = false;
+  bool legacyVocabularyOrder_ = true;
 
   /* Split a string into its components to prepare collation.
    * SplitValType = SplitVal will transform the inner string according to the

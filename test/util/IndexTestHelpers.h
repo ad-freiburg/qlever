@@ -29,7 +29,6 @@
 #include "index/vocabulary/EncodedIriPattern.h"
 #include "util/DefaultedHash.h"
 #include "util/Executor.h"
-#include "util/UnicodeSupport.h"
 #include "util/memorySize/MemorySize.h"
 
 // Several useful functions to quickly set up an `Index` and a

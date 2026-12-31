@@ -77,12 +77,20 @@ ExpressionResult PrefixMatchExpression::evaluate(
   // Compute the (one or two) ranges.
   std::vector<std::pair<Id, Id>> lowerAndUpperIds;
   lowerAndUpperIds.reserve(actualPrefixes.size());
-  for (const auto& prefix : actualPrefixes) {
-    const auto& ranges = context->_qec.getIndex().prefixRanges(prefix);
-    for (const auto& [begin, end] : ranges.ranges()) {
+  auto addRanges = [&lowerAndUpperIds](const auto& prefixRanges) {
+    for (const auto& [begin, end] : prefixRanges.ranges()) {
       lowerAndUpperIds.emplace_back(Id::makeFromVocabIndex(begin),
                                     Id::makeFromVocabIndex(end));
     }
+  };
+  for (const auto& prefix : actualPrefixes) {
+    addRanges(context->_qec.getIndex().prefixRanges(prefix));
+  }
+  // Unless the vocabulary has the legacy order, the literals with a datatype
+  // are in a block of their own.
+  const auto& vocab = context->_qec.getIndex().getVocab();
+  if (!vocab.getCaseComparator().usesLegacyVocabularyOrder()) {
+    addRanges(vocab.prefixRangesOfLiteralsWithDatatype(prefix_));
   }
   checkCancellation(context);
 

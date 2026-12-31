@@ -49,7 +49,6 @@
 #include "util/Synchronized.h"
 #include "util/TimeTracer.h"
 #include "util/TransparentFunctors.h"
-#include "util/UnicodeSupport.h"
 #include "util/http/MediaTypes.h"
 #include "util/json.h"
 #include "util/memorySize/MemorySize.h"

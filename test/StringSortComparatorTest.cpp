@@ -163,11 +163,10 @@ TEST(StringSortComparatorTest, GeoCellGridOrder) {
   std::string iri = "<zzz>";
 
   // Without a grid, all keys are 0 and the order is lexicographic, where
-  // `w12` comes before `w3`. Both have a datatype, so they come after `lit`
-  // (see `literalWithDatatypeMarker`).
+  // `w12` comes before `w3`.
   EXPECT_EQ(comp.geoSortKey(w3), 0u);
   EXPECT_TRUE(comp(w12, w3));
-  EXPECT_TRUE(comp(lit, w3));
+  EXPECT_TRUE(comp(w3, lit));
   EXPECT_TRUE(comp(w3, iri));
 
   ad_utility::GeoCellGrid grid{2};
@@ -430,7 +429,7 @@ TEST(StringSortComparatorTest, IriOrderWithoutClosingBracket) {
 
   // Codepoint order: `>` (0x3E) comes after the digits, `-`, and `/`.
   using NoIcu = TripleComponentComparatorNoICU;
-  test(NoIcu(LocaleConfig{"en", "US", false}),
+  test(NoIcu(LocaleConfig{"en", "US", false, false, false}),
        NoIcu(LocaleConfig{"en", "US", false, true, true}),
        {"<x/100>", "<x/10>", "<x/1>"},
        {"<x/a-b>", "<x/a/b>", "<x/a>", "<x/ab>"});
@@ -439,11 +438,11 @@ TEST(StringSortComparatorTest, IriOrderWithoutClosingBracket) {
   // ICU collation (the default): `>` is a symbol, which comes after
   // punctuation, but before digits and letters.
   using Icu = TripleComponentComparatorImpl<LocaleManagerICU>;
-  test(Icu(LocaleConfig{"en", "US", false}),
+  test(Icu(LocaleConfig{"en", "US", false, false, false}),
        Icu(LocaleConfig{"en", "US", false, false, true}), numbers,
        {"<x/a-b>", "<x/a/b>", "<x/a>", "<x/ab>"});
   // The codepoint order of a binary with ICU is the same as without ICU.
-  test(Icu(LocaleConfig{"en", "US", false, true}),
+  test(Icu(LocaleConfig{"en", "US", false, true, false}),
        Icu(LocaleConfig{"en", "US", false, true, true}),
        {"<x/100>", "<x/10>", "<x/1>"},
        {"<x/a-b>", "<x/a/b>", "<x/a>", "<x/ab>"});
@@ -477,11 +476,11 @@ TEST(StringSortComparatorTest, IriPrefixKeepsTrailingBracket) {
     EXPECT_FALSE(inRange(legacyComp, "<x/ab>", "<x/a>"));
   };
   using NoIcu = TripleComponentComparatorNoICU;
-  test(NoIcu(LocaleConfig{"en", "US", false}),
+  test(NoIcu(LocaleConfig{"en", "US", false, false, false}),
        NoIcu(LocaleConfig{"en", "US", false, true, true}));
 #ifndef QLEVER_NO_UNICODE
   using Icu = TripleComponentComparatorImpl<LocaleManagerICU>;
-  test(Icu(LocaleConfig{"en", "US", false}),
+  test(Icu(LocaleConfig{"en", "US", false, false, false}),
        Icu(LocaleConfig{"en", "US", false, false, true}));
 #endif  // QLEVER_NO_UNICODE
 }
@@ -503,10 +502,11 @@ TEST(StringSortComparatorTest, IriWithoutClosingBracket) {
     EXPECT_TRUE(comp(transformed, "<x/a>", L::TOTAL));
     EXPECT_FALSE(comp("<x/a>", transformed, L::TOTAL));
   };
-  test(TripleComponentComparatorNoICU(LocaleConfig{"en", "US", false}));
+  test(TripleComponentComparatorNoICU(
+      LocaleConfig{"en", "US", false, false, false}));
 #ifndef QLEVER_NO_UNICODE
   test(TripleComponentComparatorImpl<LocaleManagerICU>(
-      LocaleConfig{"en", "US", false}));
+      LocaleConfig{"en", "US", false, false, false}));
 #endif  // QLEVER_NO_UNICODE
 }
 
@@ -547,11 +547,11 @@ TEST(StringSortComparatorTest, LiteralPrefixWithQuotesAndBackslashes) {
     EXPECT_TRUE(inRange(legacyComp, backslash, R"("x\")"));
   };
   using NoIcu = TripleComponentComparatorNoICU;
-  test(NoIcu(LocaleConfig{"en", "US", false}),
+  test(NoIcu(LocaleConfig{"en", "US", false, false, false}),
        NoIcu(LocaleConfig{"en", "US", false, true, true}));
 #ifndef QLEVER_NO_UNICODE
   using Icu = TripleComponentComparatorImpl<LocaleManagerICU>;
-  test(Icu(LocaleConfig{"en", "US", false, true}),
+  test(Icu(LocaleConfig{"en", "US", false, true, false}),
        Icu(LocaleConfig{"en", "US", false, true, true}));
 #endif  // QLEVER_NO_UNICODE
 }
@@ -610,13 +610,13 @@ TEST(StringSortComparatorTest, LiteralsWithDatatypeFormTheirOwnBlock) {
     EXPECT_FALSE(inRange(legacyComp, "<abc>", "#"));
   };
   using NoIcu = TripleComponentComparatorNoICU;
-  test(NoIcu(LocaleConfig{"en", "US", false}),
+  test(NoIcu(LocaleConfig{"en", "US", false, false, false}),
        NoIcu(LocaleConfig{"en", "US", false, true, true}));
 #ifndef QLEVER_NO_UNICODE
   using Icu = TripleComponentComparatorImpl<LocaleManagerICU>;
-  test(Icu(LocaleConfig{"en", "US", false}),
+  test(Icu(LocaleConfig{"en", "US", false, false, false}),
        Icu(LocaleConfig{"en", "US", false, false, true}));
-  test(Icu(LocaleConfig{"en", "US", false, true}),
+  test(Icu(LocaleConfig{"en", "US", false, true, false}),
        Icu(LocaleConfig{"en", "US", false, true, true}));
 #endif  // QLEVER_NO_UNICODE
 }
@@ -633,6 +633,8 @@ TEST(StringSortComparatorTest, GetSortKeyOfPrefixRequiresPrimaryLevel) {
           ad_utility::Exception);
     }
   };
-  test(SimpleStringComparatorNoICU(LocaleConfig{"en", "US", false}));
-  test(TripleComponentComparatorNoICU(LocaleConfig{"en", "US", false}));
+  test(SimpleStringComparatorNoICU(
+      LocaleConfig{"en", "US", false, false, false}));
+  test(TripleComponentComparatorNoICU(
+      LocaleConfig{"en", "US", false, false, false}));
 }
