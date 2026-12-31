@@ -1773,6 +1773,7 @@ void QueryPlanner::applyFiltersIfPossible(
         mergeSubtreePlanIds(newPlan, newPlan, plan);
         newPlan._idsOfIncludedFilters |= (size_t(1) << i);
         newPlan.type = plan.type;
+        newPlan.optionalJoinCondition_ = plan.optionalJoinCondition_;
         if constexpr (mode != FilterMode::KeepUnfiltered) {
           plan = std::move(newPlan);
         } else {

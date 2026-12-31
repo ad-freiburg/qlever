@@ -327,6 +327,19 @@ TEST(OptionalJoinConditionPlanning, conditionIsAppliedToGroupIfDisabled) {
                     scan("?x", "<p>", "?y"),
                     h::Filter("?y < ?z",
                               h::Filter("?z > 3", scan("?x", "<q>", "?z"))))));
+  // The condition is not lost if another FILTER is only applied at the end of
+  // the group, here because `?w` might be UNDEF.
+  h::expect(
+      "SELECT * { ?x <p> ?y OPTIONAL { ?x <q> ?z OPTIONAL { ?x <r> ?w } "
+      "FILTER(?y < ?z) FILTER(?w > 3) } }",
+      h::QetWithWarnings(
+          {std::string{parameterNotSetMessage}},
+          h::OptionalJoin(
+              scan("?x", "<p>", "?y"),
+              h::Filter("?y < ?z",
+                        h::Filter("?w > 3",
+                                  h::OptionalJoin(scan("?x", "<q>", "?z"),
+                                                  scan("?x", "<r>", "?w")))))));
   auto join = std::dynamic_pointer_cast<OptionalJoin>(
       h::parseAndPlan(query, ad_utility::testing::getQec())
           ->getRootOperation());
