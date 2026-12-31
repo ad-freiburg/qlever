@@ -86,12 +86,12 @@ class StrStartsExpression : public StrStartsExpressionBase {
   }
 
   std::vector<PrefilterExprVariablePair> getPrefilterExpressionForMetadata(
-      [[maybe_unused]] const LocalVocabContext& context,
-      bool isNegated) const override {
+      const LocalVocabContext& context, bool isNegated) const override {
     if (!prefix_.has_value()) {
       return {};
     }
-    return prefix_->getPrefilterExpressionForMetadata(isNegated);
+    return prefix_->getPrefilterExpressionForMetadata(
+        isNegated, !context.hasLegacyVocabularyOrder());
   }
 };
 
