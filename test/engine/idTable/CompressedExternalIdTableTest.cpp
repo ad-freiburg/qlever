@@ -1795,9 +1795,7 @@ TEST(CompressedExternalIdTable, sorterReducedParallelismWarning) {
     }
     logOutput = logStream.str();
   }
-  const std::string warning =
-      "merge phase of the external sorter can only merge 1 chunks "
-      "concurrently instead of the 8 chunks";
+  const std::string warning = "#chunks merged concurrently = 1 [possible = 8,";
   EXPECT_THAT(logOutput, ifLogLevelIsCompiledIn<LogLevel::Enum::WARN>(
                              ::testing::HasSubstr(warning)));
   EXPECT_EQ(logOutput.find(warning), logOutput.rfind(warning));
