@@ -223,6 +223,15 @@ class RegexExpression : public RegexExpressionBase {
                               : RegexExpressionBase::evaluate(context);
   }
 
+  // NOTE: `legacyPrefixMatch_` is not among the children of this expression,
+  // but it must also know whether it is inside an aggregate.
+  void setIsInsideAggregate() override {
+    RegexExpressionBase::setIsInsideAggregate();
+    if (legacyPrefixMatch_) {
+      legacyPrefixMatch_->setIsInsideAggregate();
+    }
+  }
+
   std::vector<PrefilterExprVariablePair> getPrefilterExpressionForMetadata(
       const LocalVocabContext& context, bool isNegated) const override {
     if (legacyPrefixMatch_ && context.hasLegacyVocabularyOrder()) {

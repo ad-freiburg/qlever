@@ -99,6 +99,12 @@ std::optional<ExpressionResult> GuaranteedPrefix::evaluateOrNullopt(
     if (!literalsWithDatatypeCanMatch_ && literalsWithDatatype.contain(index)) {
       return false;
     }
+    // NOTE: The ranges only cover the first underlying vocabulary of a split
+    // vocabulary. The words of the other ones (for example, the WKT literals of
+    // a geo-split vocabulary) are literals, but must not be rejected.
+    if (index.get() & PolymorphicVocabulary::splitVocabularyMarkerBitMask) {
+      return false;
+    }
     if (vocab.isLiteral(index)) {
       return isInNone(literalRanges, index);
     }
@@ -204,6 +210,10 @@ ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
         }
         return it;
       };
+      // The end of the rows that were already handled for a previous block
+      // (so that the local vocab entries between two ranges are evaluated only
+      // once).
+      Iterator handledUntil = column.begin();
       for (const auto& block : blocks | ql::views::take(numBlocks)) {
         const auto& [first, last] = block.matches_.value();
         auto lower =
@@ -211,10 +221,10 @@ ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
         auto upper =
             ql::ranges::lower_bound(column, Id::makeFromVocabIndex(last));
         auto upperLocal = beginOfLocalVocabEntriesBefore(upper, lower);
-        addOneByOne(beginOfLocalVocabEntriesBefore(lower, column.begin()),
-                    lower);
+        addOneByOne(beginOfLocalVocabEntriesBefore(lower, handledUntil), lower);
         addInterval(lower, upperLocal);
         addOneByOne(upperLocal, upper);
+        handledUntil = upper;
       }
       return ad_utility::SetOfIntervals{std::move(intervals), context->size()};
     }

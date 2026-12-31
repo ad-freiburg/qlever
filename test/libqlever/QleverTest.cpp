@@ -184,6 +184,36 @@ TEST(LibQlever, codepointOrder) {
       "?o\n\"b1\"\n\"b2\"^^<t>\n<b3>\n");
 }
 
+// Test that a prefix check on a sorted column of a codepoint-ordered index
+// finds each word from an update exactly once, also if it lies between the
+// literals without a datatype and those with a datatype that start with the
+// prefix.
+TEST(LibQlever, prefixCheckOnSortedColumnWithWordFromUpdate) {
+  std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
+  ad_utility::makeOfstream(filename)
+      << R"(<s> <p> "aba", "abc"^^<t>, <abd>, <c> .)";
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
+  IndexBuilderConfig c;
+  c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
+  c.baseName_ = std::string{gtestCurrentTestName()};
+  c.codepointOrder_ = true;
+  Qlever::buildIndex(c);
+  EngineConfig ec{c};
+  ec.persistUpdates_ = false;
+  Qlever engine{ec};
+  ad_utility::testing::applyUpdateToEngine(
+      engine, R"(INSERT DATA { <s> <p> "abz", "ac", <abe>, <ac> })");
+  auto tsv = ad_utility::MediaType::tsv;
+  EXPECT_EQ(engine.query("SELECT ?o { <s> <p> ?o "
+                         "FILTER STRSTARTS(STR(?o), \"ab\") } ORDER BY ?o",
+                         tsv),
+            "?o\n<abd>\n<abe>\n\"aba\"\n\"abz\"\n\"abc\"^^<t>\n");
+  EXPECT_EQ(engine.query("SELECT ?o { <s> <p> ?o "
+                         "FILTER REGEX(?o, \"^ab\") } ORDER BY ?o",
+                         tsv),
+            "?o\n\"aba\"\n\"abz\"\n\"abc\"^^<t>\n");
+}
+
 // Test that an index sorts IRIs including their closing `>` (as older versions
 // of QLever do) unless it is built with `codepointOrder_`.
 TEST(LibQlever, iriOrderDependsOnCodepointOrder) {

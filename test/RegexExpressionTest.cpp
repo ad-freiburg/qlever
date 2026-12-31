@@ -22,6 +22,7 @@
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/PrefixMatchExpression.h"
 #include "engine/sparqlExpressions/RegexExpression.h"
+#include "engine/sparqlExpressions/SampleExpression.h"
 #include "util/IndexTestHelpers.h"
 #include "util/VariableToColumnMapTestHelpers.h"
 
@@ -594,6 +595,25 @@ TEST(RegexExpression, invalidConstruction) {
       makeTestRegexExpression(variable("?a"), literal("\"b\"", "@en"),
                               literal("\"i\"")),
       ::testing::HasSubstr("The REGEX function only accepts simple literals"));
+}
+
+// Test that a regex that is just `^prefix` can be evaluated inside an
+// aggregate. With the legacy order, it is evaluated by a range search that is
+// not among the children of the expression.
+TEST(RegexExpression, prefixRegexInsideAggregate) {
+  auto aggregate = std::make_unique<SampleExpression>(
+      false, makeRegexExpression("?vocab", "^al"));
+  const auto* child = aggregate->children()[0].get();
+  ASSERT_TRUE(child->isInsideAggregate());
+
+  TestContext ctx;
+  ctx.context._groupedVariables = {Variable{"?vocab"}};
+  ctx.context._isPartOfGroupBy = true;
+  auto T = Id::makeFromBool(true);
+  auto F = Id::makeFromBool(false);
+  EXPECT_THAT(child->evaluate(&ctx.context),
+              ::testing::VariantWith<VectorWithMemoryLimit<Id>>(
+                  ::testing::ElementsAre(F, T, T)));
 }
 
 // _____________________________________________________________________________
