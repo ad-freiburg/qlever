@@ -77,6 +77,7 @@
 #include "parser/MagicServiceIriConstants.h"
 #include "parser/MaterializedViewQuery.h"
 #include "parser/SparqlParserHelpers.h"
+#include "parser/VariableCounter.h"
 #include "rdfTypes/Variable.h"
 #include "util/Algorithm.h"
 #include "util/CompilerWarnings.h"
@@ -310,11 +311,13 @@ SubtreePlanVec QueryPlanner::optimize(
   rewriteFiltersWithFacts(
       rootPattern->_filters,
       filterFacts::collectDefinitions(rootPattern->_graphPatterns));
-  QueryPlanner::GraphPatternPlanner optimizer{*this, rootPattern};
+  QueryPlanner::GraphPatternPlanner optimizer{*this, rootPattern,
+                                              variablesOfLeftSideOfOptional};
   for (auto& child : rootPattern->_graphPatterns) {
     child.visit([&optimizer](auto& arg) {
       return optimizer.graphPatternOperationVisitor(arg);
     });
+    ++optimizer.currentChild_;
     checkCancellation();
   }
   // one last pass in case the last one was not an optional
@@ -3633,6 +3636,7 @@ void QueryPlanner::GraphPatternPlanner::visitGroupOptionalOrMinus(
   // an optional or minus join.
   optimizeCommutatively();
   AD_CORRECTNESS_CHECK(candidatePlans_.size() == 1);
+  applyFiltersOnFinalVariables();
   SubtreePlanVec nextCandidates{allocator()};
   // For each candidate plan, and each plan from the OPTIONAL or MINUS, create
   // a new plan with an optional join. Note that `createJoinCandidates` will
@@ -4172,6 +4176,65 @@ void QueryPlanner::GraphPatternPlanner::optimizeCommutatively() {
   candidatePlans_.clear();
   candidatePlans_.push_back(std::move(lastRow));
   planner_.checkCancellation();
+}
+
+// _______________________________________________________________
+void QueryPlanner::GraphPatternPlanner::computeLastChildWithVariable() {
+  for (const auto& [i, child] :
+       ::ranges::views::enumerate(rootPattern_->_graphPatterns)) {
+    parsedQuery::VariableCounter variables;
+    variables(child);
+    for (const auto& variable : variables.counts() | ql::views::keys) {
+      lastChildWithVariable_[variable] = i;
+    }
+    if (variables.mightMissVariables()) {
+      numChildrenUntilVariablesAreKnown_ = i + 1;
+    }
+  }
+}
+
+// _______________________________________________________________
+void QueryPlanner::GraphPatternPlanner::applyFiltersOnFinalVariables() {
+  auto& plans = candidatePlans_.at(0);
+  if (plans.empty() || currentChild_ < numChildrenUntilVariablesAreKnown_) {
+    return;
+  }
+  // The triples of a later child bind the variable of an enclosing `GRAPH ?g`
+  // clause without mentioning it.
+  auto isFinal = [this, &plans](const Variable* variable) {
+    auto it = lastChildWithVariable_.find(*variable);
+    return it != lastChildWithVariable_.end() && it->second < currentChild_ &&
+           planner_.activeGraphVariable_ != *variable &&
+           plans.front()._qet->containsVariable(*variable);
+  };
+
+  auto isAlwaysDefined = makeIsAlwaysDefined(plans.front());
+  auto canBeApplied = [&](const auto& expression) {
+    // Non-deterministic filters have to be evaluated at the end of the group,
+    // and an EXISTS might contain variables that are not final.
+    auto variables = expression.containedVariables();
+    if (variables.empty() || !ql::ranges::all_of(variables, isFinal) ||
+        !expression.isDeterministic() ||
+        !expression.getExistsExpressions().empty()) {
+      return false;
+    }
+    // The condition of an OPTIONAL is not applied to its group, see
+    // `applyRemainingFilters`.
+    return !variablesOfLeftSideOfOptional_.has_value() ||
+           !qlever::queryPlanner::isPartOfOptionalJoinCondition(
+               expression, variablesOfLeftSideOfOptional_.value(),
+               isAlwaysDefined);
+  };
+  uint64_t idsOfFiltersToSkip = 0;
+  for (const auto& [i, filterAndSubst] :
+       ::ranges::views::enumerate(filtersAndSubst_)) {
+    if (!canBeApplied(filterAndSubst.filter_.expression_)) {
+      idsOfFiltersToSkip |= uint64_t{1} << i;
+    }
+  }
+  planner_
+      .applyFiltersIfPossible<FilterMode::ApplyAllFiltersAndReplaceUnfiltered>(
+          plans, filtersAndSubst_, idsOfFiltersToSkip);
 }
 
 // _______________________________________________________________

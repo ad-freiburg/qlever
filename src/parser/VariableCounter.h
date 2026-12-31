@@ -28,9 +28,14 @@ struct VariableCounter {
 
  private:
   Map counts_;
+  bool mightMissVariables_ = false;
 
  public:
   const Map& counts() const { return counts_; }
+
+  // True iff one of the visited operations might bind variables that are not
+  // known at parsing time and are thus missing from `counts()`.
+  bool mightMissVariables() const { return mightMissVariables_; }
 
   // Count variables from a view or range, e.g. `std::vector<GraphPattern>`.
   CPP_template(typename T)(

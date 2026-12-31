@@ -848,16 +848,46 @@ class QueryPlanner {
     // `fillDpTab`.
     FiltersAndOptionalSubstitutes filtersAndSubst_;
 
+    // If the `rootPattern_` is the group of an OPTIONAL, the variables of the
+    // patterns before that OPTIONAL, see `applyRemainingFilters`.
+    const std::optional<ad_utility::HashSet<Variable>>&
+        variablesOfLeftSideOfOptional_;
+
+    // The index of the child of the `rootPattern_` that is currently visited,
+    // and for each variable the index of the last child that mentions it.
+    size_t currentChild_ = 0;
+    ad_utility::HashMap<Variable, size_t> lastChildWithVariable_;
+
+    // The number of children up to and including the last one that might bind
+    // variables which are not part of `lastChildWithVariable_`.
+    size_t numChildrenUntilVariablesAreKnown_ = 0;
+
     // ________________________________________________________________________
     GraphPatternPlanner(QueryPlanner& planner,
-                        ParsedQuery::GraphPattern* rootPattern)
+                        ParsedQuery::GraphPattern* rootPattern,
+                        const std::optional<ad_utility::HashSet<Variable>>&
+                            variablesOfLeftSideOfOptional)
         : planner_{planner},
           rootPattern_{rootPattern},
           qec_{planner._qec},
           candidatePlans_{allocator()},
           candidateTriples_{{{}, allocator()}},
           filtersAndSubst_{
-              planner.wrapFiltersWithoutSubstitutes(rootPattern->_filters)} {}
+              planner.wrapFiltersWithoutSubstitutes(rootPattern->_filters)},
+          variablesOfLeftSideOfOptional_{variablesOfLeftSideOfOptional} {
+      computeLastChildWithVariable();
+    }
+
+    // Helper function for the constructor.
+    void computeLastChildWithVariable();
+
+    // Apply each filter to the `candidatePlans_` whose variables cannot be
+    // bound anymore by the current or a later child of the `rootPattern_`, even
+    // if they might be UNDEF. This has to be called directly after
+    // `optimizeCommutatively`. For example, in `{ ?s <p> ?o OPTIONAL { ?s <q>
+    // ?x } OPTIONAL { ?s <r> ?y } FILTER(!BOUND(?x)) }`, the filter is applied
+    // before the second OPTIONAL, which might multiply the rows.
+    void applyFiltersOnFinalVariables();
 
     // This function is called for each of the graph patterns that are contained
     // in the `rootPattern_`. It dispatches to the various `visit...`functions
