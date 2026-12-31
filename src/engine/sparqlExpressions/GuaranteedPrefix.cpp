@@ -139,7 +139,7 @@ std::optional<ExpressionResult> GuaranteedPrefix::evaluateOrNullopt(
 ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
     EvaluationContext* context, absl::FunctionRef<Id(Id)> evaluateOnId) const {
   const auto& vocab = context->_qec.getIndex().getVocab();
-  using Range = std::pair<VocabIndex, VocabIndex>;
+  using Range = ExactRangeBlock::Range;
   auto contains = [](const Range& range, VocabIndex index) {
     return range.first.get() <= index.get() && index.get() < range.second.get();
   };
@@ -149,25 +149,29 @@ ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
   // the entries that start with the prefix form one range. If the function
   // cannot be true for the entries of a block, it is UNDEF for all of them,
   // and the block has no such range.
-  struct Block {
-    Range block_;
-    std::optional<Range> matches_;
-  };
-  auto firstRange = [](const auto& prefixRanges) {
-    return prefixRanges.ranges()[0];
-  };
-  std::array<Block, 3> blocks{
-      Block{firstRange(vocab.prefixRanges("\"")),
-            firstRange(vocab.prefixRanges(absl::StrCat("\"", prefix_)))},
-      Block{firstRange(vocab.prefixRangesOfLiteralsWithDatatype("")),
-            literalsWithDatatypeCanMatch_
-                ? std::optional{firstRange(
-                      vocab.prefixRangesOfLiteralsWithDatatype(prefix_))}
-                : std::nullopt},
-      Block{vocab.getRangeOfIris(),
-            irisCanMatch_ ? std::optional{firstRange(
-                                vocab.prefixRanges(absl::StrCat("<", prefix_)))}
-                          : std::nullopt}};
+  //
+  // NOTE: The blocks are computed only once, because this function is called
+  // for each block of a lazy input, and each range needs a binary search in
+  // the vocabulary.
+  using Block = ExactRangeBlock;
+  std::call_once(blocksForExactRanges_->computed_, [this, &vocab]() {
+    auto firstRange = [](const auto& prefixRanges) {
+      return prefixRanges.ranges()[0];
+    };
+    blocksForExactRanges_->blocks_ = std::array<Block, 3>{
+        Block{firstRange(vocab.prefixRanges("\"")),
+              firstRange(vocab.prefixRanges(absl::StrCat("\"", prefix_)))},
+        Block{firstRange(vocab.prefixRangesOfLiteralsWithDatatype("")),
+              literalsWithDatatypeCanMatch_
+                  ? std::optional{firstRange(
+                        vocab.prefixRangesOfLiteralsWithDatatype(prefix_))}
+                  : std::nullopt},
+        Block{vocab.getRangeOfIris(),
+              irisCanMatch_ ? std::optional{firstRange(vocab.prefixRanges(
+                                  absl::StrCat("<", prefix_)))}
+                            : std::nullopt}};
+  });
+  const auto& blocks = blocksForExactRanges_->blocks_;
 
   // If the input is sorted by the variable and all its values are from
   // consecutive blocks for which the function is `true` or `false`, the result
@@ -271,8 +275,9 @@ ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
 
 // _____________________________________________________________________________
 std::vector<PrefilterExprVariablePair>
-GuaranteedPrefix::getPrefilterExpressionForMetadata(bool isNegated) const {
-  if (isNegated || childIsStrExpression_) {
+GuaranteedPrefix::getPrefilterExpressionForMetadata(
+    bool isNegated, bool canSkipBlocksForNegation) const {
+  if ((isNegated && !canSkipBlocksForNegation) || childIsStrExpression_) {
     return {};
   }
   std::vector<PrefilterExprVariablePair> prefilterVec;
