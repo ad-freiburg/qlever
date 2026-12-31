@@ -600,14 +600,14 @@ TEST(RegexExpression, prefixRegexInsideAggregate) {
   const auto* child = aggregate->children()[0].get();
   ASSERT_TRUE(child->isInsideAggregate());
 
-  TestContext ctx{true};
+  TestContext ctx;
   ctx.context._groupedVariables = {Variable{"?vocab"}};
   ctx.context._isPartOfGroupBy = true;
   auto T = Id::makeFromBool(true);
   auto F = Id::makeFromBool(false);
   EXPECT_THAT(child->evaluate(&ctx.context),
               ::testing::VariantWith<VectorWithMemoryLimit<Id>>(
-                  ::testing::ElementsAre(F, T, T)));
+                  ::testing::ElementsAre(F, T, F)));
 }
 
 // _____________________________________________________________________________
@@ -619,9 +619,9 @@ TEST(RegexExpression, getEstimatesForFilterExpression) {
                  AD_FIELD(Estimates, costEstimate, Eq(costEstimate)));
   };
   // For a prefix regex we assume that only 10^-k entries remain, where k is the
-  // length of the prefix. In contrast to `ql:prefix-match`, the actual regex
-  // has to be evaluated for each input row, so the cost always contains the
-  // full input size, even if the input is sorted by the variable.
+  // length of the prefix. For a regex that is just `^prefix`, the result is
+  // computed by binary search if the input is sorted by the variable.
+  // Otherwise, the cost contains the full input size.
   auto expression = makeRegexExpression("?a", "^abc");
   EXPECT_THAT(expression->getEstimatesForFilterExpression(10000, std::nullopt),
               hasEstimate(10, 10010));
@@ -630,13 +630,13 @@ TEST(RegexExpression, getEstimatesForFilterExpression) {
       hasEstimate(100, 100100));
   EXPECT_THAT(
       expression->getEstimatesForFilterExpression(10000, Variable{"?a"}),
-      hasEstimate(10, 10010));
+      hasEstimate(10, 10));
 
   // The reduction factor is capped to prevent numerical stability problems.
   auto longPrefixExpression = makeRegexExpression("?a", "^thisisverylong");
   EXPECT_THAT(longPrefixExpression->getEstimatesForFilterExpression(
                   1000000000, Variable{"?a"}),
-              hasEstimate(10, 1000000010));
+              hasEstimate(10, 10));
 
   // A regex for which no prefix can be derived (and hence no prefiltering is
   // possible) falls back to the default estimates, where nothing is filtered
@@ -646,11 +646,19 @@ TEST(RegexExpression, getEstimatesForFilterExpression) {
       nonPrefixExpression->getEstimatesForFilterExpression(10000, std::nullopt),
       hasEstimate(10000, 10000));
 
-  // A prefix regex on `STR(?a)` cannot be prefiltered, but is estimated the
-  // same way, as the values outside the range are still rejected cheaply.
+  // A prefix regex on `STR(?a)` is estimated the same way.
   auto strExpression = makeRegexExpression("?a", "^abc", std::nullopt, true);
   EXPECT_THAT(
       strExpression->getEstimatesForFilterExpression(10000, Variable{"?a"}),
+      hasEstimate(10, 10));
+  EXPECT_THAT(
+      strExpression->getEstimatesForFilterExpression(10000, Variable{"?b"}),
+      hasEstimate(10, 10010));
+
+  // A prefix regex that is more than `^prefix` is evaluated on each row.
+  auto generalExpression = makeRegexExpression("?a", "^abc.*d");
+  EXPECT_THAT(
+      generalExpression->getEstimatesForFilterExpression(10000, Variable{"?a"}),
       hasEstimate(10, 10010));
 
   // The same holds for such a regex on `STR(?a)`.
