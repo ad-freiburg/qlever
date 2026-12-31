@@ -772,6 +772,8 @@ BlockMetadataRanges PrefixRegexExpression::evaluateOnPrefixRanges(
       ranges.push_back(vocab.prefixRangesOfLiteralsWithDatatype(coveringPrefix)
                            .ranges()
                            .front());
+    }
+    if (vocab.getCaseComparator().usesCollationForLanguageTags()) {
       ranges.push_back(
           vocab.prefixRangesOfLiteralsWithLanguageTag(coveringPrefix)
               .ranges()

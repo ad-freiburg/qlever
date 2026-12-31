@@ -119,9 +119,12 @@ std::optional<ExpressionResult> GuaranteedPrefix::evaluateOrNullopt(
     // Empty unless the literals with a datatype form a block of their own.
     literalRanges.push_back(
         vocab.prefixRangesOfLiteralsWithDatatype(coveringPrefix));
-    // The same for the literals with a language tag.
-    literalRanges.push_back(
-        vocab.prefixRangesOfLiteralsWithLanguageTag(coveringPrefix));
+    // The literals with a language tag have a range of their own only if
+    // they are sorted by collation.
+    if (vocab.getCaseComparator().usesCollationForLanguageTags()) {
+      literalRanges.push_back(
+          vocab.prefixRangesOfLiteralsWithLanguageTag(coveringPrefix));
+    }
     if (irisCanMatch_) {
       iriRanges.push_back(
           vocab.prefixRanges(absl::StrCat("<", coveringPrefix)));
