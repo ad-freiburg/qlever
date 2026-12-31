@@ -399,6 +399,20 @@ TEST(LocaleManagerTest, getCaseVariantsOfPrefix) {
       UnorderedElementsAre("\xc3\xa4x", "\xc3\xa4X", "\xc3\x84x", "\xc3\x84X"));
   EXPECT_THAT(LocaleManagerNoICU::getCaseVariantsOfPrefix("x\xc3\xa4x", always),
               UnorderedElementsAre("x", "X"));
+  // Only single code points are case variants: "\xc3\x9f" (sharp s) has the
+  // capital sharp s U+1E9E, but not "ss", the Greek sigma has two more forms,
+  // and U+0130 (capital I with dot) has no other form.
+  EXPECT_THAT(LocaleManagerICU::getCaseVariantsOfPrefix("\xc3\x9f", always),
+              UnorderedElementsAre("\xc3\x9f", "\xe1\xba\x9e"));
+  EXPECT_THAT(LocaleManagerICU::getCaseVariantsOfPrefix("\xcf\x83", always),
+              UnorderedElementsAre("\xcf\x83", "\xce\xa3", "\xcf\x82"));
+  EXPECT_THAT(LocaleManagerICU::getCaseVariantsOfPrefix("\xc4\xb0", always),
+              UnorderedElementsAre("\xc4\xb0"));
+  // A case variant with another number of bytes can be extended like the
+  // others.
+  EXPECT_THAT(LocaleManagerICU::getCaseVariantsOfPrefix("kx", always),
+              UnorderedElementsAre("kx", "kX", "Kx", "KX", "\xe2\x84\xaax",
+                                   "\xe2\x84\xaaX"));
   // An invalid code point ends the prefix.
   EXPECT_THAT(LocaleManagerICU::getCaseVariantsOfPrefix("a\xffz", always),
               UnorderedElementsAre("a", "A"));

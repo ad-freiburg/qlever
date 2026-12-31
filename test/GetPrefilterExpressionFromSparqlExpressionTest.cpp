@@ -624,8 +624,8 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   // ... and the `i` flag is dropped before the prefix is derived (see
   // `getConstantRegexForPrefiltering`), so the prefix is the one of the regex
   // as written, including its case. The prefilter is marked as case-insensitive
-  // and shortens the prefix to the part whose case variants lie in the same
-  // range (see `getLongestPrefixWithCaseInvariantSortKey`).
+  // and uses the ranges of the case variants of the prefix (see
+  // `getPrefixCandidateRanges`).
   evalAndEqualityCheck(regexSparqlWithFlags(varX, L("\"^PreFix\""), L("\"i\"")),
                        pr(prefixRegex(L("\"PreFix\""), false, true), varX));
   evalAndEqualityCheck(

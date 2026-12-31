@@ -105,6 +105,10 @@ class GuaranteedPrefix {
   // The ranges of literals and of IRIs outside of which `evaluateOrNullopt`
   // rejects vocabulary entries, computed on the first evaluation (see
   // `getPrefixCandidateRanges`). Copies share them.
+  //
+  // NOTE: The ranges belong to the index of the first evaluation, so an
+  // expression must not be evaluated on two different indexes (an expression
+  // is created for one query, which sees one index).
   struct RangesForRejection {
     std::once_flag computed_;
     bool restricts_ = false;

@@ -565,14 +565,14 @@ class LocaleManagerICU : public LocaleManagerBase {
   // regex) then lies in the prefix ranges of `p` (see
   // `getPrefixesCoveringExtensions`).
   //
-  // NOTE: This does not hold for all code points of all locales (e.g. in "tr",
-  // "I" is the upper case of "ı", not of "i", and U+0345 is a case variant of
-  // "ι", but has a different weight). The case variants are computed via
-  // `USET_CASE_INSENSITIVE`, which contains all simple case variants (the ones
-  // that RE2 matches), and possibly more.
+  // NOTE 1: This does not hold for all code points of all locales (e.g. in
+  // "tr", "I" is the upper case of "ı", not of "i", and U+0345 is a case
+  // variant of "ι", but has a different weight). The case variants are computed
+  // via `USET_CASE_INSENSITIVE`, which contains all simple case variants (the
+  // ones that RE2 matches), and possibly more.
   //
-  // NOTE: With the codepoint order, `compare` is byte-wise, so the result ends
-  // before the first code point that has a case variant. Use
+  // NOTE 2: With the codepoint order, `compare` is byte-wise, so the result
+  // ends before the first code point that has a case variant. Use
   // `getCaseVariantsOfPrefix` there instead.
   [[nodiscard]] std::string_view getLongestPrefixWithCaseInvariantSortKey(
       std::string_view s) const {
@@ -615,15 +615,16 @@ class LocaleManagerICU : public LocaleManagerBase {
   // next code point of `s` if `canBeExtended` returns true for it (if no word
   // starts with it, also none starts with one of its extensions).
   //
-  // NOTE: If more than `maxNumExtended` case variants would have to be
+  // NOTE 1: If more than `maxNumExtended` case variants would have to be
   // extended at once, the result consists of case variants of a proper prefix
   // of `s`. If already the first code point of `s` has more case variants (or
   // is invalid), the result is the empty string alone, which restricts
   // nothing.
   //
-  // NOTE: The case variants of a code point are computed via
+  // NOTE 2: The case variants of a code point are computed via
   // `USET_CASE_INSENSITIVE`, which contains all simple case variants (the ones
-  // that RE2 matches, e.g. also U+212A for "k"), and possibly more.
+  // that RE2 matches, e.g. also U+212A for "k"), and possibly more. This
+  // requires that the Unicode version of ICU is not older than that of RE2.
   [[nodiscard]] static std::vector<std::string> getCaseVariantsOfPrefix(
       std::string_view s,
       absl::FunctionRef<bool(std::string_view)> canBeExtended,
