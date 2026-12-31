@@ -38,6 +38,7 @@
 #include "util/CancellationHandle.h"
 #include "util/SourceLocation.h"
 #include "util/Synchronized.h"
+#include "util/jthread.h"
 #include "util/memorySize/MemorySize.h"
 #include "util/parallelBlockMerge/InMemoryBlockStorage.h"
 #include "util/parallelBlockMerge/ParallelBlockMerge.h"
@@ -1717,6 +1718,307 @@ TEST(ParallelBlockMerge, exceptionPropagatesThroughTheReadAhead) {
                                     4);
     });
   }
+}
+
+// ___________________________________________________________________________
+// The sharing of the input blocks between the chunks of a merge, see
+// `detail::SharedBlockCache` and `detail::sharesInputBlocks`.
+// ___________________________________________________________________________
+
+namespace {
+// An `InstrumentedInput` that opts into sharing its blocks between the chunks.
+struct SharingInput : public InstrumentedInput {
+  static constexpr bool shareInputBlocksBetweenChunks = true;
+};
+
+// An input that explicitly opts out of sharing its blocks.
+struct ExplicitlyNotSharingInput : public InstrumentedInput {
+  static constexpr bool shareInputBlocksBetweenChunks = false;
+};
+
+static_assert(InputConcept<SharingInput>);
+static_assert(detail::sharesInputBlocks<SharingInput>);
+static_assert(!detail::sharesInputBlocks<ExplicitlyNotSharingInput>);
+static_assert(!detail::sharesInputBlocks<InstrumentedInput>);
+static_assert(!detail::sharesInputBlocks<SizeInput>);
+
+// Return three sorted runs of 600 elements each, which together are exactly
+// the elements `0 ... 1799`, distributed over the runs in a round-robin
+// fashion, so that all runs contribute to every chunk.
+std::vector<SizeVec> threeInterleavedRuns() {
+  std::vector<SizeVec> runs(3);
+  for (size_t i = 0; i < 1800; ++i) {
+    runs.at(i % 3).push_back(i);
+  }
+  return runs;
+}
+
+// Return all pairs `(runIdx, blockIdx)` of the blocks of the `input`, in
+// sorted order.
+std::vector<Pair> allBlocksOf(const SizeInput& input) {
+  std::vector<Pair> result;
+  for (size_t runIdx = 0; runIdx < input.numRuns(); ++runIdx) {
+    for (size_t blockIdx = 0; blockIdx < input.numBlocks(runIdx); ++blockIdx) {
+      result.emplace_back(runIdx, blockIdx);
+    }
+  }
+  return result;
+}
+
+// Return the blocks that were read from the `input` so far, in sorted order.
+std::vector<Pair> sortedReadsOf(const InstrumentedInput& input) {
+  std::lock_guard<std::mutex> lock{input.state_->mutex_};
+  auto result = input.state_->readBlocks_;
+  ql::ranges::sort(result);
+  return result;
+}
+
+// Return `MergeOptions` for a parallel merge on four threads with (up to) 64
+// chunks, which is far more than the 18 blocks of `threeInterleavedRuns()`
+// with 100 elements per block.
+MergeOptions optionsWithManyChunks() {
+  MergeOptions options = parallelOptions(16);
+  options.targetChunksPerThread = 16;
+  return options;
+}
+}  // namespace
+
+// The cache itself: a block that is registered is read once and then handed
+// to all of its registered users, and released as soon as the last one of them
+// has acquired it.
+TEST(ParallelBlockMerge, sharedBlockCache) {
+  detail::SharedBlockCache<SizeVec> cache;
+  cache.registerBlock(1, 2, 3);
+  // A block must not be registered twice.
+  EXPECT_ANY_THROW(cache.registerBlock(1, 2, 2));
+  size_t numLoads = 0;
+  auto load = [&numLoads]() {
+    ++numLoads;
+    return SizeVec{numLoads, 42};
+  };
+
+  // A block that is not registered is read by every call.
+  auto unregistered1 = cache.acquire(0, 0, load);
+  auto unregistered2 = cache.acquire(0, 0, load);
+  EXPECT_EQ(numLoads, 2u);
+  EXPECT_NE(unregistered1, unregistered2);
+  EXPECT_THAT(*unregistered2, ::testing::ElementsAre(2u, 42u));
+
+  // The registered block is only read by the first of its three users.
+  auto first = cache.acquire(1, 2, load);
+  EXPECT_EQ(numLoads, 3u);
+  EXPECT_THAT(*first, ::testing::ElementsAre(3u, 42u));
+  auto second = cache.acquire(1, 2, load);
+  EXPECT_EQ(numLoads, 3u);
+  EXPECT_EQ(first, second);
+  // The cache itself still holds the block, because the third user is
+  // missing.
+  EXPECT_EQ(first.use_count(), 3);
+  auto third = cache.acquire(1, 2, load);
+  EXPECT_EQ(numLoads, 3u);
+  EXPECT_EQ(first, third);
+  // Now only the three users keep the block alive.
+  EXPECT_EQ(first.use_count(), 3);
+
+  // A user that was not registered still gets the block, but it has to read
+  // it again and shares it with nobody.
+  auto fourth = cache.acquire(1, 2, load);
+  EXPECT_EQ(numLoads, 4u);
+  EXPECT_NE(first, fourth);
+  EXPECT_EQ(fourth.use_count(), 1);
+}
+
+// An exception from reading a shared block is propagated to the chunk that
+// tried to read it, and the next chunk simply tries again.
+TEST(ParallelBlockMerge, sharedBlockCacheWithFailingRead) {
+  detail::SharedBlockCache<SizeVec> cache;
+  cache.registerBlock(0, 0, 2);
+  auto throwingLoad = []() -> SizeVec { throw TestException{"load failed"}; };
+  auto load = []() { return SizeVec{1, 2, 3}; };
+  AD_EXPECT_THROW_WITH_MESSAGE(cache.acquire(0, 0, throwingLoad),
+                               ::testing::HasSubstr("load failed"));
+  // The failed attempt neither counts as a user nor does it leave the block
+  // in a state in which other users wait forever.
+  auto first = cache.acquire(0, 0, load);
+  auto second = cache.acquire(0, 0, load);
+  EXPECT_EQ(first, second);
+  EXPECT_THAT(*first, ::testing::ElementsAre(1u, 2u, 3u));
+  EXPECT_EQ(first.use_count(), 2);
+}
+
+// Many threads acquire the same shared block concurrently, and the first
+// attempt to read it fails while (most of) the other threads are waiting for
+// it. Exactly one thread sees the exception, all the others get the very same
+// block, which is read exactly once more.
+TEST(ParallelBlockMerge, sharedBlockCacheWithConcurrentUsers) {
+  static constexpr size_t numThreads = 8;
+  detail::SharedBlockCache<SizeVec> cache;
+  // One user more than there are successful calls to `acquire`, so that the
+  // cache keeps the block alive until the end of the test.
+  cache.registerBlock(0, 0, numThreads);
+  std::atomic<size_t> numLoads = 0;
+  std::atomic<size_t> numExceptions = 0;
+  std::mutex mutex;
+  std::vector<std::shared_ptr<const SizeVec>> blocks;
+  auto load = [&numLoads]() {
+    size_t loadIdx = numLoads++;
+    // Give the other threads the time to start waiting for this one.
+    std::this_thread::sleep_for(std::chrono::milliseconds{20});
+    if (loadIdx == 0) {
+      throw TestException{"load failed"};
+    }
+    return SizeVec{loadIdx};
+  };
+  {
+    std::vector<ad_utility::JThread> threads;
+    for (size_t i = 0; i < numThreads; ++i) {
+      threads.emplace_back([&]() {
+        try {
+          auto block = cache.acquire(0, 0, load);
+          std::lock_guard<std::mutex> lock{mutex};
+          blocks.push_back(std::move(block));
+        } catch (const TestException&) {
+          ++numExceptions;
+        }
+      });
+    }
+  }
+  EXPECT_EQ(numExceptions, 1u);
+  EXPECT_EQ(numLoads, 2u);
+  ASSERT_EQ(blocks.size(), numThreads - 1);
+  for (const auto& block : blocks) {
+    EXPECT_EQ(block, blocks.front());
+  }
+  EXPECT_THAT(*blocks.front(), ::testing::ElementsAre(1u));
+}
+
+// An input that shares its blocks between the chunks reads every block exactly
+// once, no matter how many chunks need it, and the result of the merge is the
+// same as without the sharing.
+TEST(ParallelBlockMerge, sharedInputBlocksAreReadExactlyOnce) {
+  auto runs = threeInterleavedRuns();
+  auto expected = sortedConcatenation(runs);
+  auto vectorInput = makeVectorInput(runs, 100);
+  auto allBlocks = allBlocksOf(vectorInput);
+  ASSERT_EQ(allBlocks.size(), 18u);
+
+  // Check the `result` of a merge of the `input`. With `expectSharing` every
+  // block has to be read exactly once, otherwise the blocks at the boundaries
+  // of the chunks are read several times.
+  auto check = [&expected, &allBlocks](
+                   const InstrumentedInput& input, const SizeVec& result,
+                   bool expectSharing,
+                   ad_utility::source_location loc = AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(loc);
+    EXPECT_THAT(result, ::testing::ElementsAreArray(expected));
+    auto reads = sortedReadsOf(input);
+    if (expectSharing) {
+      EXPECT_THAT(reads, ::testing::ElementsAreArray(allBlocks));
+    } else {
+      EXPECT_GT(reads.size(), 2 * allBlocks.size());
+      EXPECT_THAT(reads, ::testing::IsSupersetOf(allBlocks));
+    }
+  };
+
+  // The serial merge of many chunks, with and without moving the elements
+  // (which are copied in both cases, because the shared blocks are immutable).
+  for (size_t numChunks : {1u, 2u, 18u, 64u, 5000u}) {
+    SharingInput input{InstrumentedInput{vectorInput}};
+    check(input,
+          mergeToVector(input, std::less<>{}, optionsWithBlockSize(16),
+                        numChunks),
+          true);
+  }
+  {
+    SharingInput input{InstrumentedInput{vectorInput}};
+    check(
+        input,
+        mergeToVector<true>(input, std::less<>{}, optionsWithBlockSize(16), 64),
+        true);
+  }
+  // The parallel merge.
+  for (size_t maxNumChunksInFlight : {1u, 3u, 64u}) {
+    SharingInput input{InstrumentedInput{vectorInput}};
+    // A small delay per read makes it likely that a chunk has to wait for a
+    // block that another chunk is currently reading.
+    input.state_->delayPerRead_ = std::chrono::milliseconds{1};
+    MergeOptions options = optionsWithManyChunks();
+    options.maxNumChunksInFlight = maxNumChunksInFlight;
+    check(input, parallelMergeToVector(input, std::less<>{}, options, 4), true);
+  }
+
+  // The very same merges of an input that does not share its blocks.
+  {
+    InstrumentedInput input{vectorInput};
+    check(input,
+          mergeToVector(input, std::less<>{}, optionsWithBlockSize(16), 64),
+          false);
+  }
+  {
+    ExplicitlyNotSharingInput input{InstrumentedInput{vectorInput}};
+    check(
+        input,
+        parallelMergeToVector(input, std::less<>{}, optionsWithManyChunks(), 4),
+        false);
+  }
+}
+
+// A chunk boundary that lies inside a block makes the two adjacent chunks
+// share exactly that block, and a block that is needed by a single chunk is
+// not kept alive by the cache.
+TEST(ParallelBlockMerge, onlyBlocksAtChunkBoundariesAreShared) {
+  // A single run with the three blocks `[0, 1, 2]`, `[3, 4, 5]`, `[6, 7, 8]`,
+  // and the two chunks `[-inf, 4)` and `[4, inf)`.
+  std::vector<SizeVec> runs{SizeVec{0, 1, 2, 3, 4, 5, 6, 7, 8}};
+  SharingInput input{InstrumentedInput{makeVectorInput(runs, 3)}};
+  auto state =
+      makeMergeState(input, std::less<>{}, optionsWithBlockSize(100),
+                     detail::chunkBoundariesFromSplitPoints(SizeVec{4}));
+  using Merger = detail::ChunkMerger<false, SharingInput, std::less<>>;
+  // The second chunk is merged first. It reads the blocks `1` and `2`.
+  {
+    Merger merger{state, 1};
+    EXPECT_THAT(merger.get(),
+                ::testing::Optional(::testing::ElementsAre(4, 5, 6, 7, 8)));
+    EXPECT_FALSE(merger.get().has_value());
+  }
+  EXPECT_THAT(sortedReadsOf(input),
+              ::testing::ElementsAre(Pair(0u, 1u), Pair(0u, 2u)));
+  // The first chunk only has to read the block `0`, the block `1` is shared.
+  {
+    Merger merger{state, 0};
+    EXPECT_THAT(merger.get(),
+                ::testing::Optional(::testing::ElementsAre(0, 1, 2, 3)));
+    EXPECT_FALSE(merger.get().has_value());
+  }
+  EXPECT_THAT(sortedReadsOf(input),
+              ::testing::ElementsAre(Pair(0u, 0u), Pair(0u, 1u), Pair(0u, 2u)));
+  // Merging a chunk a second time works, but it has to read the block that was
+  // shared again, because all of its registered users have already acquired
+  // it.
+  {
+    Merger merger{state, 0};
+    EXPECT_THAT(merger.get(),
+                ::testing::Optional(::testing::ElementsAre(0, 1, 2, 3)));
+  }
+  EXPECT_EQ(sortedReadsOf(input).size(), 5u);
+}
+
+// An exception from `getBlock` of an input that shares its blocks is
+// propagated, and it in particular does not make the other chunks wait forever
+// for a block that is never read successfully.
+TEST(ParallelBlockMerge, exceptionFromSharedInputBlockPropagates) {
+  expectExceptionPropagates([](InstrumentedInput input) {
+    return mergeToVector(SharingInput{std::move(input)}, std::less<>{},
+                         optionsWithBlockSize(16), 64);
+  });
+  expectExceptionPropagates([](InstrumentedInput input) {
+    // All the reads from the third one on fail, and the delay makes the other
+    // chunks wait for the blocks that fail to be read.
+    input.state_->delayPerRead_ = std::chrono::milliseconds{2};
+    return parallelMergeToVector(SharingInput{std::move(input)}, std::less<>{},
+                                 optionsWithManyChunks(), 4);
+  });
 }
 
 #endif  // QLEVER_REDUCED_FEATURE_SET_FOR_CPP17

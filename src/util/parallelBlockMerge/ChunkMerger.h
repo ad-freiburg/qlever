@@ -10,10 +10,15 @@
 #ifndef QLEVER_SRC_UTIL_PARALLELBLOCKMERGE_CHUNKMERGER_H
 #define QLEVER_SRC_UTIL_PARALLELBLOCKMERGE_CHUNKMERGER_H
 
+#include <absl/cleanup/cleanup.h>
+
+#include <condition_variable>
 #include <cstddef>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -22,6 +27,7 @@
 #include "util/CancellationHandle.h"
 #include "util/Exception.h"
 #include "util/Forward.h"
+#include "util/HashMap.h"
 #include "util/Iterators.h"
 #include "util/NoCopyNoMove.h"
 #include "util/memorySize/MemorySize.h"
@@ -35,6 +41,113 @@
 // first.
 namespace ad_utility::parallelBlockMerge {
 namespace detail {
+
+// The blocks of the input of a merge that several of its chunks need: the block
+// of a run that contains the boundary between two chunks is the last block of
+// that run for the first chunk and the first one for the second chunk (and a
+// single block may even contain many chunks completely). Without this cache,
+// each of those chunks reads (and typically decompresses) that block again,
+// which costs a multiple of the necessary work as soon as the part of a run
+// that a chunk merges is not much larger than a block. The cache is only used
+// for inputs that opt into it, see `sharesInputBlocks`.
+//
+// Each shared block is registered together with the number of chunks that need
+// it (`registerBlock`, before the merge starts). It is then read by the first
+// chunk that needs it and kept alive by the cache until the last one of these
+// chunks has acquired it (`acquire`); from then on only the chunks that still
+// use the block keep it alive.
+//
+// NOTE: The cache can keep a block alive for longer than any single chunk
+// needs it: a block that a chunk has read and is already done with stays in
+// memory until all the other chunks that need it have acquired it. For chunks
+// that are merged concurrently and in order this is at most one additional
+// block per run and chunk in flight (the block at the boundary to the
+// preceding chunk). If the merge is abandoned before all chunks are merged, the
+// blocks that are still registered are only released together with the cache.
+template <typename Block>
+class SharedBlockCache {
+ private:
+  // The identifier of a block: the index of its run, and its index inside of
+  // that run.
+  using Key = std::pair<size_t, size_t>;
+  struct Entry {
+    // The block, or `nullptr` if it has not been read yet, or if all of its
+    // users have already acquired it.
+    std::shared_ptr<const Block> block_;
+    // The number of chunks that still have to acquire the block.
+    size_t numRemainingUsers_ = 0;
+    // Whether a thread is currently reading the block.
+    bool isLoading_ = false;
+  };
+
+  // The set of entries is not changed anymore once the merge has started (so
+  // looking up an entry needs no lock), the `mutex_` protects the contents of
+  // all the entries.
+  mutable ad_utility::HashMap<Key, Entry> entries_;
+  mutable std::mutex mutex_;
+  // Notified whenever a thread has finished reading a block.
+  mutable std::condition_variable loaded_;
+
+ public:
+  // Register the `block` of the `run` as needed by `numUsers` chunks. Not
+  // thread-safe, has to be called before the merge starts, and at most once
+  // per block.
+  void registerBlock(size_t run, size_t block, size_t numUsers) {
+    bool isNew =
+        entries_.try_emplace(Key{run, block}, Entry{nullptr, numUsers, false})
+            .second;
+    AD_CONTRACT_CHECK(isNew);
+  }
+
+  // Return the `block` of the `run`. It is read via `load()`, unless it is
+  // registered and another chunk has already read it. Thread-safe. If `load()`
+  // throws, the exception is propagated, and the next chunk that acquires the
+  // block tries to read it again.
+  //
+  // NOTE: If another thread is currently reading the very same block, this
+  // function blocks its thread until the block is available. This is
+  // acceptable even on the threads of an executor, because the alternative is
+  // to read (and decompress) the block a second time, which takes just as
+  // long, and because the thread that is waited for never waits for anything
+  // but the I/O of `load()`.
+  template <typename Load>
+  std::shared_ptr<const Block> acquire(size_t run, size_t block,
+                                       const Load& load) const {
+    auto it = entries_.find(Key{run, block});
+    if (it == entries_.end()) {
+      return std::make_shared<const Block>(load());
+    }
+    Entry& entry = it->second;
+    std::unique_lock lock{mutex_};
+    loaded_.wait(lock, [&entry]() { return !entry.isLoading_; });
+    if (entry.numRemainingUsers_ == 0) {
+      // More chunks need the block than were registered for it (this for
+      // example happens if the same chunk is merged twice). They don't share
+      // it, but they still get it.
+      lock.unlock();
+      return std::make_shared<const Block>(load());
+    }
+    if (entry.block_ == nullptr) {
+      entry.isLoading_ = true;
+      lock.unlock();
+      // Wake up the waiting threads no matter whether `load()` succeeds. If it
+      // throws, one of them tries again.
+      absl::Cleanup finishLoading{[this, &lock, &entry]() {
+        lock.lock();
+        entry.isLoading_ = false;
+        loaded_.notify_all();
+      }};
+      auto loadedBlock = std::make_shared<const Block>(load());
+      std::move(finishLoading).Invoke();
+      entry.block_ = std::move(loadedBlock);
+    }
+    auto result = entry.block_;
+    if (--entry.numRemainingUsers_ == 0) {
+      entry.block_.reset();
+    }
+    return result;
+  }
+};
 
 // Everything that a single merge consists of, and that the mergers of its
 // chunks share. It is always held by a `shared_ptr`, so that a `ChunkMerger`
@@ -54,6 +167,9 @@ struct MergeState {
   // The boundaries of the chunks, which partition the whole range of elements.
   // Never empty, see `computeChunkBoundaries`.
   std::vector<ChunkBoundary<Element>> chunkBoundaries_;
+  // The blocks of the `input_` that several chunks need, see
+  // `SharedBlockCache`. Always empty unless `sharesInputBlocks<Input>`.
+  SharedBlockCache<typename Input::Block> blockCache_;
 
   // NOTE: An explicit constructor (instead of aggregate initialization) is
   // needed so that `std::make_shared` can be used.
@@ -67,6 +183,44 @@ struct MergeState {
         chunkBoundaries_{std::move(chunkBoundaries)} {
     AD_CONTRACT_CHECK(cancellationHandle_ != nullptr);
     AD_CONTRACT_CHECK(!chunkBoundaries_.empty());
+    if constexpr (sharesInputBlocks<Input>) {
+      registerSharedBlocks();
+    }
+  }
+
+ private:
+  // Register all the blocks that more than one chunk needs in the
+  // `blockCache_`. Only the first and the last block of a run that a chunk
+  // looks at can be needed by other chunks, all the blocks in between lie
+  // completely inside of that chunk.
+  void registerSharedBlocks() {
+    if (chunkBoundaries_.size() < 2) {
+      return;
+    }
+    // The number of chunks that need a block, by the index of its run and its
+    // index inside of that run.
+    ad_utility::HashMap<std::pair<size_t, size_t>, size_t> numUsers;
+    const size_t numRuns = input_.numRuns();
+    for (const auto& boundary : chunkBoundaries_) {
+      for (size_t runIdx = 0; runIdx < numRuns; ++runIdx) {
+        auto blockRange =
+            blockRangeForRun(input_, comparator_, boundary, runIdx);
+        if (blockRange.empty()) {
+          continue;
+        }
+        size_t lastBlockIdx = blockRange.endBlockIdx_ - 1;
+        ++numUsers[std::pair{runIdx, blockRange.firstBlockIdx_}];
+        if (lastBlockIdx != blockRange.firstBlockIdx_) {
+          ++numUsers[std::pair{runIdx, lastBlockIdx}];
+        }
+      }
+    }
+    for (const auto& [runAndBlock, numUsersOfBlock] : numUsers) {
+      if (numUsersOfBlock > 1) {
+        blockCache_.registerBlock(runAndBlock.first, runAndBlock.second,
+                                  numUsersOfBlock);
+      }
+    }
   }
 };
 
@@ -77,14 +231,19 @@ struct MergeState {
 // The blocks of the input are read lazily and one at a time per run, and the
 // last block of a run is released as soon as that run is exhausted, so the
 // memory that a single `ChunkMerger` requires is one input block per run that
-// still contributes plus a single output block.
+// still contributes plus a single output block. If the chunks share the blocks
+// of the input (see `sharesInputBlocks`), a block that this merger has released
+// can additionally be kept alive for the other chunks that need it, see
+// `SharedBlockCache`.
 //
 // The `Comparator` has to be able to compare two elements. It is also applied
 // to the bounds of the chunk, which the `InputConcept` requires to be
 // equivalent to actual elements.
 //
 // If `moveElements` is `true`, then the elements are moved out of the input
-// blocks into the output blocks.
+// blocks into the output blocks, unless the chunks share the blocks of the
+// input (see `sharesInputBlocks`), in which case the elements are always
+// copied.
 CPP_template(bool moveElements, typename Input, typename Comparator)(
             requires InputConcept<Input>)
 class ChunkMerger : public ad_utility::InputRangeFromGet<OutputBlockT<Input>>,
@@ -96,6 +255,10 @@ class ChunkMerger : public ad_utility::InputRangeFromGet<OutputBlockT<Input>>,
   using State = MergeState<Input, Comparator>;
 
  private:
+  // Whether the chunks share the blocks of the input that several of them
+  // need, see `SharedBlockCache`.
+  static constexpr bool sharesBlocks = sharesInputBlocks<Input>;
+
   // The lazy cursor over that part of a single run that lies in the range of
   // the chunk. The current element is `*it_`, and the cursor is exhausted if
   // it has no `block_` (or `it_ == end_`) and there is no further block to
@@ -108,12 +271,18 @@ class ChunkMerger : public ad_utility::InputRangeFromGet<OutputBlockT<Input>>,
   // `cursors_` is reserved to its final capacity before the first
   // `emplace_back` (the `heap_` relies on the very same property).
   struct Cursor {
-    using Iterator = ql::ranges::iterator_t<Block>;
+    // A block that is shared with other chunks is immutable, and is kept alive
+    // by all the chunks that currently use it.
+    using Iterator = ql::ranges::iterator_t<
+        std::conditional_t<sharesBlocks, const Block, Block>>;
+    using BlockHolder =
+        std::conditional_t<sharesBlocks, std::shared_ptr<const Block>,
+                           std::optional<Block>>;
 
     size_t runIdx_;
     size_t nextBlockIdx_;
     size_t endBlockIdx_;
-    std::optional<Block> block_;
+    BlockHolder block_;
     Iterator it_{};
     Iterator end_{};
 
@@ -123,7 +292,7 @@ class ChunkMerger : public ad_utility::InputRangeFromGet<OutputBlockT<Input>>,
           endBlockIdx_{endBlockIdx} {}
 
     // Whether the cursor currently points to an element of its `block_`.
-    bool hasElement() const { return block_.has_value() && it_ != end_; }
+    bool hasElement() const { return static_cast<bool>(block_) && it_ != end_; }
   };
 
   std::shared_ptr<const State> state_;
@@ -262,8 +431,15 @@ class ChunkMerger : public ad_utility::InputRangeFromGet<OutputBlockT<Input>>,
       }
       size_t blockIdx = cursor.nextBlockIdx_;
       ++cursor.nextBlockIdx_;
-      cursor.block_ = input.getBlock(cursor.runIdx_, blockIdx);
-      Block& block = cursor.block_.value();
+      if constexpr (sharesBlocks) {
+        cursor.block_ = state_->blockCache_.acquire(
+            cursor.runIdx_, blockIdx, [&input, &cursor, blockIdx]() {
+              return input.getBlock(cursor.runIdx_, blockIdx);
+            });
+      } else {
+        cursor.block_ = input.getBlock(cursor.runIdx_, blockIdx);
+      }
+      auto& block = *cursor.block_;
       cursor.it_ = ql::ranges::begin(block);
       cursor.end_ = cursor.it_ + ql::ranges::size(block);
       // Only the very first block of the chunk can contain elements that are

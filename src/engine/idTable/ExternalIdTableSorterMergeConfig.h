@@ -223,9 +223,16 @@ inline size_t numBufferedOutputBlocksPerChunk(const MergePhaseConfig& config,
 // that only the number of chunks is derived. Whatever memory is left over is
 // used for buffered output blocks, see `numBufferedOutputBlocksPerChunk`.
 //
+// NOTE: The chunks share the input blocks at their boundaries (see
+// `parallelBlockMerge::detail::SharedBlockCache`). Such a block is only held
+// once while both adjacent chunks use it, but it also stays alive after the
+// chunk that read it has moved on to the next block, until the other chunk has
+// acquired it. The latter is not accounted for here, so in the worst case a
+// chunk in flight holds up to two input blocks per run and column.
+//
 // NOTE: Smaller output blocks allow more parallelism, but the per-block
-// overhead and the input blocks at the chunk boundaries (which are decompressed
-// by both adjacent chunks) grow. Keeping a thread free for the sink and the
+// overhead and the number of input blocks at the chunk boundaries (which both
+// adjacent chunks need) grow. Keeping a thread free for the sink and the
 // spill compression (i.e. fewer chunks than threads) is measurably faster than
 // one chunk per thread.
 inline MergePhaseParameters computeMergePhaseParameters(
