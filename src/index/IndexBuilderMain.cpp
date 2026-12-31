@@ -363,23 +363,18 @@ int main(int argc, char** argv) {
       ad_utility::VocabularyType::getListOfValuesForIndexBuilding());
   add("vocabulary-type", po::value(&config.vocabType_), msg.c_str());
 
-  add("vocabulary-order", po::value(&vocabularyOrder),
+  add("vocabulary-order", po::value(&vocabularyOrder)->default_value("legacy"),
       "The order of the IRIs and literals in the vocabulary: `legacy` (the "
-      "default, the ICU collation of the locale from the settings file) or "
-      "`codepoint` (the same as `--codepoint-order`).");
-  add("codepoint-order", po::bool_switch(&config.codepointOrder_),
-      "Sort the IRIs and literals of the vocabulary by their Unicode "
-      "codepoints. Without this option, they are sorted by the ICU collation "
-      "of the locale from the settings file. The order affects ORDER BY, the "
-      "comparisons `<` and `>` on strings, and prefix filters like "
-      "`REGEX(?x, \"^abc\")`. With the collation order, these follow the "
-      "conventions of the locale: `a` < `A` < `b` < `B`, and prefix filters "
-      "ignore case and accents. With the codepoint order, these follow the "
-      "SPARQL standard: `A` < `B` < `a` < `b`, and prefix filters match "
-      "exactly. The codepoint order is also faster to compute and does not "
-      "depend on the version of ICU. The index records the order, and the "
-      "server uses the same order. A QLever binary built without ICU "
-      "(`QLEVER_NO_UNICODE`) supports only the codepoint order.");
+      "default) or `codepoint`. The order affects ORDER BY, the comparisons "
+      "`<` and `>` on strings, and prefix filters like `REGEX(?x, \"^abc\")`. "
+      "With `legacy`, these follow the ICU collation of the locale from the "
+      "settings file: `a` < `A` < `b` < `B`, and prefix filters ignore case "
+      "and accents. With `codepoint`, these follow the SPARQL standard: `A` < "
+      "`B` < `a` < `b`, and prefix filters match exactly. The order "
+      "`codepoint` is also faster to compute and does not depend on the "
+      "version of ICU. The index records the order, and the server uses the "
+      "same order. A QLever binary built without ICU (`QLEVER_NO_UNICODE`) "
+      "always compares by codepoints.");
 
   add("geo-point-encoding", po::value(&config.geoPointEncoding_),
       "How geo points are encoded in the IDs of the index: `z-order` (the "
@@ -495,13 +490,9 @@ int main(int argc, char** argv) {
     po::notify(optionsMap);
     if (vocabularyOrder == "codepoint") {
       config.codepointOrder_ = true;
-    } else if (!vocabularyOrder.empty() && vocabularyOrder != "legacy") {
+    } else if (vocabularyOrder != "legacy") {
       throw std::runtime_error{
           "The value of `--vocabulary-order` must be `legacy` or `codepoint`"};
-    }
-    if (vocabularyOrder == "legacy" && config.codepointOrder_) {
-      throw std::runtime_error{
-          "`--vocabulary-order legacy` contradicts `--codepoint-order`"};
     }
   } catch (const std::exception& e) {
     std::cerr << "Error in command-line argument: " << e.what() << std::endl;

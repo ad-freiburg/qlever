@@ -78,17 +78,21 @@ ExpressionResult PrefixMatchExpression::evaluateForChild(
   // expression is evaluated once per block of a lazy input, and each
   // computation needs several binary searches in the vocabulary).
   std::call_once(rangesComputed_, [this, context]() {
-    std::vector<std::string> actualPrefixes;
-    actualPrefixes.push_back("\"" + prefix_);
-    if (childIsStrExpression_) {
-      actualPrefixes.push_back("<" + prefix_);
-    }
-    for (const auto& prefix : actualPrefixes) {
-      const auto& ranges = context->_qec.getIndex().prefixRanges(prefix);
-      for (const auto& [begin, end] : ranges.ranges()) {
+    auto addRanges = [this](const auto& prefixRanges) {
+      for (const auto& [begin, end] : prefixRanges.ranges()) {
         lowerAndUpperIds_.emplace_back(Id::makeFromVocabIndex(begin),
                                        Id::makeFromVocabIndex(end));
       }
+    };
+    const auto& vocab = context->_qec.getIndex().getVocab();
+    addRanges(vocab.prefixRanges("\"" + prefix_));
+    // Unless the vocabulary has the legacy order, the literals with a datatype
+    // are in a block of their own.
+    if (!vocab.getCaseComparator().usesLegacyVocabularyOrder()) {
+      addRanges(vocab.prefixRangesOfLiteralsWithDatatype(prefix_));
+    }
+    if (childIsStrExpression_) {
+      addRanges(vocab.prefixRanges("<" + prefix_));
     }
   });
   const auto& lowerAndUpperIds = lowerAndUpperIds_;

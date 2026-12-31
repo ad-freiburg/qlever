@@ -152,7 +152,7 @@ TEST(LibQlever, codepointOrder) {
   std::string filename = "libQleverCodepointOrder.ttl";
   {
     auto ofs = ad_utility::makeOfstream(filename);
-    ofs << R"(<s> <p> "a", "b", "B", "Z" .)";
+    ofs << R"(<s> <p> "a", "b", "B", "Z" . <s> <q> "b1", "b2"^^<t>, <b3> .)";
   }
   IndexBuilderConfig c;
   c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
@@ -174,6 +174,14 @@ TEST(LibQlever, codepointOrder) {
   EXPECT_EQ(
       engine.query(R"(SELECT ?o { <s> <p> ?o FILTER REGEX(?o, "^b") })", tsv),
       "?o\n\"b\"\n");
+
+  // A prefix filter on `STR(?o)` also finds the literals with a datatype (which
+  // form a block of their own in the vocabulary) and the IRIs.
+  EXPECT_EQ(
+      engine.query("SELECT ?o { <s> <q> ?o FILTER REGEX(STR(?o), \"^b\") } "
+                   "ORDER BY STR(?o)",
+                   tsv),
+      "?o\n\"b1\"\n\"b2\"^^<t>\n<b3>\n");
 }
 
 // Test that an index sorts IRIs including their closing `>` (as older versions
