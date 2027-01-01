@@ -329,7 +329,7 @@ TEST(VocabularyTest, getIdRangeForFullTextPrefixSortKeyEndsWithMaxByte) {
 // its end for the literals with a datatype.
 TEST(VocabularyTest, prefixRangesOfLiteralsWithDatatypeForTextVocabulary) {
   TextVocabulary v;
-  ad_utility::HashSet<string> words{"abc", "abd"};
+  ad_utility::HashSet<string> words{"abc", "abx"};
   auto filename = gtestCurrentTestName();
   absl::Cleanup cleanup{[filename]() { ad_utility::deleteFile(filename); }};
   v.createFromSet(words, filename);
