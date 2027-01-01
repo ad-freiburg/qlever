@@ -133,6 +133,26 @@ TEST(RuntimeParameters, backgroundThreadSharePercentIsAPercentage) {
   EXPECT_EQ(params.backgroundThreadSharePercent_.get(), 12.5);
 }
 
+// Test the default of `materialized-view-rows-per-block` and that values
+// outside of [1, `MAX_INDEX_ROWS_PER_BLOCK`] are rejected.
+TEST(RuntimeParameters, materializedViewRowsPerBlockIsBounded) {
+  RuntimeParameters params;
+  EXPECT_EQ(params.materializedViewRowsPerBlock_.get(),
+            DEFAULT_INDEX_ROWS_PER_BLOCK / 10);
+  EXPECT_NO_THROW(
+      params.setFromAssignment("materialized-view-rows-per-block=1"));
+  EXPECT_EQ(params.materializedViewRowsPerBlock_.get(), 1u);
+  for (size_t value : {size_t{0}, MAX_INDEX_ROWS_PER_BLOCK + 1}) {
+    AD_EXPECT_THROW_WITH_MESSAGE_AND_TYPE(
+        params.setFromAssignment(
+            absl::StrCat("materialized-view-rows-per-block=", value)),
+        AllOf(HasSubstr("materialized-view-rows-per-block"),
+              HasSubstr("must be between 1 and")),
+        std::runtime_error);
+  }
+  EXPECT_EQ(params.materializedViewRowsPerBlock_.get(), 1u);
+}
+
 // Test that `getKeys` and `toMap` (the building blocks of
 // `--set-runtime-parameter help`) are consistent with each other.
 TEST(RuntimeParameters, getKeysAndToMapAreConsistent) {
@@ -210,6 +230,7 @@ TEST(RuntimeParameters, allParametersAreRegistered) {
   check(params.treatDefaultGraphAsNamedGraph_);
   check(params.sparqlResultsJsonWithMeta_);
   check(params.materializedViewWriterMemory_);
+  check(params.materializedViewRowsPerBlock_);
   check(params.defaultQueryTimeout_);
   check(params.sortInMemoryThreshold_);
   check(params.prefilteredOptionalJoin_);

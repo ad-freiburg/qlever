@@ -61,6 +61,10 @@ class MaterializedViewWriter {
   ad_utility::MemorySize memoryLimit_;
   ad_utility::AllocatorWithLimit<Id> allocator_;
 
+  // The number of rows per block of the view (the value of the runtime
+  // parameter `materialized-view-rows-per-block` when the writer was created).
+  size_t rowsPerBlock_;
+
   // The correctly ordered column names of the view.
   std::vector<Variable> columnNames_;
 
@@ -183,6 +187,9 @@ class MaterializedView : public std::enable_shared_from_this<MaterializedView> {
   // Whether the view is stored sorted by all its columns, see
   // `isSortedOnAllColumns` below.
   bool isSortedOnAllColumns_ = false;
+  // The number of rows per block that the view was written with (if stored in
+  // the view's info JSON), see `rowsPerBlock` below.
+  std::optional<size_t> rowsPerBlock_;
   std::shared_ptr<LocatedTriplesState> locatedTriplesState_;
   std::optional<std::string> originalQuery_;
   std::optional<ParsedQuery> parsedQuery_;
@@ -237,6 +244,11 @@ class MaterializedView : public std::enable_shared_from_this<MaterializedView> {
   // Return true iff the view is stored sorted by all its columns. Views written
   // by older versions of QLever are only sorted by their first four columns.
   bool isSortedOnAllColumns() const { return isSortedOnAllColumns_; }
+
+  // Get the number of rows per block that the view was written with, or
+  // `std::nullopt` if it is unknown. Views written by older versions of QLever
+  // have the block size of the index.
+  std::optional<size_t> rowsPerBlock() const { return rowsPerBlock_; }
 
   // Get the original query string used for writing the view.
   const std::optional<std::string>& originalQuery() const {
