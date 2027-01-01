@@ -159,8 +159,7 @@ class RegexExpression : public RegexExpressionBase {
   }
 
   std::vector<PrefilterExprVariablePair> getPrefilterExpressionForMetadata(
-      [[maybe_unused]] const LocalVocabContext& context,
-      bool isNegated) const override {
+      const LocalVocabContext& context, bool isNegated) const override {
     if (!prefixInfo_.has_value()) {
       return {};
     }
