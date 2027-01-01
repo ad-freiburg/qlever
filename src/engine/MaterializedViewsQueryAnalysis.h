@@ -24,6 +24,7 @@
 // Forward declarations to prevent cyclic dependencies.
 class MaterializedView;
 class IndexScan;
+struct MaterializedViewMatchingInfo;
 
 // _____________________________________________________________________________
 namespace materializedViewsQueryAnalysis {
@@ -108,10 +109,12 @@ class QueryPatternCache {
   void removeView(ViewPtr view);
 
   // Given a set of triples, check if a subset of necessary join operations can
-  // be replaced by scans on materialized views.
+  // be replaced by scans on materialized views. If `info` is not `nullptr`,
+  // the number of candidate views and assignments and whether the matching
+  // was truncated are stored there.
   std::vector<MaterializedViewJoinReplacement> makeJoinReplacementIndexScans(
-      QueryExecutionContext* qec,
-      const parsedQuery::BasicGraphPattern& triples) const;
+      QueryExecutionContext* qec, const parsedQuery::BasicGraphPattern& triples,
+      MaterializedViewMatchingInfo* info = nullptr) const;
 
   ByCacheKeyInfoPtr lookupByCacheKey(std::string_view cacheKey) const;
 

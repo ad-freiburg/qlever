@@ -276,16 +276,23 @@ TEST(RuntimeInformation, queryPlanningInfoToJson) {
   QueryPlanningInfo qpi;
   EXPECT_EQ(nlohmann::ordered_json(qpi),
             nlohmann::ordered_json::parse(
-                R"({"time_query_planning": 0, "query_planning": []})"));
+                R"({"time_query_planning": 0, "time_query_planner_us": 0,
+                    "query_planning": [],
+                    "materialized_view_matching": []})"));
 
   // With two connected components, one planned with dynamic programming and one
-  // greedily.
+  // greedily, and the matching of the materialized views against one basic
+  // graph pattern.
   qpi.timeQueryPlanning = std::chrono::milliseconds{12};
+  qpi.timeQueryPlanner = std::chrono::microseconds{11500};
+  qpi.materializedViewMatching.push_back(
+      {5, 2, 7, 1, false, std::chrono::microseconds{30}});
   qpi.queryPlanning.push_back(
       {PlanningAlgorithm::DYNAMIC_PROGRAMMING, 3, 6, 1500, 42});
   qpi.queryPlanning.push_back({PlanningAlgorithm::GREEDY, 20, 1501, 1500, 380});
   auto expected = nlohmann::ordered_json::parse(R"({
     "time_query_planning": 12,
+    "time_query_planner_us": 11500,
     "query_planning": [
       {"algorithm": "dynamic-programming", "num_nodes": 3,
        "num_connected_subgraphs": 6, "budget": 1500,
@@ -293,6 +300,10 @@ TEST(RuntimeInformation, queryPlanningInfoToJson) {
       {"algorithm": "greedy", "num_nodes": 20,
        "num_connected_subgraphs": 1501, "budget": 1500,
        "num_candidate_plans": 380}
+    ],
+    "materialized_view_matching": [
+      {"num_triples": 5, "num_candidate_views": 2, "num_assignments": 7,
+       "num_replacement_plans": 1, "truncated": false, "time_us": 30}
     ]
   })");
   EXPECT_EQ(nlohmann::ordered_json(qpi), expected);

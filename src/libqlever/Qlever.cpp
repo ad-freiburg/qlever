@@ -537,7 +537,9 @@ PlannedQuery Qlever::planQuery(
   QueryPlanner qp{&qec, handle};
 
   qp.setEnablePatternTrick(enablePatternTrick_);
+  ad_utility::Timer plannerTimer{ad_utility::Timer::Started};
   auto qet = qp.createExecutionTree(parsedQuery);
+  auto timeQueryPlanner = plannerTimer.value();
   qet->isRoot() = true;
   PlannedQuery plannedQuery = {std::move(parsedQuery), std::move(qet), qec};
 
@@ -547,7 +549,9 @@ PlannedQuery Qlever::planQuery(
   if (requestTimer.has_value()) {
     queryPlanningInfo.timeQueryPlanning = requestTimer->msecs();
   }
+  queryPlanningInfo.timeQueryPlanner = timeQueryPlanner;
   queryPlanningInfo.queryPlanning = qp.planningInfo();
+  queryPlanningInfo.materializedViewMatching = qp.materializedViewMatching();
   // The runtime information that is sent over the websocket during the
   // execution also carries this information about the query planning.
   qec.setQueryPlanningInfo(queryPlanningInfo);

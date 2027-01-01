@@ -232,7 +232,21 @@ void to_json(nlohmann::ordered_json& j, const RuntimeInformation& rti) {
 void to_json(nlohmann::ordered_json& j, const QueryPlanningInfo& qpi) {
   j = nlohmann::ordered_json{
       {"time_query_planning", qpi.timeQueryPlanning.count()},
-      {"query_planning", qpi.queryPlanning}};
+      {"time_query_planner_us", qpi.timeQueryPlanner.count()},
+      {"query_planning", qpi.queryPlanning},
+      {"materialized_view_matching", qpi.materializedViewMatching}};
+}
+
+// __________________________________________________________________________
+void to_json(nlohmann::ordered_json& j,
+             const MaterializedViewMatchingInfo& info) {
+  j = nlohmann::ordered_json{
+      {"num_triples", info.numTriples_},
+      {"num_candidate_views", info.numCandidateViews_},
+      {"num_assignments", info.numAssignments_},
+      {"num_replacement_plans", info.numReplacementPlans_},
+      {"truncated", info.truncated_},
+      {"time_us", info.time_.count()}};
 }
 
 // __________________________________________________________________________

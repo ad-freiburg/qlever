@@ -191,6 +191,33 @@ struct ConnectedComponentPlanningInfo {
                       const ConnectedComponentPlanningInfo& info);
 };
 
+// How the query planner searched the loaded materialized views for scans that
+// can replace joins between the triples of one basic graph pattern (see
+// `QueryPlanner::createMaterializedViewJoinReplacements`).
+struct MaterializedViewMatchingInfo {
+  // The number of triples of the basic graph pattern.
+  size_t numTriples_ = 0;
+  // The number of loaded views that share a predicate with the triples, and
+  // are therefore matched against them (unless the limits are exhausted
+  // before, see `truncated_`).
+  size_t numCandidateViews_ = 0;
+  // The number of variable assignments that the matching tried, summed over
+  // all candidate views.
+  size_t numAssignments_ = 0;
+  // The number of replacement plans (scans of views) that were found.
+  size_t numReplacementPlans_ = 0;
+  // Whether the matching stopped early because it reached the limit of the
+  // number of assignments or of replacement plans, possibly before trying all
+  // candidate views.
+  bool truncated_ = false;
+  // The time for the matching, including the creation of the scans.
+  std::chrono::microseconds time_{0};
+
+  // Output as json, see `QueryPlanningInfo`.
+  friend void to_json(nlohmann::ordered_json& j,
+                      const MaterializedViewMatchingInfo& info);
+};
+
 // Information about the planning of a query: the time it took and how each
 // connected component was planned. Note: The information about the execution
 // of the `QueryExecutionTree` (e.g. how much time was spent in which operation)
@@ -199,9 +226,15 @@ struct QueryPlanningInfo {
   // The time spent during query planning (this does not include the time spent
   // on `IndexScan`s that were executed during the query planning).
   std::chrono::milliseconds timeQueryPlanning = RuntimeInformation::ZERO;
+  // The time spent in the query planner alone, that is, without the parsing
+  // that precedes it.
+  std::chrono::microseconds timeQueryPlanner{0};
   // How each connected component of the query was planned, in the order in
   // which the planner handled them.
   std::vector<ConnectedComponentPlanningInfo> queryPlanning;
+  // How the materialized views were matched against each basic graph pattern
+  // of the query, in the order in which the planner handled them.
+  std::vector<MaterializedViewMatchingInfo> materializedViewMatching;
   /// Output as json. The signature of this function is mandated by the json
   /// library to allow for implicit conversion.
   friend void to_json(nlohmann::ordered_json& j, const QueryPlanningInfo& qpi);

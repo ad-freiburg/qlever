@@ -486,10 +486,11 @@ class MaterializedViewsManager {
   // Given a set of triples, check if some join operations that would be
   // required when evaluating them can be replaced by scans on materialized
   // views that are currently loaded. This is implemented using the
-  // `queryPatternCache_`.
+  // `queryPatternCache_`. For `info`, see
+  // `QueryPatternCache::makeJoinReplacementIndexScans`.
   std::vector<MaterializedViewJoinReplacement> makeJoinReplacementIndexScans(
-      QueryExecutionContext* qec,
-      const parsedQuery::BasicGraphPattern& triples) const;
+      QueryExecutionContext* qec, const parsedQuery::BasicGraphPattern& triples,
+      MaterializedViewMatchingInfo* info = nullptr) const;
 
   //  Check if there is a materialized view that can be used to replace a query
   //  with the given cache key. The `VariableToColumnMap` needs to be provided
