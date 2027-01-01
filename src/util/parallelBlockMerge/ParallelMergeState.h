@@ -45,6 +45,7 @@
 #include "util/NoCopyNoMove.h"
 #include "util/parallelBlockMerge/BlockSinkPolicy.h"
 #include "util/parallelBlockMerge/ChunkMerger.h"
+#include "util/parallelBlockMerge/RecursiveChunkMerger.h"
 #include "util/parallelBlockMerge/RunsInputPolicy.h"
 
 namespace ad_utility::parallelBlockMerge {
@@ -150,7 +151,7 @@ class ParallelMergeState
   // share (see `ChunkMerger`). The latter is the single owner of the input, the
   // comparator, the options, the cancellation handle, and the chunk boundaries
   // of the merge.
-  using Merger = ChunkMerger<moveElements, Input, Comparator>;
+  using Merger = ChunkMergerFor<moveElements, Input, Comparator>;
   using SharedMergeState = typename Merger::State;
   // The counting semaphore that bounds the number of chunks that are merged
   // concurrently, and one of its permits. A resource pool without resources is

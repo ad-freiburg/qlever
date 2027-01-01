@@ -230,6 +230,7 @@ addLinkAndDiscoverTestSerialNoLibs(ConcurrentCacheTest)
 
 # This test also seems to use the same filenames and should be fixed.
 addLinkAndDiscoverTest(FileTest)
+addLinkAndDiscoverTest(ReadOnlyFileTest)
 
 addLinkAndDiscoverTest(Simple8bTest)
 

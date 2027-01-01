@@ -33,6 +33,7 @@
 #include "util/parallelBlockMerge/MergeOptions.h"
 #include "util/parallelBlockMerge/ParallelMergeRange.h"
 #include "util/parallelBlockMerge/ParallelMergeState.h"
+#include "util/parallelBlockMerge/RecursiveChunkMerger.h"
 #include "util/parallelBlockMerge/RunsInputPolicy.h"
 
 // An STXXL-style k-way merge. This is the header that users of this library
@@ -98,7 +99,10 @@ namespace ad_utility::parallelBlockMerge {
 //
 // The memory that the merge requires is that of a single chunk, that is one
 // input block per run plus a single output block, no matter how many chunks
-// there are.
+// there are. An input whose chunks are merged recursively (see
+// `detail::mergesChunksRecursively`) additionally requires memory for the whole
+// input of a chunk, so for such an input the default is only suitable if the
+// whole input fits into memory.
 //
 // The returned range releases the `input` (and everything else that the merge
 // owns) as soon as it is exhausted, and not only when it is destroyed, see
@@ -117,7 +121,7 @@ ad_utility::
         std::vector<ChunkBoundary<typename Input::Element>> chunkBoundaries =
             singleChunk<typename Input::Element>()) {
   using Block = detail::OutputBlockT<Input>;
-  using Merger = detail::ChunkMerger<moveElements, Input, Comparator>;
+  using Merger = detail::ChunkMergerFor<moveElements, Input, Comparator>;
   auto state = std::make_shared<const typename Merger::State>(
       std::move(input), std::move(comparator), std::move(options),
       std::move(cancellationHandle), std::move(chunkBoundaries));
@@ -283,10 +287,18 @@ ad_utility::
             std::make_shared<ad_utility::CancellationHandle<>>()) {
   // The serial merge is the result on two distinct paths (see below), hence
   // this lambda. It consumes the arguments, so it may be called at most once.
+  //
+  // NOTE: The memory of a recursive merge is proportional to the size of a
+  // chunk, so it needs the same small chunks as the parallel merge.
   auto mergeSerially = [&]() {
+    auto chunkBoundaries = singleChunk<typename Input::Element>();
+    if constexpr (detail::mergesChunksRecursively<Input>) {
+      chunkBoundaries =
+          computeChunkBoundaries(input, comparator, options.targetNumChunks());
+    }
     return serialBlockMergeToRange<moveElements>(
         std::move(input), std::move(comparator), std::move(options),
-        std::move(cancellationHandle));
+        std::move(cancellationHandle), std::move(chunkBoundaries));
   };
 #ifdef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
   // There is no parallel path at all in this mode, so these two arguments are

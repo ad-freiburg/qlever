@@ -530,6 +530,45 @@ TEST(MergeVocabulary, manyWordsInSeveralBlocks) {
   }
 }
 
+// Merge many partial vocabularies, each of which is much smaller than a chunk
+// of the merge, with many words that occur in several of them, for different
+// memory limits.
+TEST(MergeVocabulary, manyPartialVocabularies) {
+  static constexpr size_t numVocabs = 300;
+  static constexpr size_t numWordsPerVocab = 1000;
+  static constexpr size_t numDistinct = 60'000;
+  auto [filenames, cleanup] = makePartialVocabularyFilenamesInFreshDirectory(
+      partialVocabBasename, numVocabs);
+  // The partial vocabulary `f` contains the words `f + j * step`, so with
+  // `step == numDistinct / numWordsPerVocab` each word is contained in five of
+  // them.
+  static constexpr size_t step = numDistinct / numWordsPerVocab;
+  for (size_t f = 0; f < numVocabs; ++f) {
+    std::vector<std::string> words;
+    for (size_t j = 0; j < numWordsPerVocab; ++j) {
+      words.push_back(absl::StrFormat("\"word%08d\"", f % step + j * step));
+    }
+    writePartialVocabularyFile(filenames.wordsFiles_[f], words);
+  }
+  for (auto memory : {1_kB, 20_MB, 10_GB}) {
+    size_t numWordsInCallback = 0;
+    auto writer =
+        makeParallelWriter(makeCountingWordCallback(numWordsInCallback));
+    auto result = mergeVocabulary(partialVocabBasename, numVocabs, std::less{},
+                                  writer, memory);
+    EXPECT_EQ(numWordsInCallback, numDistinct);
+    EXPECT_EQ(result.numWordsTotal(), numDistinct);
+    for (size_t f = 0; f < numVocabs; ++f) {
+      IdMap expected;
+      for (size_t j = 0; j < numWordsPerVocab; ++j) {
+        expected.push_back({L(j), V(f % step + j * step)});
+      }
+      EXPECT_THAT(getIdMapFromFile(filenames.idMapFiles_[f]),
+                  ::testing::ElementsAreArray(expected));
+    }
+  }
+}
+
 // Test the round trip of the file that holds the ID triples of a single
 // partial vocabulary (see `writeMappedIdsToFile` and `readMappedIdsFromFile`).
 TEST(MergeVocabulary, mappedIdsFileRoundTrip) {

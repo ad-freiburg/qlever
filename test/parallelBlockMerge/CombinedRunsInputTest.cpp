@@ -23,6 +23,14 @@ using ::testing::ElementsAre;
 
 static_assert(InputConcept<CombinedRunsInput<VectorInput<int>>>);
 
+// The combined input shares its blocks between the chunks of a merge (see
+// `detail::sharesInputBlocks`) if and only if the single inputs do.
+struct SharingVectorInput : public VectorInput<int> {
+  static constexpr bool shareInputBlocksBetweenChunks = true;
+};
+static_assert(detail::sharesInputBlocks<CombinedRunsInput<SharingVectorInput>>);
+static_assert(!detail::sharesInputBlocks<CombinedRunsInput<VectorInput<int>>>);
+
 // Test that the runs of the combined inputs are numbered consecutively, in the
 // order of the inputs, and that all the operations are forwarded to the input
 // that a run belongs to.

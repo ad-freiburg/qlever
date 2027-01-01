@@ -13,7 +13,9 @@
 #include <cstddef>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -28,6 +30,7 @@
 #include "util/parallelBlockMerge/MergeHelpers.h"
 #include "util/parallelBlockMerge/MergeOptions.h"
 #include "util/parallelBlockMerge/RunsInputPolicy.h"
+#include "util/parallelBlockMerge/SharedInputBlocks.h"
 
 // The merger of a single chunk, together with the state that the mergers of all
 // chunks of a merge share. For the terminology (runs, blocks, and chunks) see
@@ -54,6 +57,9 @@ struct MergeState {
   // The boundaries of the chunks, which partition the whole range of elements.
   // Never empty, see `computeChunkBoundaries`.
   std::vector<ChunkBoundary<Element>> chunkBoundaries_;
+  // The blocks of the `input_`, which the chunks share. Empty unless
+  // `sharesInputBlocks<Input>`.
+  std::optional<SharedInputBlocks<Input, Comparator>> sharedBlocks_;
 
   // NOTE: An explicit constructor (instead of aggregate initialization) is
   // needed so that `std::make_shared` can be used.
@@ -67,6 +73,9 @@ struct MergeState {
         chunkBoundaries_{std::move(chunkBoundaries)} {
     AD_CONTRACT_CHECK(cancellationHandle_ != nullptr);
     AD_CONTRACT_CHECK(!chunkBoundaries_.empty());
+    if constexpr (sharesInputBlocks<Input>) {
+      sharedBlocks_.emplace(input_, comparator_, chunkBoundaries_);
+    }
   }
 };
 
@@ -77,14 +86,19 @@ struct MergeState {
 // The blocks of the input are read lazily and one at a time per run, and the
 // last block of a run is released as soon as that run is exhausted, so the
 // memory that a single `ChunkMerger` requires is one input block per run that
-// still contributes plus a single output block.
+// still contributes plus a single output block. If the chunks share the blocks
+// of the input (see `sharesInputBlocks`), a block that this merger has released
+// can additionally be kept alive for the other chunks that need it, see
+// `SharedInputBlocks`.
 //
 // The `Comparator` has to be able to compare two elements. It is also applied
 // to the bounds of the chunk, which the `InputConcept` requires to be
 // equivalent to actual elements.
 //
 // If `moveElements` is `true`, then the elements are moved out of the input
-// blocks into the output blocks.
+// blocks into the output blocks, unless the chunks share the blocks of the
+// input (see `sharesInputBlocks`), in which case the elements are always
+// copied.
 CPP_template(bool moveElements, typename Input, typename Comparator)(
             requires InputConcept<Input>)
 class ChunkMerger : public ad_utility::InputRangeFromGet<OutputBlockT<Input>>,
@@ -96,6 +110,10 @@ class ChunkMerger : public ad_utility::InputRangeFromGet<OutputBlockT<Input>>,
   using State = MergeState<Input, Comparator>;
 
  private:
+  // Whether the chunks share the blocks of the input that several of them
+  // need, see `SharedInputBlocks`.
+  static constexpr bool sharesBlocks = sharesInputBlocks<Input>;
+
   // The lazy cursor over that part of a single run that lies in the range of
   // the chunk. The current element is `*it_`, and the cursor is exhausted if
   // it has no `block_` (or `it_ == end_`) and there is no further block to
@@ -108,12 +126,18 @@ class ChunkMerger : public ad_utility::InputRangeFromGet<OutputBlockT<Input>>,
   // `cursors_` is reserved to its final capacity before the first
   // `emplace_back` (the `heap_` relies on the very same property).
   struct Cursor {
-    using Iterator = ql::ranges::iterator_t<Block>;
+    // A block that is shared with other chunks is immutable, and is kept alive
+    // by all the chunks that currently use it.
+    using Iterator = ql::ranges::iterator_t<
+        std::conditional_t<sharesBlocks, const Block, Block>>;
+    using BlockHolder =
+        std::conditional_t<sharesBlocks, std::shared_ptr<const Block>,
+                           std::optional<Block>>;
 
     size_t runIdx_;
     size_t nextBlockIdx_;
     size_t endBlockIdx_;
-    std::optional<Block> block_;
+    BlockHolder block_;
     Iterator it_{};
     Iterator end_{};
 
@@ -123,7 +147,7 @@ class ChunkMerger : public ad_utility::InputRangeFromGet<OutputBlockT<Input>>,
           endBlockIdx_{endBlockIdx} {}
 
     // Whether the cursor currently points to an element of its `block_`.
-    bool hasElement() const { return block_.has_value() && it_ != end_; }
+    bool hasElement() const { return static_cast<bool>(block_) && it_ != end_; }
   };
 
   std::shared_ptr<const State> state_;
@@ -220,22 +244,31 @@ class ChunkMerger : public ad_utility::InputRangeFromGet<OutputBlockT<Input>>,
     size_t numRuns = input.numRuns();
     cursors_.reserve(numRuns);
     for (size_t runIdx = 0; runIdx < numRuns; ++runIdx) {
-      auto blockRange =
-          blockRangeForRun(input, state_->comparator_, boundary(), runIdx);
-      if (blockRange.empty()) {
-        continue;
+      auto [begin, end] = blockRange(runIdx);
+      if (begin < end) {
+        cursors_.emplace_back(runIdx, begin, end);
       }
-      cursors_.emplace_back(runIdx, blockRange.firstBlockIdx_,
-                            blockRange.endBlockIdx_);
     }
     heap_.reserve(cursors_.size());
-    for (auto& cursor : cursors_) {
+    const size_t firstCursor = firstRunOfChunk(chunkIdx_, cursors_.size());
+    for (size_t i = 0; i < cursors_.size(); ++i) {
+      Cursor& cursor = cursors_[(firstCursor + i) % cursors_.size()];
       // This is the only place where the *first* block of a cursor is read.
       if (readNextBlockIfNecessary(cursor, true)) {
         heap_.push_back(&cursor);
       }
     }
     ql::ranges::make_heap(heap_, heapComparator());
+  }
+
+  // Return the blocks of the run that this chunk needs.
+  BlockRange blockRange(size_t runIdx) const {
+    if constexpr (sharesBlocks) {
+      return state_->sharedBlocks_->blockRange(runIdx, chunkIdx_);
+    } else {
+      return blockRangeForRun(state_->input_, state_->comparator_, boundary(),
+                              runIdx);
+    }
   }
 
   // Make sure that the `cursor` points to a valid element, reading further
@@ -262,20 +295,28 @@ class ChunkMerger : public ad_utility::InputRangeFromGet<OutputBlockT<Input>>,
       }
       size_t blockIdx = cursor.nextBlockIdx_;
       ++cursor.nextBlockIdx_;
-      cursor.block_ = input.getBlock(cursor.runIdx_, blockIdx);
-      Block& block = cursor.block_.value();
-      cursor.it_ = ql::ranges::begin(block);
-      cursor.end_ = cursor.it_ + ql::ranges::size(block);
-      // Only the very first block of the chunk can contain elements that are
-      // smaller than `lo_`, and only the very last one can contain elements
-      // that are not smaller than `hi_`.
-      if (std::exchange(isFirstBlock, false) && boundary().lo_.has_value()) {
-        cursor.it_ =
-            ql::ranges::lower_bound(block, boundary().lo_.value(), comparator);
-      }
-      if (blockIdx + 1 == cursor.endBlockIdx_ && boundary().hi_.has_value()) {
-        cursor.end_ =
-            ql::ranges::lower_bound(block, boundary().hi_.value(), comparator);
+      if constexpr (sharesBlocks) {
+        auto [block, begin, end] =
+            state_->sharedBlocks_->acquire(cursor.runIdx_, blockIdx, chunkIdx_);
+        cursor.block_ = std::move(block);
+        cursor.it_ = ql::ranges::begin(*cursor.block_) + begin;
+        cursor.end_ = ql::ranges::begin(*cursor.block_) + end;
+      } else {
+        cursor.block_ = input.getBlock(cursor.runIdx_, blockIdx);
+        Block& block = cursor.block_.value();
+        cursor.it_ = ql::ranges::begin(block);
+        cursor.end_ = cursor.it_ + ql::ranges::size(block);
+        // Only the very first block of the chunk can contain elements that are
+        // smaller than `lo_`, and only the very last one can contain elements
+        // that are not smaller than `hi_`.
+        if (std::exchange(isFirstBlock, false) && boundary().lo_.has_value()) {
+          cursor.it_ = ql::ranges::lower_bound(block, boundary().lo_.value(),
+                                               comparator);
+        }
+        if (blockIdx + 1 == cursor.endBlockIdx_ && boundary().hi_.has_value()) {
+          cursor.end_ = ql::ranges::lower_bound(block, boundary().hi_.value(),
+                                                comparator);
+        }
       }
       AD_CORRECTNESS_CHECK(cursor.it_ <= cursor.end_);
     }
