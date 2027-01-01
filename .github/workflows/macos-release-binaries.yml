@@ -1,0 +1,72 @@
+name: Build macOS release binaries (arm64)
+
+# Builds portable qlever-index and qlever-server binaries on an Apple Silicon
+# runner and uploads them as a single tar.gz (binaries at the archive root, no
+# enclosing folder). The third-party libraries are linked statically (see
+# .github/scripts/build-portable-binaries-macos.sh), so the binaries need no
+# Homebrew libraries and run on macOS 11 or newer.
+#
+# Usage: set QLEVER_TAG below, push this branch to the fork, and open a draft
+# pull request to ad-freiburg/qlever. Download the artifact
+# "qlever-macos-arm64" from the run page, then close the pull request.
+
+# Runs when a temporary pull request is opened to the upstream repository, so
+# that it runs on the upstream runners.
+on:
+  pull_request:
+
+# The QLever release to build. Change it for each new release.
+env:
+  QLEVER_TAG: v0.7.0
+
+jobs:
+  build:
+    runs-on: macos-26  # Apple Silicon (arm64), macOS Tahoe
+    steps:
+      # The upstream source code at the release tag. The full history with all
+      # tags is needed, so that `git describe` in GitVersion.cmake puts the
+      # tag name into the --version of the binaries.
+      - name: Check out QLever at ${{ env.QLEVER_TAG }}
+        uses: actions/checkout@v6
+        with:
+          repository: ad-freiburg/qlever
+          ref: ${{ env.QLEVER_TAG }}
+          fetch-depth: 0
+
+      # The build scripts come from this pull request. The build script finds
+      # the source code relative to its own location, so copy both scripts
+      # into the source tree.
+      - name: Check out this pull request
+        uses: actions/checkout@v6
+        with:
+          path: this-branch
+      - name: Copy the build scripts into the source tree
+        run: cp this-branch/.github/scripts/build-portable-binaries-macos.sh this-branch/.github/scripts/smoke-test-portable-binaries.sh .github/scripts/
+
+      # Only conan comes from Homebrew. The build script uses it to build the
+      # third-party libraries as static libraries for the deployment target.
+      - name: Install conan
+        run: brew install conan@2
+
+      - name: Print clang version
+        run: clang++ --version
+
+      # The script builds the libraries with conan, configures and builds the
+      # binaries, checks that they link only libraries of macOS, and runs a
+      # smoke test. The stripped binaries end up in build-portable/dist.
+      - name: Build, check, and smoke-test the portable binaries
+        run: .github/scripts/build-portable-binaries-macos.sh
+
+      - name: Package binaries into a flat tar.gz
+        # -C build-portable/dist => archive entries are just "qlever-index" and
+        # "qlever-server", so decompression drops the two stripped binaries
+        # directly with no parent folder.
+        # ${QLEVER_TAG#v} drops the leading "v" (v0.7.0 -> 0.7.0).
+        run: tar -czf "qlever_${QLEVER_TAG#v}_macos_arm64.tar.gz" -C ${{github.workspace}}/build-portable/dist qlever-index qlever-server
+
+      - name: Upload tar.gz
+        uses: actions/upload-artifact@v4
+        with:
+          name: qlever-macos-arm64
+          path: qlever_*_macos_arm64.tar.gz
+          if-no-files-found: error
