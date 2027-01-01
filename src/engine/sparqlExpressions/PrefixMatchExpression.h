@@ -46,8 +46,7 @@ class PrefixMatchExpression : public SparqlExpression {
  public:
   // The `child` must be a `VariableExpression` (optionally wrapped in `STR()`).
   PrefixMatchExpression(Ptr child, std::string prefix, Variable variable);
-  PrefixMatchExpression(PrefixMatchExpression&&) = default;
-  PrefixMatchExpression& operator=(PrefixMatchExpression&&) = default;
+  // Neither copyable nor movable (because of the `std::once_flag`).
   PrefixMatchExpression(const PrefixMatchExpression&) = delete;
   PrefixMatchExpression& operator=(const PrefixMatchExpression&) = delete;
 
