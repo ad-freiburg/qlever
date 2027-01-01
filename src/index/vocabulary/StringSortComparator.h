@@ -567,17 +567,18 @@ class TripleComponentComparatorImpl {
       if (!legacyVocabularyOrder_ && ql::starts_with(langtag, "^^")) {
         first = literalWithDatatypeMarker;
       }
-    } else if (isPrefix && !legacyVocabularyOrder_ &&
-               first == literalWithDatatypeMarker) {
+    } else if constexpr (isPrefix) {
       // The prefix of the content of a literal with a datatype (see
       // `literalWithDatatypeMarker`).
-      res.remove_prefix(1);
-    } else if constexpr (!isPrefix) {
+      if (!legacyVocabularyOrder_ && first == literalWithDatatypeMarker) {
+        res.remove_prefix(1);
+      }
+    } else {
+      // Compare IRIs without their closing `>`, such that IRIs are sorted by
+      // their string (as SPARQL requires), e.g. `<a>` before `<a-b>`. With
+      // the `>`, the order would depend on how `>` compares to the next
+      // character (`-` here, see `legacyVocabularyOrder_`).
       if (first == '<' && !legacyVocabularyOrder_ && ql::ends_with(res, '>')) {
-        // Compare IRIs without their closing `>`, such that IRIs are sorted by
-        // their string (as SPARQL requires), e.g. `<a>` before `<a-b>`. With
-        // the `>`, the order would depend on how `>` compares to the next
-        // character (`-` here, see `legacyVocabularyOrder_`).
         res.remove_suffix(1);
       }
     }
