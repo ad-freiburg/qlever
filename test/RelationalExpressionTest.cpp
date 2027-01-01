@@ -1075,6 +1075,7 @@ TEST(RelationalExpression, NotInEmptyList) {
 }
 
 TEST(RelationalExpression, InExpressionFilterEstimates) {
+  const auto& context = ad_utility::testing::getQec()->getLocalVocabContext();
   auto makeInt = [](int i) {
     return std::make_unique<sparqlExpression::IdExpression>(
         ValueId::makeFromInt(i));
@@ -1090,10 +1091,12 @@ TEST(RelationalExpression, InExpressionFilterEstimates) {
   auto first = makeVar("?x");
   using namespace ::testing;
   auto expression = InExpression(std::move(first), std::move(children));
-  auto x = expression.getEstimatesForFilterExpression(200'000, Variable{"?x"});
+  auto x = expression.getEstimatesForFilterExpression(context, 200'000,
+                                                      Variable{"?x"});
   EXPECT_EQ(x.costEstimate, 400);
   EXPECT_EQ(x.sizeEstimate, 400);
-  x = expression.getEstimatesForFilterExpression(200'000, Variable{"?y"});
+  x = expression.getEstimatesForFilterExpression(context, 200'000,
+                                                 Variable{"?y"});
   EXPECT_EQ(x.costEstimate, 200'400);
   EXPECT_EQ(x.sizeEstimate, 400);
 }
@@ -1103,6 +1106,7 @@ template <typename T>
 constexpr ql::type_identity<T> TI{};
 }
 TEST(RelationalExpression, FilterEstimates) {
+  const auto& context = ad_utility::testing::getQec()->getLocalVocabContext();
   auto makeInt = [](int i) {
     return std::make_unique<sparqlExpression::IdExpression>(
         ValueId::makeFromInt(i));
@@ -1125,12 +1129,13 @@ TEST(RelationalExpression, FilterEstimates) {
     auto expression =
         T{std::array<SparqlExpression::Ptr, 2>{std::move(first), makeInt(30)}};
     // This case can be solved via binary search.
-    auto x =
-        expression.getEstimatesForFilterExpression(200'000, Variable{"?x"});
+    auto x = expression.getEstimatesForFilterExpression(context, 200'000,
+                                                        Variable{"?x"});
     EXPECT_EQ(x.costEstimate, expectedSize);
     EXPECT_EQ(x.sizeEstimate, expectedSize);
     // This case cannot be solved via binary search.
-    x = expression.getEstimatesForFilterExpression(200'000, Variable{"?y"});
+    x = expression.getEstimatesForFilterExpression(context, 200'000,
+                                                   Variable{"?y"});
     EXPECT_EQ(x.costEstimate, 200'000 + expectedSize);
     EXPECT_EQ(x.sizeEstimate, expectedSize);
   };
@@ -1328,13 +1333,14 @@ TEST(InExpression, getLanguageFilterExpression) {
 
 // _____________________________________________________________________________
 TEST(InExpression, getEstimatesForFilterExpression) {
+  const auto& context = ad_utility::testing::getQec()->getLocalVocabContext();
   using namespace ::testing;
   {
     // Regression test for https://github.com/ad-freiburg/qlever/issues/2701
     // it checks if no division by zero is done.
     InExpression ie{std::make_unique<VariableExpression>(Variable{"?x"}), {}};
     auto [sizeEstimate, costEstimate] =
-        ie.getEstimatesForFilterExpression(1337, std::nullopt);
+        ie.getEstimatesForFilterExpression(context, 1337, std::nullopt);
 
     EXPECT_EQ(sizeEstimate, 0);
     EXPECT_EQ(costEstimate, 0);
@@ -1350,7 +1356,7 @@ TEST(InExpression, getEstimatesForFilterExpression) {
     InExpression ie{std::make_unique<VariableExpression>(Variable{"?x"}),
                     std::move(children)};
     auto [sizeEstimate, costEstimate] =
-        ie.getEstimatesForFilterExpression(1337, std::nullopt);
+        ie.getEstimatesForFilterExpression(context, 1337, std::nullopt);
 
     EXPECT_EQ(sizeEstimate, 1337);
     EXPECT_EQ(costEstimate, 2674);

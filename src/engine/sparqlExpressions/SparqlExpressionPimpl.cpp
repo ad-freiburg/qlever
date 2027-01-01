@@ -172,9 +172,9 @@ class SharedExpression : public SparqlExpression {
 
   // ___________________________________________________________________________
   Estimates getEstimatesForFilterExpression(
-      uint64_t inputSizeEstimate,
+      const LocalVocabContext& context, uint64_t inputSizeEstimate,
       const std::optional<Variable>& primarySortKeyVariable) const override {
-    return wrapped().getEstimatesForFilterExpression(inputSizeEstimate,
+    return wrapped().getEstimatesForFilterExpression(context, inputSizeEstimate,
                                                      primarySortKeyVariable);
   }
 
@@ -351,9 +351,9 @@ SparqlExpressionPimpl::getLanguageFilterExpression() const {
 
 // _____________________________________________________________________________
 auto SparqlExpressionPimpl::getEstimatesForFilterExpression(
-    uint64_t inputSizeEstimate,
+    const LocalVocabContext& context, uint64_t inputSizeEstimate,
     const std::optional<Variable>& primarySortKeyVariable) -> Estimates {
-  return _pimpl->getEstimatesForFilterExpression(inputSizeEstimate,
+  return _pimpl->getEstimatesForFilterExpression(context, inputSizeEstimate,
                                                  primarySortKeyVariable);
 }
 

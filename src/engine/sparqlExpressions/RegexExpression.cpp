@@ -239,11 +239,13 @@ class RegexExpression : public RegexExpressionBase {
     // ranges of the range search, provided that both use the same prefix
     // (they differ for a regex like `^a{2}`).
     if (legacyPrefixMatch_ && context.hasLegacyVocabularyOrder()) {
-      const GuaranteedPrefix& prefix = prefixInfo_.value().prefix_;
-      if (!prefix.childIsStrExpression()) {
+      // NOTE: There is no `prefixInfo_` for the empty prefix (the regex `^`).
+      if (!prefixInfo_.has_value() ||
+          !prefixInfo_->prefix_.childIsStrExpression()) {
         return legacyPrefixMatch_->getPrefilterExpressionForMetadata(context,
                                                                      isNegated);
       }
+      const GuaranteedPrefix& prefix = prefixInfo_->prefix_;
       if (prefix.prefix() != legacyPrefixMatch_->prefix()) {
         return {};
       }
@@ -266,15 +268,20 @@ class RegexExpression : public RegexExpressionBase {
   // (with the legacy order by `legacyPrefixMatch_`, otherwise by
   // `GuaranteedPrefix::evaluateWithExactRanges`).
   Estimates getEstimatesForFilterExpression(
-      uint64_t inputSize,
+      const LocalVocabContext& context, uint64_t inputSize,
       const std::optional<Variable>& firstSortedVariable) const override {
     if (legacyPrefixMatch_) {
       return legacyPrefixMatch_->getEstimatesForFilterExpression(
-          inputSize, firstSortedVariable);
+          context, inputSize, firstSortedVariable);
     }
-    if (!prefixInfo_.has_value()) {
+    // NOTE: A small size estimate makes the query planner evaluate the filter
+    // early, on many rows. Do not use it for a case-insensitive regex with the
+    // legacy order, where the regex is evaluated on each of these rows (with
+    // the other orders, most rows are rejected by their `Id`).
+    if (!prefixInfo_.has_value() || (prefixInfo_->prefix_.isCaseInsensitive() &&
+                                     context.hasLegacyVocabularyOrder())) {
       return RegexExpressionBase::getEstimatesForFilterExpression(
-          inputSize, firstSortedVariable);
+          context, inputSize, firstSortedVariable);
     }
     double reductionFactor =
         std::pow(10, std::min<size_t>(8, prefixInfo_->prefix_.prefix().size()));

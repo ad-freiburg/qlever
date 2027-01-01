@@ -109,7 +109,7 @@ std::optional<LangFilterData> SparqlExpression::getLanguageFilterExpression()
 // _____________________________________________________________________________
 using Estimates = SparqlExpressionPimpl::Estimates;
 Estimates SparqlExpression::getEstimatesForFilterExpression(
-    uint64_t inputSizeEstimate,
+    const LocalVocabContext&, uint64_t inputSizeEstimate,
     [[maybe_unused]] const std::optional<Variable>& primarySortKeyVariable)
     const {
   // Default estimates: Each element can be computed in O(1) and nothing is

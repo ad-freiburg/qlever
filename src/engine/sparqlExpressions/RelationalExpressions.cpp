@@ -435,7 +435,7 @@ SparqlExpression::Estimates getEstimatesForFilterExpressionImpl(
 template <Comparison comp>
 SparqlExpression::Estimates
 RelationalExpression<comp>::getEstimatesForFilterExpression(
-    uint64_t inputSizeEstimate,
+    const LocalVocabContext&, uint64_t inputSizeEstimate,
     const std::optional<Variable>& firstSortedVariable) const {
   uint64_t reductionFactor = 0;
 
@@ -616,7 +616,7 @@ InExpression::getPrefilterExpressionForMetadata(
 
 // _____________________________________________________________________________
 auto InExpression::getEstimatesForFilterExpression(
-    uint64_t inputSizeEstimate,
+    const LocalVocabContext&, uint64_t inputSizeEstimate,
     const std::optional<Variable>& firstSortedVariable) const -> Estimates {
   return getEstimatesForFilterExpressionImpl(
       inputSizeEstimate, reductionFactorEquals, children_, firstSortedVariable);
