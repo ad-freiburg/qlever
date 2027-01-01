@@ -599,10 +599,8 @@ BlockMetadataRanges PrefixRegexExpression::evaluateOnStr(
   bool rangesAreExact = comparator.hasExactPrefixRanges('"');
   std::vector<std::string> coveringPrefixes;
   if (!rangesAreExact || comparator.usesCollationForLanguageTags()) {
-    for (const auto& coveringPrefix :
-         vocab.getLocaleManager().getPrefixesCoveringExtensions(prefix)) {
-      coveringPrefixes.emplace_back(coveringPrefix);
-    }
+    coveringPrefixes =
+        vocab.getLocaleManager().getPrefixesCoveringExtensions(prefix);
   }
   std::vector<std::pair<VocabIndex, VocabIndex>> ranges;
   auto addRange = [&ranges](const auto& prefixRanges) {
