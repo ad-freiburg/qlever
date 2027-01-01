@@ -347,8 +347,10 @@ following information:
 - Time needed for merge/galloping join.
 - Time needed for sorting and merge/galloping added together.
 - Time needed for the hash join.
+- Time needed for the new hash join (`JoinImpl::hashJoinNew`).
 - How many rows the result of joining the tables has.
 - How much faster the hash join is. For example: Two times faster.
+- How much faster the new hash join is than the hash join.
 
 The following enum exists, in order to make the information about the order of
 columns explicit.
@@ -359,8 +361,10 @@ enum struct GeneratedTableColumn : uint64_t {
   TimeForMergeGallopingJoin,
   TimeForSortingAndMergeGallopingJoin,
   TimeForHashJoin,
+  TimeForHashJoinNew,
   NumRowsOfJoinResult,
-  JoinAlgorithmSpeedup
+  JoinAlgorithmSpeedup,
+  HashJoinNewSpeedup
 };
 
 // TODO<c++23> Replace usage with `std::to_underlying`.
@@ -1298,7 +1302,8 @@ class GeneralInterfaceImplementation : public BenchmarkInterface {
         tableDescriptor, {},
         {std::move(changingParameterColumnDesc), "Time for sorting",
          "Merge/Galloping join", "Sorting + merge/galloping join", "Hash join",
-         "Number of rows in resulting IdTable", "Speedup of hash join"});
+         "Hash join new", "Number of rows in resulting IdTable",
+         "Speedup of hash join", "Speedup of hash join new over hash join"});
   };
 
   /*
@@ -1326,6 +1331,12 @@ class GeneralInterfaceImplementation : public BenchmarkInterface {
         table, {toUnderlying(JoinAlgorithmSpeedup)},
         {toUnderlying(TimeForHashJoin)},
         {toUnderlying(TimeForSortingAndMergeGallopingJoin)});
+
+    // Calculate, how much of a speedup the new hash join has in comparison to
+    // the old hash join.
+    calculateSpeedupOfColumn(table, {toUnderlying(HashJoinNewSpeedup)},
+                             {toUnderlying(TimeForHashJoinNew)},
+                             {toUnderlying(TimeForHashJoin)});
   }
 
   /*
@@ -1397,6 +1408,9 @@ class GeneralInterfaceImplementation : public BenchmarkInterface {
     // The lambdas for the join algorithms.
     auto hashJoinLambda = makeHashJoinLambda();
     auto joinLambda = makeJoinLambda();
+    // `smallerTable` is always passed as the left input, so the left side is
+    // the build side.
+    auto hashJoinNewLambda = makeHashJoinNewLambda(true);
 
     /*
     Create new `IdTable`s.
@@ -1589,6 +1603,17 @@ class GeneralInterfaceImplementation : public BenchmarkInterface {
           useJoinFunctionOnIdTables(smallerTable, biggerTable, hashJoinLambda);
         });
     if (isOverMaxTime(GeneratedTableColumn::TimeForHashJoin)) {
+      table->deleteRow(rowIdx);
+      return false;
+    }
+
+    table->addMeasurement(
+        rowIdx, toUnderlying(GeneratedTableColumn::TimeForHashJoinNew),
+        [&smallerTable, &biggerTable, &hashJoinNewLambda]() {
+          useJoinFunctionOnIdTables(smallerTable, biggerTable,
+                                    hashJoinNewLambda);
+        });
+    if (isOverMaxTime(GeneratedTableColumn::TimeForHashJoinNew)) {
       table->deleteRow(rowIdx);
       return false;
     }
