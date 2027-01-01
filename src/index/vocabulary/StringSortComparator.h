@@ -38,9 +38,9 @@ class SimpleStringComparatorImpl {
   using Level = LocaleManagerBase::Level;
 
   // Compare according to the `config` (see `LocaleConfig`). The
-  // `legacyVocabularyOrder_` is ignored: it only affects IRIs, and this class
-  // compares plain strings. Throw `std::runtime_error` if the locale cannot be
-  // constructed.
+  // `legacyVocabularyOrder_` is ignored: it only affects IRIs and literals,
+  // and this class compares plain strings. Throw `std::runtime_error` if the
+  // locale cannot be constructed.
   explicit SimpleStringComparatorImpl(const LocaleConfig& config)
       : locManager_(config) {}
 
@@ -475,7 +475,7 @@ class TripleComponentComparatorImpl {
   // by their content (and no word starts with this character).
   static constexpr char literalWithDatatypeMarker = '#';
 
-  // Return true iff IRIs are compared including their closing `>` (see
+  // Return true iff IRIs and literals are compared in the legacy way (see
   // `legacyVocabularyOrder_`).
   [[nodiscard]] bool usesLegacyVocabularyOrder() const {
     return legacyVocabularyOrder_;

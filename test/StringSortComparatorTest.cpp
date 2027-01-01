@@ -390,10 +390,10 @@ TEST(StringSortComparatorNoICU, TripleComponentComparator) {
       comp.isLessInTotalWithExternalFlag("\"beta\"", false, "\"beta\"", true));
 }
 
-// Test that IRIs are compared without their closing `>` by default, so that an
-// IRI comes before the IRIs that it is a prefix of (as SPARQL requires), and
-// that the full IRIs are compared with `legacyVocabularyOrder_` (the order of
-// indexes built before).
+// Test that IRIs are compared without their closing `>` unless the order is
+// the legacy one, so that an IRI comes before the IRIs that it is a prefix of
+// (as SPARQL requires), and that the full IRIs are compared with
+// `legacyVocabularyOrder_` (the order of indexes built before).
 TEST(StringSortComparatorTest, IriOrderWithoutClosingBracket) {
   // Expect that `comp` sorts the words strictly in the order of `expected`.
   auto expectOrder = [](const auto& comp, std::vector<std::string> expected,
@@ -435,8 +435,8 @@ TEST(StringSortComparatorTest, IriOrderWithoutClosingBracket) {
        {"<x/a-b>", "<x/a/b>", "<x/a>", "<x/ab>"});
 
 #ifndef QLEVER_NO_UNICODE
-  // ICU collation (the default): `>` is a symbol, which comes after
-  // punctuation, but before digits and letters.
+  // ICU collation: `>` is a symbol, which comes after punctuation, but before
+  // digits and letters.
   using Icu = TripleComponentComparatorImpl<LocaleManagerICU>;
   test(Icu(LocaleConfig{"en", "US", false, false, false}),
        Icu(LocaleConfig{"en", "US", false, false, true}), numbers,
