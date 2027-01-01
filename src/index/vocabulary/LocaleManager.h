@@ -175,10 +175,11 @@ struct LocaleConfig {
   // If true, the strings are compared by their Unicode codepoints instead of
   // according to the locale (see `LocaleManagerICU`).
   bool codepointOrder_ = false;
-  // If true, IRIs are compared including their closing `>` (see
+  // If true, IRIs and literals are compared in the legacy way (see
   // `TripleComponentComparatorImpl::legacyVocabularyOrder_`). This is the order
-  // of all indexes built before, with the ICU collation as well as with the
-  // codepoint order. Only the `TripleComponentComparatorImpl` uses this.
+  // of all indexes built before there was a choice, with the ICU collation as
+  // well as with the codepoint order. Only the `TripleComponentComparatorImpl`
+  // uses this.
   bool legacyVocabularyOrder_ = true;
   // If true, only the literals with a language tag are compared according to
   // the locale, and they form a block of their own. All other words are

@@ -1837,6 +1837,21 @@ TEST(IndexImpl, iriOrderWithoutClosingBracket) {
   }
 }
 
+// Test the names of the vocabulary orders in the option of `qlever-index`.
+TEST(IndexTest, vocabularyOrderNames) {
+  using ad_utility::VocabularyOrder;
+
+  // Both names are parsed to their order.
+  EXPECT_EQ(VocabularyOrder::fromString("legacy"), VocabularyOrder::Legacy);
+  EXPECT_EQ(VocabularyOrder::fromString("codepoint"),
+            VocabularyOrder::Codepoint);
+
+  // An unknown name throws.
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      VocabularyOrder::fromString("collation"),
+      ::testing::HasSubstr("is not a valid vocabulary order"));
+}
+
 // Test that an index that is built without the codepoint order has the legacy
 // order that compares the full IRIs, and that it is loaded with it.
 TEST(IndexImpl, legacyVocabularyOrderIsDefault) {

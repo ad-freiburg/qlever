@@ -244,6 +244,23 @@ TEST(VocabularyTest, getIdRangeForFullTextPrefixEmptyVocabulary) {
   EXPECT_FALSE(v.getIdRangeForFullTextPrefix("word*").has_value());
 }
 
+// Test that a vocabulary of plain words (which has no literals) has an empty
+// range of literals with a datatype, at its end.
+TEST(VocabularyTest, prefixRangesOfLiteralsWithDatatypeForPlainWords) {
+  TextVocabulary v;
+  ad_utility::HashSet<std::string> words{"#ab", "ab", "abc"};
+  auto filename = "vocTestPlainWordsDatatype.dat";
+  v.createFromSet(words, filename);
+
+  for (std::string_view prefix : {"", "ab"}) {
+    auto [begin, end] =
+        v.prefixRangesOfLiteralsWithDatatype(prefix).ranges()[0];
+    EXPECT_EQ(begin.get(), 3u) << prefix;
+    EXPECT_EQ(end.get(), 3u) << prefix;
+  }
+  ad_utility::deleteFile(filename);
+}
+
 // _____________________________________________________________________________
 TEST(VocabularyTest, createFromSetTest) {
   ad_utility::HashSet<string> s;
