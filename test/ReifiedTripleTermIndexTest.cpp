@@ -10,6 +10,7 @@
 // These tests query stored triple-term objects by following the internal
 // `ql:tt-*` predicates to their components.
 
+#include <absl/cleanup/cleanup.h>
 #include <absl/strings/str_split.h>
 #include <gmock/gmock.h>
 
@@ -18,6 +19,7 @@
 #include "engine/MaterializedViews.h"
 #include "engine/NamedResultCache.h"
 #include "engine/QueryPlanner.h"
+#include "engine/operation/DistinctGraphs.h"
 #include "index/IndexRebuilder.h"
 #include "parser/SparqlParser.h"
 #include "util/File.h"
@@ -384,6 +386,10 @@ TEST(ReifiedTripleTermIndex, unsupportedInput) {
 // Test that component rows stay in their own graphs while the term ID is
 // shared.
 TEST(ReifiedTripleTermIndex, namedGraphs) {
+  // The `GRAPH ?g` queries below execute a `DistinctGraphs` operation, whose
+  // size estimate would otherwise leak into the query plans of other tests.
+  absl::Cleanup resetEstimate{
+      &DistinctGraphs::resetNumOfDistinctGraphsForTesting};
   TestIndexConfig config{
       absl::StrCat("<r1> ", reifies,
                    " <<( <a> <p> <b> )>> <g1> .\n"
@@ -771,6 +777,10 @@ TEST(ReifiedTripleTermIndex, emissionBufferFlush) {
 // permutations removes duplicates, so the test also checks the counts that
 // the emission itself logs.
 TEST(ReifiedTripleTermIndex, emissionBufferFlushWithinTerm) {
+  // The `GRAPH ?g` query below executes a `DistinctGraphs` operation, whose
+  // size estimate would otherwise leak into the query plans of other tests.
+  absl::Cleanup resetEstimate{
+      &DistinctGraphs::resetNumOfDistinctGraphsForTesting};
   // More links in `<g1>` than fit into the emission buffer (16,384 rows), and
   // then two more links to the same term in `<g2>`.
   constexpr size_t numLinksInG1 = 16'400;

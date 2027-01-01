@@ -24,6 +24,13 @@ class Filter : public Operation {
  public:
   size_t getResultWidth() const override;
 
+  // In addition to the default implementation, a filter of the form
+  // `FILTER(sameTerm(?x, ?y))` guarantees `?x` if the child guarantees `?y`
+  // (and vice versa). The query planner uses such a filter for
+  // `GRAPH ?g { ?g ?p ?o }`, where the index scan binds the graph to an
+  // internal variable.
+  bool columnContainsOnlyActiveGraphs(const Variable& variable) const override;
+
  public:
   // If `prefilterSubtree` is false, the prefilters of the `expression` are not
   // applied to the `subtree`, because the caller already did that (see

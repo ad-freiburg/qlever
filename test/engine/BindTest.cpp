@@ -291,6 +291,72 @@ INSTANTIATE_TEST_SUITE_P(BindUndefStatus, BindUndefStatusTest,
                          });
 
 // _____________________________________________________________________________
+TEST(Bind, columnContainsOnlyActiveGraphs) {
+  using ad_utility::triple_component::Iri;
+  auto* qec = ad_utility::testing::getQec();
+  auto scan = ad_utility::makeExecutionTree<IndexScan>(
+      qec, Permutation::PSO,
+      SparqlTripleSimple{V{"?a"},
+                         Iri::fromIriref("<b>"),
+                         V{"?c"},
+                         {std::pair{ADDITIONAL_COLUMN_GRAPH_ID, V{"?g"}}}});
+  // Create `BIND(?source AS ?h)` on top of the scan.
+  auto makeRenamingBind = [&](const Variable& source) {
+    return Bind{
+        qec,
+        scan,
+        {SparqlExpressionPimpl{std::make_unique<VariableExpression>(source),
+                               absl::StrCat(source.name(), " as ?h")},
+         V{"?h"}}};
+  };
+
+  auto makeConstantBind = [&]() {
+    return Bind{
+        qec,
+        scan,
+        {SparqlExpressionPimpl{
+             std::make_unique<IdExpression>(Id::makeFromInt(42)), "42 as ?h"},
+         V{"?h"}}};
+  };
+
+  // Check the guarantees of a `Bind` on top of the scan. The `source` is
+  // optional so that both kinds of `Bind` share this helper: with a value, it
+  // is `BIND(?source AS ?h)`, with `std::nullopt` it is `BIND(42 AS ?h)`. The
+  // columns of the scan are passed through, so only the expected value of `?h`
+  // differs between the cases.
+  auto testWithVariable = [&makeRenamingBind, &makeConstantBind](
+                              std::optional<Variable> source, bool h,
+                              bool a = false, bool c = false, bool g = true,
+                              ad_utility::source_location location =
+                                  AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(location);
+    auto bind =
+        source.has_value() ? makeRenamingBind(*source) : makeConstantBind();
+
+    EXPECT_EQ(bind.columnContainsOnlyActiveGraphs(Variable{"?a"}), a);
+    EXPECT_EQ(bind.columnContainsOnlyActiveGraphs(Variable{"?c"}), c);
+    EXPECT_EQ(bind.columnContainsOnlyActiveGraphs(Variable{"?g"}), g);
+    EXPECT_EQ(bind.columnContainsOnlyActiveGraphs(Variable{"?h"}), h);
+    EXPECT_THROW(bind.columnContainsOnlyActiveGraphs(Variable{"?notExisting"}),
+                 ad_utility::Exception);
+  };
+
+  // Renaming the graph column keeps its guarantee, both for the target and the
+  // column itself, which is passed through from the scan.
+  testWithVariable(V{"?g"}, true);
+
+  // Renaming a column without the guarantee (here the subject) doesn't create
+  // one.
+  testWithVariable(V{"?a"}, false);
+
+  // Renaming a variable that the scan doesn't bind yields UNDEF.
+  testWithVariable(V{"?unbound"}, false);
+
+  // Any other expression computes new values, which can be arbitrary.
+  testWithVariable(std::nullopt, false);
+}
+
+// _____________________________________________________________________________
 TEST(Bind, isDeterministic) {
   auto* qec = ad_utility::testing::getQec();
   auto isDeterministic = [qec](SparqlExpression::Ptr expression,

@@ -12,6 +12,7 @@
 #include <charconv>
 #include <cstdlib>
 #include <optional>
+#include <utility>
 
 #include "backports/concepts.h"
 #include "engine/SpatialJoinConfig.h"
@@ -180,6 +181,10 @@ SparqlExpression::Ptr makeConvertToDateExpression(SparqlExpression::Ptr child);
 SparqlExpression::Ptr makeDatatypeExpression(SparqlExpression::Ptr child);
 SparqlExpression::Ptr makeSameTermExpression(SparqlExpression::Ptr child1,
                                              SparqlExpression::Ptr child2);
+// If `expression` is of the form `sameTerm(?x, ?y)` for two variables `?x` and
+// `?y`, return these variables, else return `std::nullopt`.
+std::optional<std::pair<Variable, Variable>> getVariablesFromSameTermExpression(
+    const SparqlExpression* expression);
 
 // Implemented in LangExpression.cpp
 SparqlExpression::Ptr makeLangExpression(SparqlExpression::Ptr child);
@@ -218,7 +223,7 @@ struct VariadicExpressionFactory {
 // same test helpers for all expressions.
 CPP_template(auto function)(requires std::is_invocable_r_v<
                                   SparqlExpression::Ptr, decltype(function),
-                                  std::vector<SparqlExpression::Ptr> >)
+                                  std::vector<SparqlExpression::Ptr>>)
 constexpr auto variadicExpressionFactory =
     detail::VariadicExpressionFactory<function>{};
 

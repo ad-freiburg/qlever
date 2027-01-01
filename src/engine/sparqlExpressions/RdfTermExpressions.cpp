@@ -152,4 +152,21 @@ Expr makeSameTermExpression(Expr child1, Expr child2) {
   return std::make_unique<SameTerm>(std::move(child1), std::move(child2));
 }
 
+// _____________________________________________________________________________
+std::optional<std::pair<Variable, Variable>> getVariablesFromSameTermExpression(
+    const SparqlExpression* expression) {
+  const auto* sameTerm = dynamic_cast<const SameTerm*>(expression);
+  if (sameTerm == nullptr) {
+    return std::nullopt;
+  }
+  auto children = sameTerm->children();
+  AD_CORRECTNESS_CHECK(children.size() == 2);
+  auto left = children[0]->getVariableOrNullopt();
+  auto right = children[1]->getVariableOrNullopt();
+  if (!left.has_value() || !right.has_value()) {
+    return std::nullopt;
+  }
+  return std::pair{std::move(left.value()), std::move(right.value())};
+}
+
 }  // namespace sparqlExpression

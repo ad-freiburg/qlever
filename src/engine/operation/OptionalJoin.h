@@ -113,6 +113,7 @@ class OptionalJoin : public Operation {
  public:
   bool columnContainsOnlyKnowledgeGraphNodes(
       const Variable& variable) const override;
+  bool columnContainsOnlyActiveGraphs(const Variable& variable) const override;
 
   // Joins the results `left` and `right` of the two children on the
   // `_joinColumns`, inserting the special value `Id::makeUndefined()` for any
