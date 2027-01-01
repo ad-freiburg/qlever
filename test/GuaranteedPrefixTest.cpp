@@ -35,7 +35,7 @@ constexpr Id E = Id::makeFromInt(42);
 struct Context {
   static QueryExecutionContext* makeQec() {
     ad_utility::testing::TestIndexConfig config{
-        "<s> <p> \"abc\" . <s> <p> \"abd\" . <s> <p> \"xyz\" . "
+        "<s> <p> \"abc\" . <s> <p> \"abx\" . <s> <p> \"xyz\" . "
         "<s> <p> \"abc\"^^<dt> . <s> <p> \"xyz\"^^<dt> . "
         "<s> <p> <abc> . <s> <p> <xyz> ."};
     config.vocabularyOrder = ad_utility::VocabularyOrder::Codepoint;
@@ -45,7 +45,7 @@ struct Context {
   std::function<Id(const std::string&)> getId_ =
       ad_utility::testing::makeGetId(qec_->getIndex());
   Id abc_ = getId_("\"abc\"");
-  Id abd_ = getId_("\"abd\"");
+  Id abx_ = getId_("\"abx\"");
   Id xyz_ = getId_("\"xyz\"");
   Id abcWithDatatype_ = getId_("\"abc\"^^<dt>");
   Id xyzWithDatatype_ = getId_("\"xyz\"^^<dt>");
@@ -167,7 +167,7 @@ TEST(GuaranteedPrefix, exactRanges) {
               isVector({}));
 
   // Only vocabulary entries, sorted.
-  ids = {c.abc_,    c.abd_,   c.xyz_, c.abcWithDatatype_, c.xyzWithDatatype_,
+  ids = {c.abc_,    c.abx_,   c.xyz_, c.abcWithDatatype_, c.xyzWithDatatype_,
          c.abcIri_, c.xyzIri_};
   ASSERT_TRUE(ql::ranges::is_sorted(ids));
   using ad_utility::SetOfIntervals;
@@ -178,7 +178,7 @@ TEST(GuaranteedPrefix, exactRanges) {
   // so only an input of literals without a datatype yields intervals.
   EXPECT_THAT(c.evaluate(makePrefix(false, false, false), ids, true, true),
               isVector({T, T, F, U, U, U, U}));
-  ids = {c.abc_, c.abd_, c.xyz_};
+  ids = {c.abc_, c.abx_, c.xyz_};
   EXPECT_THAT(
       c.evaluate(makePrefix(false, false, false), ids, true, true),
       ::testing::VariantWith<SetOfIntervals>(SetOfIntervals{{{0, 2}}, 3}));
