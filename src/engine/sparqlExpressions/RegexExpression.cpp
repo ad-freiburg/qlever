@@ -111,7 +111,7 @@ static std::optional<std::string> getPrefixOfLegacyPrefixRegex(
 // `^http://a\.b` for the literal `http://a.b`.
 static bool isAnchoredLiteral(std::string_view regex,
                               std::string_view literal) {
-  if (regex.empty() || regex[0] != '^') {
+  if (!ql::starts_with(regex, '^')) {
     return false;
   }
   regex.remove_prefix(1);

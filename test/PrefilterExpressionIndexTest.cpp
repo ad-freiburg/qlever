@@ -1728,6 +1728,43 @@ TEST_F(PrefilterExpressionOnMetadataTest, testPrefixRegexWithContractions) {
 }
 
 //______________________________________________________________________________
+// Test that the prefilter of a prefix check keeps all blocks if the check does
+// not restrict the values by their `Id`s.
+TEST_F(PrefilterExpressionOnMetadataTest, testPrefixRegexThatKeepsAllBlocks) {
+  using ad_utility::VocabularyOrder;
+  for (auto order : {VocabularyOrder::Legacy, VocabularyOrder::Codepoint}) {
+    ad_utility::testing::TestIndexConfig config{
+        "<s> <p> \"abc\" . <s> <p> \"mno\" . <s> <p> \"xyz\" ."};
+    config.vocabularyOrder = order;
+    auto* qec = ad_utility::testing::getQec(std::move(config));
+    auto getId = ad_utility::testing::makeGetId(qec->getIndex());
+    Id abc = getId("\"abc\"");
+    Id mno = getId("\"mno\"");
+    Id xyz = getId("\"xyz\"");
+    std::vector<CompressedBlockMetadata> blocks{
+        makeBlock(abc, abc), makeBlock(mno, mno), makeBlock(xyz, xyz)};
+    auto numKept = [&](bool isNegated, bool caseInsensitive, bool appliedToStr,
+                       std::string_view prefix = "ab") {
+      return toVec(prefixRegex(L(prefix), isNegated, caseInsensitive, false,
+                               appliedToStr)
+                       ->evaluate(qec->getIndex().getImpl(), blocks, 2))
+          .size();
+    };
+    bool isLegacy = order == VocabularyOrder::Legacy;
+    // The check itself only keeps the block of "abc", and its negation only
+    // drops it.
+    EXPECT_EQ(numKept(false, false, false), 1);
+    EXPECT_EQ(numKept(false, false, true), 1);
+    EXPECT_EQ(numKept(true, false, false), 2);
+    // An empty prefix on `STR(?var)`.
+    EXPECT_EQ(numKept(false, false, true, ""), 3);
+    // The negation on `STR(?var)`, which can only drop blocks if the range of
+    // the prefix is exact.
+    EXPECT_EQ(numKept(true, false, true), isLegacy ? 3 : 2);
+  }
+}
+
+//______________________________________________________________________________
 // Check for correctness given only one CompressedBlockMetadata value is
 // provided.
 TEST_F(PrefilterExpressionOnMetadataTest, testWithFewBlockMetadataValues) {
@@ -1864,6 +1901,10 @@ TEST_F(PrefilterExpressionOnMetadataTest, testEqualityOperator) {
             *prefixRegex(L("prefix"), false, false, true));
   ASSERT_EQ(*prefixRegex(L("prefix"), false, false, true),
             *prefixRegex(L("prefix"), false, false, true));
+  ASSERT_NE(*prefixRegex(L("prefix")),
+            *prefixRegex(L("prefix"), false, false, false, true));
+  ASSERT_EQ(*prefixRegex(L("prefix"), false, false, false, true),
+            *prefixRegex(L("prefix"), false, false, false, true));
   ASSERT_EQ(*prefixRegex(L("prefix"), false, true)->logicalComplement(),
             *prefixRegex(L("prefix"), true, true));
   ASSERT_EQ(*prefixRegex(L(""), false), *prefixRegex(L(""), false));
@@ -2027,6 +2068,11 @@ TEST_F(PrefilterExpressionOnMetadataTest,
       matcher(
           "Prefilter PrefixRegexExpression with prefix \"str\".\nExpression is "
           "negated: false.\nKeeps split-off literals.\n.\n"));
+  EXPECT_THAT(
+      *prefixRegex(L("str"), false, false, false, true),
+      matcher(
+          "Prefilter PrefixRegexExpression with prefix \"str\".\nExpression is "
+          "negated: false.\nApplied to STR().\n.\n"));
 }
 
 // Test PrefilterExpression unknown `CompOp comparison` value detection.

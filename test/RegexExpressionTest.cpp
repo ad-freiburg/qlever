@@ -240,6 +240,8 @@ TEST(RegexExpression, prefixRegexRunsRealRegex) {
   // prefiltering, see `getLiteralPrefixOfRegex`) is evaluated as a real regex.
   test("?vocab", "^al[abcp]", {F, T, F});
   test("?vocab", "^[aä]lpha", {F, T, T});
+  // The same holds if the anchor is inside of a group.
+  test("?vocab", "(^al)", {F, T, F});
   // An escaped letter is a character class, an escaped backslash is a
   // backslash.
   test("?vocab", "^alph\\\\w", {F, T, F});
@@ -330,6 +332,12 @@ TEST(RegexExpression, strStartsRejectsVocabEntriesById) {
   // ?everything column is `<notInVocabC>, "alpha", UNDEF`.
   test("?everything", "al", {U, T, U});
   test("?everything", "notInVocabC", {T, F, U}, true);
+
+  // A prefix with a datatype is evaluated by the actual `STRSTARTS`.
+  auto expr = makeStrStartsExpression(
+      variable("?vocab"),
+      literal("\"al\"", "^^<http://www.w3.org/2001/XMLSchema#string>"));
+  testWithExplicitResult(*expr, {F, T, F});
 }
 
 // Test that local vocab entries are never rejected via their `Id`, also not
@@ -878,6 +886,7 @@ TEST(RegexExpression, canStringOfDatatypeStartWith) {
   EXPECT_FALSE(canStringOfDatatypeStartWith(Datatype::Int, "http://x/"));
   EXPECT_TRUE(canStringOfDatatypeStartWith(Datatype::Int, "12"));
   EXPECT_TRUE(canStringOfDatatypeStartWith(Datatype::EncodedVal, "a"));
+  EXPECT_ANY_THROW(canStringOfDatatypeStartWith(Datatype::Int, ""));
 
   EncodedIriManager manager{{"http://x/entity/Q", "http://y/node/"}};
   // A prefix of the prefix of a pattern, and an extension of it.
