@@ -443,7 +443,7 @@ ExpressionResult GuaranteedPrefix::evaluateWithExactRanges(
       };
       auto beginOfLocalVocabEntriesBefore = [&](Iterator it, Iterator limit) {
         while (it != limit &&
-               (it - 1)->getDatatype() == Datatype::LocalVocabIndex) {
+               (*(it - 1)).getDatatype() == Datatype::LocalVocabIndex) {
           --it;
         }
         return it;
