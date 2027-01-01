@@ -50,7 +50,7 @@ class RelationalExpression : public SparqlExpression {
   // These expressions are typically used inside `FILTER` clauses, so we need
   // proper estimates.
   Estimates getEstimatesForFilterExpression(
-      uint64_t inputSizeEstimate,
+      const LocalVocabContext&, uint64_t inputSizeEstimate,
       const std::optional<Variable>& firstSortedVariable) const override;
 
   [[nodiscard]] bool isDeterministic() const override {
@@ -90,7 +90,7 @@ class InExpression : public SparqlExpression {
   // These expressions are typically used inside `FILTER` clauses, so we need
   // proper estimates.
   Estimates getEstimatesForFilterExpression(
-      uint64_t inputSizeEstimate,
+      const LocalVocabContext&, uint64_t inputSizeEstimate,
       const std::optional<Variable>& firstSortedVariable) const override;
 
   std::optional<LangFilterData> getLanguageFilterExpression() const override;

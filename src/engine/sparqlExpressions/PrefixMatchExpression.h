@@ -62,7 +62,7 @@ class PrefixMatchExpression : public SparqlExpression {
 
   // ___________________________________________________________________________
   Estimates getEstimatesForFilterExpression(
-      uint64_t inputSize,
+      const LocalVocabContext&, uint64_t inputSize,
       const std::optional<Variable>& firstSortedVariable) const override;
 
   [[nodiscard]] bool isDeterministic() const override {

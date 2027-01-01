@@ -612,6 +612,7 @@ TEST(RegexExpression, prefixRegexInsideAggregate) {
 
 // _____________________________________________________________________________
 TEST(RegexExpression, getEstimatesForFilterExpression) {
+  const auto& context = ad_utility::testing::getQec()->getLocalVocabContext();
   using Estimates = SparqlExpressionPimpl::Estimates;
   auto hasEstimate = [](size_t sizeEstimate, size_t costEstimate) {
     using namespace ::testing;
@@ -623,73 +624,97 @@ TEST(RegexExpression, getEstimatesForFilterExpression) {
   // computed by binary search if the input is sorted by the variable.
   // Otherwise, the cost contains the full input size.
   auto expression = makeRegexExpression("?a", "^abc");
-  EXPECT_THAT(expression->getEstimatesForFilterExpression(10000, std::nullopt),
-              hasEstimate(10, 10010));
   EXPECT_THAT(
-      expression->getEstimatesForFilterExpression(100000, Variable{"?b"}),
-      hasEstimate(100, 100100));
-  EXPECT_THAT(
-      expression->getEstimatesForFilterExpression(10000, Variable{"?a"}),
-      hasEstimate(10, 10));
+      expression->getEstimatesForFilterExpression(context, 10000, std::nullopt),
+      hasEstimate(10, 10010));
+  EXPECT_THAT(expression->getEstimatesForFilterExpression(context, 100000,
+                                                          Variable{"?b"}),
+              hasEstimate(100, 100100));
+  EXPECT_THAT(expression->getEstimatesForFilterExpression(context, 10000,
+                                                          Variable{"?a"}),
+              hasEstimate(10, 10));
 
   // The reduction factor is capped to prevent numerical stability problems.
   auto longPrefixExpression = makeRegexExpression("?a", "^thisisverylong");
   EXPECT_THAT(longPrefixExpression->getEstimatesForFilterExpression(
-                  1000000000, Variable{"?a"}),
+                  context, 1000000000, Variable{"?a"}),
               hasEstimate(10, 10));
 
   // A regex for which no prefix can be derived (and hence no prefiltering is
   // possible) falls back to the default estimates, where nothing is filtered
   // out.
   auto nonPrefixExpression = makeRegexExpression("?a", "abc");
-  EXPECT_THAT(
-      nonPrefixExpression->getEstimatesForFilterExpression(10000, std::nullopt),
-      hasEstimate(10000, 10000));
+  EXPECT_THAT(nonPrefixExpression->getEstimatesForFilterExpression(
+                  context, 10000, std::nullopt),
+              hasEstimate(10000, 10000));
 
   // A prefix regex on `STR(?a)` is estimated the same way.
   auto strExpression = makeRegexExpression("?a", "^abc", std::nullopt, true);
-  EXPECT_THAT(
-      strExpression->getEstimatesForFilterExpression(10000, Variable{"?a"}),
-      hasEstimate(10, 10));
-  EXPECT_THAT(
-      strExpression->getEstimatesForFilterExpression(10000, Variable{"?b"}),
-      hasEstimate(10, 10010));
+  EXPECT_THAT(strExpression->getEstimatesForFilterExpression(context, 10000,
+                                                             Variable{"?a"}),
+              hasEstimate(10, 10));
+  EXPECT_THAT(strExpression->getEstimatesForFilterExpression(context, 10000,
+                                                             Variable{"?b"}),
+              hasEstimate(10, 10010));
 
   // A prefix regex that is more than `^prefix` is evaluated on each row.
   auto generalExpression = makeRegexExpression("?a", "^abc.*d");
-  EXPECT_THAT(
-      generalExpression->getEstimatesForFilterExpression(10000, Variable{"?a"}),
-      hasEstimate(10, 10010));
+  EXPECT_THAT(generalExpression->getEstimatesForFilterExpression(
+                  context, 10000, Variable{"?a"}),
+              hasEstimate(10, 10010));
 
   // The same holds for such a regex on `STR(?a)`.
   auto generalStrExpression =
       makeRegexExpression("?a", "^abc.*d", std::nullopt, true);
   EXPECT_THAT(generalStrExpression->getEstimatesForFilterExpression(
-                  10000, Variable{"?a"}),
+                  context, 10000, Variable{"?a"}),
               hasEstimate(10, 10010));
 
   // Constant flags are merged into the regex before the prefix is derived, so a
-  // prefix regex with flags is prefiltered (and estimated) as well, also if it
-  // is case-insensitive.
-  for (const char* flags : {"", "s", "U", "i", "isU"}) {
+  // prefix regex with flags is prefiltered (and estimated) as well.
+  for (const char* flags : {"", "s", "U", "sU"}) {
     auto withFlags = makeRegexExpression("?a", "^abc", flags);
-    EXPECT_THAT(withFlags->getEstimatesForFilterExpression(10000, std::nullopt),
+    EXPECT_THAT(withFlags->getEstimatesForFilterExpression(context, 10000,
+                                                           std::nullopt),
                 hasEstimate(10, 10010))
         << "flags: \"" << flags << "\"";
+  }
+  // The same holds for a case-insensitive prefix regex, except with the legacy
+  // order of the vocabulary. There, it gets the default estimates, so that the
+  // query planner does not evaluate it early on many rows.
+  //
+  // NOTE: A binary without ICU builds every index with the codepoint order.
+  using ad_utility::VocabularyOrder;
+  for (auto order : {VocabularyOrder::Legacy, VocabularyOrder::Codepoint}) {
+    ad_utility::testing::TestIndexConfig config;
+    config.vocabularyOrder = order;
+    const auto& contextForOrder =
+        ad_utility::testing::getQec(std::move(config))->getLocalVocabContext();
+    auto expected = contextForOrder.hasLegacyVocabularyOrder()
+                        ? hasEstimate(10000, 10000)
+                        : hasEstimate(10, 10010);
+    for (const char* flags : {"i", "isU"}) {
+      auto withFlags = makeRegexExpression("?a", "^abc", flags);
+      EXPECT_THAT(withFlags->getEstimatesForFilterExpression(
+                      contextForOrder, 10000, std::nullopt),
+                  expected)
+          << "flags: \"" << flags << "\", order: " << order.toString();
+    }
   }
   // With the `m` flag, `^` also matches after a newline, so no prefix can be
   // derived and nothing is assumed to be filtered out. The same holds for flags
   // that are not known in advance.
   for (const char* flags : {"m", "im"}) {
     auto withFlags = makeRegexExpression("?a", "^abc", flags);
-    EXPECT_THAT(withFlags->getEstimatesForFilterExpression(10000, std::nullopt),
+    EXPECT_THAT(withFlags->getEstimatesForFilterExpression(context, 10000,
+                                                           std::nullopt),
                 hasEstimate(10000, 10000))
         << "flags: \"" << flags << "\"";
   }
   auto variableFlagsExpression =
       makeRegexExpression(variable("?a"), literal("\"^abc\""), variable("?b"));
   EXPECT_THAT(variableFlagsExpression->getEstimatesForFilterExpression(
-                  10000, std::nullopt),
+                  context, 10000, std::nullopt),
               hasEstimate(10000, 10000));
 }
 
