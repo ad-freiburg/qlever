@@ -603,6 +603,15 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   evalAndEqualityCheck(strStartsSprql(L("\"someRefStr\""), varX));
   evalAndEqualityCheck(regexSparql(varX, L("\"^prefix\"")),
                        pr(prefixRegex(L("\"prefix\"")), varX));
+  // With the legacy order of the vocabulary, the same holds for the empty
+  // prefix.
+  {
+    ad_utility::testing::TestIndexConfig config;
+    config.vocabularyOrder = ad_utility::VocabularyOrder::Legacy;
+    auto* legacyQec = ad_utility::testing::getQec(std::move(config));
+    makeEvalAndEqualityCheck(legacyQec->getLocalVocabContext())(
+        regexSparql(varX, L("\"^\"")), pr(prefixRegex(L("\"\"")), varX));
+  }
   // The prefilter of a `REGEX` that is evaluated as a regex keeps the literals
   // that a split vocabulary keeps apart (their content can match).
   auto regexPrefix = [](const auto& prefix, bool caseInsensitive = false) {
