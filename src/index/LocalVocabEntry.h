@@ -65,36 +65,45 @@ struct PositionInVocab {
 // vocabulary because we only have to look up the position once per
 // `LocalVocabEntry`, and all subsequent comparisons are cheap.
 //
-// WARNING: The order that `positionInVocab()` and `compareThreeWay()` implement
-// is the order in which the index scans emit their `Id`s (call it the
-// *internal* order, see `ValueId::compareThreeWay`). Without a secondary
-// vocabulary (see `index/vocabulary/SecondaryVocabulary.h`) that order
-// coincides with the semantic (that is, by string value) order, except for the
-// encoded IRIs (see `LocalVocabContext::encodeAsId`), which are ordered by
-// their encoding (a pre-existing deviation that is tracked separately, see the
-// note at `valueIdComparators::detail::compareIdsImpl`). As soon as an index
-// has such a vocabulary, the two
-// orders differ much more fundamentally: a word of the secondary vocabulary is
-// positioned after *all* words of the main vocabulary, no matter what it is. An
-// entry whose word is stored in the secondary vocabulary therefore compares
-// greater than every word of the main vocabulary, and greater than every entry
-// that is contained in neither vocabulary — even if its string value is
-// smaller. Both `compareThreeWay()` and the `Id` comparison then deviate
-// *silently* from the semantics that SPARQL requires, which breaks all kinds of
-// semantic comparisons (`FILTER`, `ORDER BY`, the range filters and
-// prefilters), see the detailed note at
-// `valueIdComparators::detail::compareIdsImpl`.
+// WARNING: There are two different orders on the words of an index, and this
+// class exposes both of them as two explicitly named comparisons:
 //
-// This is a known limitation for now: apart from unit tests, a secondary
-// vocabulary is only created when a blob of `NamedCachedQueryBlobManager` that
-// contains new words is loaded, so only queries on such a blob are affected.
-// It has to be fixed before a secondary vocabulary is used more widely,
-// most likely by keeping the position in the main vocabulary (which is what a
-// semantic comparison needs, and which can always be computed from the word)
-// separately from the position in the internal order, and by exposing the two
-// orders as two explicitly named comparisons instead of a single
-// `compareThreeWay`.
-// TODO<joka921> Do that in a follow-up PR.
+// 1. The *internal* order (`positionInVocab()` and `compareThreeWay()`) is the
+//    order in which the index scans emit their `Id`s (see
+//    `ValueId::compareThreeWay`). Everything that has to agree with the order
+//    of the index scans (joins, `DISTINCT`, `GROUP BY`, the merging of delta
+//    triples into a scan, etc.) has to use this order.
+// 2. The *semantic* order (`compareThreeWaySemantically()`) compares the words
+//    by their string value, using the collation of the vocabulary. This is what
+//    `FILTER` and `ORDER BY` have to use to compare two IRIs or two literals.
+//    NOTE: In this order, all literals come before all IRIs. `ORDER BY`
+//    requires the reverse, which `OrderByComparator` takes care of.
+//    NOTE: If the vocabulary is split (see `SplitVocabulary`), then the words
+//    are deliberately first compared by the underlying vocabulary to which they
+//    belong, so the WKT literals of a geo-split vocabulary come after all other
+//    words. The semantic order therefore always agrees with the order of the
+//    words in the main vocabulary.
+//
+// Without a secondary vocabulary (see `index/vocabulary/SecondaryVocabulary.h`)
+// the two orders coincide, except for the encoded IRIs (see
+// `LocalVocabContext::encodeAsId`), which are internally ordered by their
+// encoding (a pre-existing deviation that is tracked separately, see the note
+// at `valueIdComparators::detail::compareIdsImpl`). As soon as an index has a
+// secondary vocabulary, the two orders differ much more fundamentally: a word
+// of the secondary vocabulary is positioned after *all* words of the main
+// vocabulary, no matter what it is. An entry whose word is stored in the
+// secondary vocabulary therefore is *internally* greater than every word of the
+// main vocabulary, and greater than every entry that is contained in neither
+// vocabulary — even if its string value is smaller.
+//
+// This currently is a known limitation: the semantic comparisons of `Id`s
+// (`FILTER`, `ORDER BY`, the range filters and prefilters) do not use the
+// semantic order yet, so they *silently* deviate from the semantics that SPARQL
+// requires if there is a secondary vocabulary, see the detailed note (and the
+// `TODO`) at `valueIdComparators::detail::compareIdsImpl`. Apart from unit
+// tests, a secondary vocabulary is only created when a blob of
+// `NamedCachedQueryBlobManager` that contains new words is loaded, so only
+// queries on such a blob are affected.
 template <typename LiteralOrIriT>
 class alignas(16) BasicLocalVocabEntry : public LiteralOrIriT {
  public:
@@ -116,8 +125,8 @@ class alignas(16) BasicLocalVocabEntry : public LiteralOrIriT {
   // the first *larger* word in the vocabulary. Note that the position may also
   // be in the secondary vocabulary of the index, in which case it is an `Id` of
   // type `Datatype::SecondaryVocabIndex` — see the warning in the class comment
-  // above for why that makes this position currently unsuitable for semantic
-  // comparisons.
+  // above for why that makes this position unsuitable for semantic comparisons,
+  // which have to use `compareThreeWaySemantically` instead.
   // Note: we store the cache as three separate atomics to avoid mutexes. The
   // downside is, that in parallel code multiple threads might look up the
   // position concurrently, which wastes a bit of resources. However, we don't
@@ -229,17 +238,17 @@ class alignas(16) BasicLocalVocabEntry : public LiteralOrIriT {
   // comment above; in particular this is NOT a semantic comparison as soon as
   // the index has a secondary vocabulary). If the index has such a secondary
   // vocabulary, then this first compares the positions in the vocabularies (see
-  // `positionInVocab()`) and only falls back to the comparison of the strings
-  // if those positions are equal. Comparing the strings alone would then not be
+  // `positionInVocab()`) and only falls back to the semantic comparison if
+  // those positions are equal. The semantic comparison alone would then not be
   // a valid strict weak ordering: a word that is stored in the secondary
   // vocabulary of the index is positioned after all words of the main
   // vocabulary, so comparing it to a word that is in neither vocabulary has to
   // yield the same result as comparing the corresponding `Id`s, which are
   // compared by their positions.
   //
-  // If the index has no secondary vocabulary, then the comparison of the
-  // strings alone already yields the same result as the comparison of the
-  // positions, so the position is deliberately NOT looked up
+  // If the index has no secondary vocabulary, then the semantic comparison
+  // alone already yields the same result as the comparison of the positions, so
+  // the position is deliberately NOT looked up
   // (`LocalVocabContext` has the cheap `hasSecondaryVocabulary()` for exactly
   // this purpose). This matters because that lookup goes to the (on-disk)
   // vocabulary of the index, which the comparison of two entries would
@@ -252,6 +261,14 @@ class alignas(16) BasicLocalVocabEntry : public LiteralOrIriT {
   // other.
   template <typename Other>
   ql::strong_ordering compareThreeWay(
+      const BasicLocalVocabEntry<Other>& rhs) const;
+
+  // Compare this entry to `rhs` in the semantic order, see the warning in the
+  // class comment above. In contrast to `compareThreeWay`, never look at the
+  // positions in the vocabularies, but only at the two words (see
+  // `LocalVocabContext::compareWordsSemantically`).
+  template <typename Other>
+  ql::strong_ordering compareThreeWaySemantically(
       const BasicLocalVocabEntry<Other>& rhs) const;
 
   // Two entries are equal if and only if their string representations are, so
@@ -312,6 +329,19 @@ class alignas(16) BasicLocalVocabEntry : public LiteralOrIriT {
  private:
   // The expensive case of looking up the position in vocab.
   PositionInVocab positionInVocabExpensiveCase() const;
+
+  // Check that this entry and `rhs` belong to the same index, which is a
+  // precondition of both comparisons above. The check is only performed if the
+  // expensive checks are enabled.
+  template <typename Other>
+  void checkSameContext(
+      [[maybe_unused]] const BasicLocalVocabEntry<Other>& rhs) const {
+    AD_EXPENSIVE_CHECK(
+        context_ == rhs.context_,
+        "Contexts of LocalVocabEntries have to be identical. If this is not "
+        "the case this means that stale entries associated with an old index "
+        "are falsely carried over somewhere.");
+  }
 };
 }  // namespace localVocabEntryDetail
 

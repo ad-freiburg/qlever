@@ -68,7 +68,8 @@
 // vocabulary, do not represent a *semantic* (that is, by string value) order
 // of the words, but only the order in which the words were inserted. In
 // particular, all `Id`s of this vocabulary compare greater than all `Id`s of
-// the main vocabulary.
+// the main vocabulary. For a semantic comparison, use
+// `LocalVocabContext::compareIdsSemantically`.
 //
 // NOTE: The lexicographic order used above is the cheap bytewise order of
 // `std::string_view`, and this class deliberately takes no comparator. Looking
@@ -79,11 +80,11 @@
 //
 // TODO<joka921> The eventual implementation additionally stores, for each
 // word, the position at which that word would be sorted into the main
-// vocabulary, which a *semantic* comparison of an `Id` of this vocabulary with
-// an `Id` of the main vocabulary needs; it follows in the changes that build
-// on this one. That semantic order is a separate thing that does not have to
-// replace the bytewise order used here; only once this class has to support
-// range queries as well will a comparator have to be passed in.
+// vocabulary, which makes a *semantic* comparison of an `Id` of this vocabulary
+// with an `Id` of the main vocabulary cheap (it currently has to look up and
+// compare the words). That semantic order is a separate thing that does not
+// have to replace the bytewise order used here; only once this class has to
+// support range queries as well will a comparator have to be passed in.
 class SecondaryVocabulary {
  public:
   // The magic bytes and the format version with which the serialization of a

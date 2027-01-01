@@ -13,6 +13,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -651,6 +652,223 @@ TEST(SecondaryVocabIndex, localVocabEntryWithoutSecondaryVocabulary) {
                                               entry("<c>"), entry("<d>")));
 }
 
+// The semantic comparison of `Id`s, for all combinations of `VocabIndex`,
+// `LocalVocabIndex`, and `SecondaryVocabIndex`. It deliberately differs from
+// the *internal* order of the `Id`s, which the second half of this test pins
+// down.
+TEST_F(SecondaryVocabIndexTest, compareIdsSemantically) {
+  // `"a"`, `<b>`, and `<d>` are words of the secondary vocabulary, `<a>`,
+  // `<c>`, and `<p>` are words of the main vocabulary, and `<e>` is in neither.
+  auto entryA = entry("<a>");
+  auto entryB = entry("<b>");
+  auto entryE = entry("<e>");
+  Id idA = getId_("<a>");
+  Id idC = getId_("<c>");
+  Id idP = getId_("<p>");
+  Id secLiteralA = secondaryVocabId(0);
+  Id secB = secondaryVocabId(1);
+  Id secD = secondaryVocabId(2);
+  Id idOfA = idOf(entryA);
+  Id idOfB = idOf(entryB);
+  Id idOfE = idOf(entryE);
+
+  // The sign of the semantic comparison, which is what the assertions below
+  // are on.
+  auto semantic = [this](Id a, Id b) {
+    int result = context_.compareIdsSemantically(a, b);
+    return result < 0 ? -1 : (result > 0 ? 1 : 0);
+  };
+
+  // Two `Id`s of the main vocabulary.
+  EXPECT_EQ(semantic(idA, idC), -1);
+  EXPECT_EQ(semantic(idC, idA), 1);
+  EXPECT_EQ(semantic(idC, idC), 0);
+
+  // An `Id` of the secondary vocabulary against one of the main vocabulary.
+  EXPECT_EQ(semantic(secB, idA), 1);
+  EXPECT_EQ(semantic(secB, idC), -1);
+  EXPECT_EQ(semantic(idA, secB), -1);
+  EXPECT_EQ(semantic(idC, secB), 1);
+  EXPECT_EQ(semantic(secD, idP), -1);
+  // A literal of the secondary vocabulary is smaller than every IRI.
+  EXPECT_EQ(semantic(secLiteralA, idA), -1);
+  EXPECT_EQ(semantic(idA, secLiteralA), 1);
+
+  // Two `Id`s of the secondary vocabulary.
+  EXPECT_EQ(semantic(secB, secD), -1);
+  EXPECT_EQ(semantic(secD, secB), 1);
+  EXPECT_EQ(semantic(secB, secB), 0);
+  EXPECT_EQ(semantic(secLiteralA, secB), -1);
+
+  // A `LocalVocabIndex` whose word is stored in the main vocabulary, one whose
+  // word is stored in the secondary vocabulary, and one whose word is in
+  // neither.
+  EXPECT_EQ(semantic(idOfA, idA), 0);
+  EXPECT_EQ(semantic(idOfB, secB), 0);
+  EXPECT_EQ(semantic(idOfB, idA), 1);
+  EXPECT_EQ(semantic(idOfB, idC), -1);
+  EXPECT_EQ(semantic(idOfB, idOfE), -1);
+  EXPECT_EQ(semantic(idOfE, secB), 1);
+  EXPECT_EQ(semantic(idOfE, secD), 1);
+  EXPECT_EQ(semantic(idOfE, idP), -1);
+  EXPECT_EQ(semantic(idOfE, idOfE), 0);
+
+  // The internal order is a different one: ALL words of the secondary
+  // vocabulary come after ALL words of the main vocabulary, and after all words
+  // that are in neither.
+  for (Id secondary : {secLiteralA, secB, secD}) {
+    SCOPED_TRACE(secondary);
+    for (Id other : {idA, idC, idP, idOfA, idOfE}) {
+      SCOPED_TRACE(other);
+      EXPECT_LT(other, secondary);
+    }
+  }
+  // In particular, the two orders disagree for `<a>` (main vocabulary) versus
+  // `"a"` (secondary vocabulary), and for `<e>` (neither vocabulary) versus
+  // `<b>` (secondary vocabulary).
+  EXPECT_EQ(semantic(secLiteralA, idA), -1);
+  EXPECT_LT(idA, secLiteralA);
+  EXPECT_EQ(semantic(idOfE, secB), 1);
+  EXPECT_LT(idOfE, secB);
+}
+
+// `getSemanticPositionInMainVocab` always returns a position in the vocabulary
+// of the MAIN index, also for a word that is stored in the secondary
+// vocabulary.
+TEST_F(SecondaryVocabIndexTest, getSemanticPositionInMainVocab) {
+  auto entryA = entry("<a>");
+  auto entryB = entry("<b>");
+  auto entryE = entry("<e>");
+  auto positionOf = [this](Id id) {
+    return context_.getSemanticPositionInMainVocab(id);
+  };
+  auto vocabIndexOf = [this](const std::string& word) {
+    return getId_(word).getVocabIndex();
+  };
+
+  // A word of the main vocabulary is at exactly its own position, so the range
+  // consists of that single word. The same holds for a local vocab entry whose
+  // word is stored there.
+  auto positionA = positionOf(getId_("<a>"));
+  EXPECT_EQ(positionA.first, vocabIndexOf("<a>"));
+  EXPECT_EQ(positionA.second, VocabIndex::make(positionA.first.get() + 1));
+  EXPECT_EQ(positionOf(idOf(entryA)), positionA);
+
+  // A word that is not stored in the main vocabulary yields the empty range at
+  // which it would be sorted into that vocabulary. For `<b>`, which is a word
+  // of the secondary vocabulary, that is between `<a>` and `<c>`, no matter
+  // whether it is addressed by its `SecondaryVocabIndex` or by a local vocab
+  // entry.
+  for (Id id : {secondaryVocabId(1), idOf(entryB)}) {
+    SCOPED_TRACE(id);
+    auto position = positionOf(id);
+    EXPECT_EQ(position.first, position.second);
+    EXPECT_GT(position.first.get(), vocabIndexOf("<a>").get());
+    EXPECT_LE(position.first.get(), vocabIndexOf("<c>").get());
+  }
+
+  // For `<e>`, which is in neither vocabulary, it is between `<c>` and `<p>`.
+  auto positionE = positionOf(idOf(entryE));
+  EXPECT_EQ(positionE.first, positionE.second);
+  EXPECT_GT(positionE.first.get(), vocabIndexOf("<c>").get());
+  EXPECT_LE(positionE.first.get(), vocabIndexOf("<p>").get());
+
+  // The literal `"a"` of the secondary vocabulary is positioned before all the
+  // IRIs of the main vocabulary.
+  auto positionLiteral = positionOf(secondaryVocabId(0));
+  EXPECT_EQ(positionLiteral.first, positionLiteral.second);
+  EXPECT_LE(positionLiteral.first.get(), vocabIndexOf("<a>").get());
+}
+
+// The words of the secondary vocabulary are compared by their string values and
+// not by their indices, which only agree within a single segment.
+TEST(SecondaryVocabIndex, compareIdsSemanticallyWithSeveralSegments) {
+  Index index = ad_utility::testing::makeTestIndex(gtestCurrentTestName(),
+                                                   "<s> <p> <a> .");
+  auto vocab = std::make_shared<SecondaryVocabulary>();
+  vocab->appendSegment(makeSegment({"<b>", "<d>"}));
+  vocab->appendSegment(makeSegment({"<c>"}));
+  index.getImpl().setSecondaryVocab(std::move(vocab));
+  const LocalVocabContext& context = index.getImpl().getLocalVocabContext();
+
+  Id b = secondaryVocabId(0);
+  Id d = secondaryVocabId(1);
+  Id c = secondaryVocabId(2);
+  EXPECT_LT(context.compareIdsSemantically(b, c), 0);
+  EXPECT_LT(context.compareIdsSemantically(c, d), 0);
+  EXPECT_GT(context.compareIdsSemantically(d, c), 0);
+  EXPECT_LT(d, c);
+}
+
+// In a geo-split vocabulary, all WKT literals come after all other words. The
+// comparisons and the positions have to agree on this for the words of the main
+// vocabulary, the secondary vocabulary, and a local vocabulary.
+TEST(SecondaryVocabIndex, semanticComparisonWithGeoSplitVocabulary) {
+  auto wkt = [](std::string_view coordinates) {
+    return absl::StrCat("\"LINESTRING(", coordinates,
+                        ")\"^^<http://www.opengis.net/ont/"
+                        "geosparql#wktLiteral>");
+  };
+  ad_utility::testing::TestIndexConfig config{
+      absl::StrCat("<s> <p> \"m\", ", wkt("5 5, 5 0"), " .")};
+  config.vocabularyType = ad_utility::VocabularyType::OnDiskCompressedGeoSplit;
+  config.secondaryVocabWords =
+      std::vector<std::string>{wkt("3 3, 3 0"), "\"z\"", "<q>"};
+  Index index = ad_utility::testing::makeTestIndex(gtestCurrentTestName(),
+                                                   std::move(config));
+  auto getId = ad_utility::testing::makeGetId(index);
+  const LocalVocabContext& context = index.getImpl().getLocalVocabContext();
+
+  auto localWord = [&context](const std::string& word) {
+    return ad_utility::testing::localVocabEntryFromStringRepresentation(
+        word, context);
+  };
+  auto localLiteral = localWord("\"n\"");
+  auto localIri = ad_utility::testing::iriLocalVocabEntry("<r>", context);
+  auto localWkt1 = localWord(wkt("1 1, 1 0"));
+  auto localWkt9 = localWord(wkt("9 9, 9 0"));
+  auto idOf = ad_utility::testing::makeGetLocalVocabId();
+
+  // The `Id`s in the expected semantic order.
+  std::vector<Id> ids{
+      getId("\"m\""),         idOf(localLiteral),  secondaryVocabId(1),
+      getId("<p>"),           secondaryVocabId(2), idOf(localIri),
+      getId("<s>"),           idOf(localWkt1),     secondaryVocabId(0),
+      getId(wkt("5 5, 5 0")), idOf(localWkt9)};
+  for (size_t i = 0; i < ids.size(); ++i) {
+    for (size_t j = 0; j < ids.size(); ++j) {
+      SCOPED_TRACE(absl::StrCat("i = ", i, ", j = ", j));
+      int result = context.compareIdsSemantically(ids[i], ids[j]);
+      EXPECT_EQ(result < 0, i < j);
+      EXPECT_EQ(result > 0, i > j);
+      if (i < j) {
+        EXPECT_LE(context.getSemanticPositionInMainVocab(ids[i]).first,
+                  context.getSemanticPositionInMainVocab(ids[j]).first);
+      }
+    }
+  }
+
+  // The comparison of two entries also compares the vocabularies first.
+  EXPECT_EQ(localIri.compareThreeWaySemantically(localWkt1),
+            ql::strong_ordering::less);
+  EXPECT_EQ(localWkt1.compareThreeWaySemantically(localLiteral),
+            ql::strong_ordering::greater);
+}
+
+// The semantic functions only support the `Id`s of words, and a word of the
+// secondary vocabulary requires that this vocabulary exists.
+TEST(SecondaryVocabIndex, semanticComparisonOfInvalidIds) {
+  Index index = ad_utility::testing::makeTestIndex(gtestCurrentTestName(),
+                                                   "<s> <p> <a> .");
+  const LocalVocabContext& context = index.getImpl().getLocalVocabContext();
+  Id idA = ad_utility::testing::makeGetId(index)("<a>");
+  EXPECT_ANY_THROW(context.compareIdsSemantically(idA, Id::makeFromInt(3)));
+  EXPECT_ANY_THROW(context.getSemanticPositionInMainVocab(Id::makeUndefined()));
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      context.compareIdsSemantically(idA, secondaryVocabId(0)),
+      HasSubstr("the index has no secondary vocabulary"));
+}
+
 // _____________________________________________________________________________
 TEST_F(SecondaryVocabIndexTest, exportOfSecondaryVocabIds) {
   const IndexImpl& impl = index_.getImpl();
@@ -948,10 +1166,13 @@ TEST(SecondaryVocabIndex, updateWithWordOfTheSecondaryVocabulary) {
   // value belongs.
   //
   // This is deliberately NOT the order that SPARQL requires, see the detailed
-  // note at `valueIdComparators::detail::compareIdsImpl`. The follow-up PR that
-  // implements the semantic comparison (see the `TODO<joka921>` there) has to
-  // change this expectation to `<a>, <b>, <c>, <e>`. A failure of this
-  // assertion is that fix landing, not a regression.
+  // note at `valueIdComparators::detail::compareIdsImpl`. The semantic
+  // comparison that the fix needs now exists (see
+  // `LocalVocabEntry::compareThreeWaySemantically` and
+  // `LocalVocabContext::compareIdsSemantically`), but `valueIdComparators` does
+  // not use it yet. The follow-up PR that makes it do so has to change this
+  // expectation to `<a>, <b>, <c>, <e>`. A failure of this assertion is that
+  // fix landing, not a regression.
   EXPECT_THAT(objectsOfS(), ElementsAre("<a>", "<c>", "<e>", "<b>"));
 }
 

@@ -16,6 +16,17 @@
 LocalVocabContext::~LocalVocabContext() = default;
 
 // _____________________________________________________________________________
+int LocalVocabContext::compareWordsSemantically(std::string_view a,
+                                                std::string_view b) const {
+  auto subVocabularyA = getSubVocabularyOfWord(a);
+  auto subVocabularyB = getSubVocabularyOfWord(b);
+  if (subVocabularyA != subVocabularyB) {
+    return subVocabularyA < subVocabularyB ? -1 : 1;
+  }
+  return compareWords(a, b);
+}
+
+// _____________________________________________________________________________
 auto LocalVocabContext::lookupWordInVocabularies(std::string_view word) const
     -> IdOrVocabBounds {
   auto [lower, upper] = getPositionOfWord(word);

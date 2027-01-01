@@ -7,6 +7,7 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
+#include <absl/strings/str_cat.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -22,8 +23,16 @@
 
 using ad_utility::testing::iriLocalVocabEntry;
 
-// _____________________________________________________________________________
-TEST(LocalVocabEntry, compareThreeWayRequiresMatchingContexts) {
+// Build two `LocalVocabEntry`s for the same word, but belonging to two
+// different indices, and expect that `comparison(entry1, entry2)` throws,
+// because comparing entries of different contexts is not allowed. The test is
+// skipped if expensive checks are disabled, because the check that produces
+// the error is one of them.
+template <typename Comparison>
+void testComparisonRequiresMatchingContexts(
+    Comparison comparison,
+    ad_utility::source_location l = AD_CURRENT_SOURCE_LOC()) {
+  auto trace = generateLocationTrace(l);
   if constexpr (!ad_utility::areExpensiveChecksEnabled) {
     GTEST_SKIP() << "This test only makes sense with expensive checks enabled.";
   }
@@ -37,9 +46,17 @@ TEST(LocalVocabEntry, compareThreeWayRequiresMatchingContexts) {
       iriLocalVocabEntry("<x>", index2.getImpl().getLocalVocabContext());
 
   AD_EXPECT_THROW_WITH_MESSAGE(
-      (void)(entry1 < entry2),
+      comparison(entry1, entry2),
       ::testing::HasSubstr(
           "Contexts of LocalVocabEntries have to be identical"));
+}
+
+// _____________________________________________________________________________
+TEST(LocalVocabEntry, compareThreeWayRequiresMatchingContexts) {
+  testComparisonRequiresMatchingContexts(
+      [](const LocalVocabEntry& a, const LocalVocabEntry& b) {
+        (void)(a < b);
+      });
 }
 
 // _____________________________________________________________________________
@@ -139,6 +156,40 @@ TEST(LocalVocabEntry, compareThreeWayOnlyOneEntryIsContainedInVocabulary) {
   EXPECT_LT(notContained, contained);
 }
 
+// Test that with a split vocabulary, a WKT literal is larger than every other
+// word, also when its string is smaller.
+TEST(LocalVocabEntry, compareThreeWayWithSplitVocabulary) {
+  using namespace ad_utility::testing;
+  // An index with one WKT literal in the vocabulary for the geometries.
+  auto wkt = [](std::string_view coordinates) {
+    return absl::StrCat(
+        "\"LINESTRING(", coordinates,
+        ")\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>");
+  };
+  TestIndexConfig config{absl::StrCat("<s> <p> ", wkt("5 5,5 0"), " .")};
+  config.vocabularyType = ad_utility::VocabularyType::OnDiskCompressedGeoSplit;
+  Index index = makeTestIndex(gtestCurrentTestName(), std::move(config));
+  const auto& ctx = index.getImpl().getLocalVocabContext();
+
+  // A new WKT literal and a new other literal, which is larger as a string.
+  LocalVocabEntry newWkt =
+      localVocabEntryFromStringRepresentation(wkt("9 9,9 0"), ctx);
+  LocalVocabEntry newOther =
+      localVocabEntryFromStringRepresentation("\"zzz\"", ctx);
+  ASSERT_LT(ctx.compareWords(newWkt.toStringRepresentation(),
+                             newOther.toStringRepresentation()),
+            0);
+
+  // The new WKT literal is the larger entry, consistent with the order of the
+  // `Id`s, where the WKT literal of the index lies between the two.
+  EXPECT_LT(newOther, newWkt);
+  EXPECT_GT(newWkt, newOther);
+  auto getLocalVocabId = makeGetLocalVocabId();
+  Id oldWktId = makeGetId(index)(wkt("5 5,5 0"));
+  EXPECT_LT(getLocalVocabId(newOther), oldWktId);
+  EXPECT_LT(oldWktId, getLocalVocabId(newWkt));
+}
+
 // Test that `reanchoredTo` returns an equal entry with the position in the
 // vocabulary of the new index, and that it rejects an IRI that the new index
 // encodes directly in an `Id`.
@@ -223,4 +274,77 @@ TEST(LocalVocabEntry, copyAssignment) {
             entry.toStringRepresentation().data());
   EXPECT_EQ(&viewCopy.getContextForTesting(), &context);
   EXPECT_TRUE(viewCopy.positionInVocab() == position);
+}
+
+// `compareThreeWaySemantically` compares the string values, whereas
+// `compareThreeWay` implements the internal order, in which a word of the
+// secondary vocabulary is positioned after all words of the main vocabulary,
+// see the class comment of `LocalVocabEntry`.
+TEST(LocalVocabEntry, compareThreeWaySemantically) {
+  using namespace ad_utility::testing;
+  // The two orders only differ if the index has a secondary vocabulary, so
+  // create one. Note that this must not leak into other tests, so build a fresh
+  // index instead of using a shared one.
+  TestIndexConfig config{"<s> <p> <a> . <s> <p> <c> ."};
+  config.secondaryVocabWords = std::vector<std::string>{"<b>"};
+  Index index = makeTestIndex(gtestCurrentTestName(), std::move(config));
+  const auto& ctx = index.getImpl().getLocalVocabContext();
+  ASSERT_TRUE(ctx.hasSecondaryVocabulary());
+  auto entry = [&ctx](std::string_view iriref) {
+    return iriLocalVocabEntry(iriref, ctx);
+  };
+
+  // `<a>` is a word of the main vocabulary, `<b>` is stored in the secondary
+  // vocabulary, and `<e>` is in neither.
+  LocalVocabEntry entryA = entry("<a>");
+  LocalVocabEntry entryB = entry("<b>");
+  LocalVocabEntry entryE = entry("<e>");
+
+  // Semantically, the entries are ordered by their string values.
+  EXPECT_EQ(entryA.compareThreeWaySemantically(entryB),
+            ql::strong_ordering::less);
+  EXPECT_EQ(entryB.compareThreeWaySemantically(entryE),
+            ql::strong_ordering::less);
+  EXPECT_EQ(entryE.compareThreeWaySemantically(entryB),
+            ql::strong_ordering::greater);
+  EXPECT_EQ(entryB.compareThreeWaySemantically(entryB),
+            ql::strong_ordering::equal);
+  EXPECT_EQ(entryB.compareThreeWaySemantically(entry("<b>")),
+            ql::strong_ordering::equal);
+
+  // Owning entries and views can be compared with each other.
+  LocalVocabEntryView viewB{entryB};
+  LocalVocabEntryView viewE{entryE};
+  EXPECT_EQ(viewB.compareThreeWaySemantically(viewE),
+            ql::strong_ordering::less);
+  EXPECT_EQ(viewB.compareThreeWaySemantically(entryE),
+            ql::strong_ordering::less);
+  EXPECT_EQ(entryE.compareThreeWaySemantically(viewB),
+            ql::strong_ordering::greater);
+
+  // Internally, `<b>` is greater than both of the others, because it is
+  // positioned in the secondary vocabulary, and that is also what the
+  // comparison operators (and hence sorting) use.
+  EXPECT_EQ(entryB.compareThreeWay(entryA), ql::strong_ordering::greater);
+  EXPECT_EQ(entryB.compareThreeWay(entryE), ql::strong_ordering::greater);
+  EXPECT_EQ(entryE.compareThreeWay(entryB), ql::strong_ordering::less);
+  EXPECT_LT(entryE, entryB);
+  EXPECT_GT(entryB, entryE);
+
+  // The two orders agree on entries that are not stored in the secondary
+  // vocabulary.
+  EXPECT_EQ(entryA.compareThreeWay(entryE),
+            entryA.compareThreeWaySemantically(entryE));
+  EXPECT_EQ(entryE.compareThreeWay(entryA),
+            entryE.compareThreeWaySemantically(entryA));
+  EXPECT_EQ(entryA.compareThreeWay(entryA), ql::strong_ordering::equal);
+}
+
+// Just like `compareThreeWay`, the semantic comparison requires that both
+// entries belong to the same index.
+TEST(LocalVocabEntry, compareThreeWaySemanticallyRequiresMatchingContexts) {
+  testComparisonRequiresMatchingContexts(
+      [](const LocalVocabEntry& a, const LocalVocabEntry& b) {
+        (void)a.compareThreeWaySemantically(b);
+      });
 }
