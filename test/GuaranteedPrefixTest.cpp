@@ -33,15 +33,20 @@ constexpr Id E = Id::makeFromInt(42);
 // An index with the codepoint order, with literals with and without a
 // datatype and IRIs, and a context with a single column `?x`.
 struct Context {
-  static QueryExecutionContext* makeQec() {
+  // The config of the index, optionally with `additionalTriples`.
+  static ad_utility::testing::TestIndexConfig makeConfig(
+      std::string_view additionalTriples = "") {
     ad_utility::testing::TestIndexConfig config{
-        "<s> <p> \"abc\" . <s> <p> \"abx\" . <s> <p> \"xyz\" . "
-        "<s> <p> \"abc\"^^<dt> . <s> <p> \"xyz\"^^<dt> . "
-        "<s> <p> <abc> . <s> <p> <xyz> ."};
+        absl::StrCat("<s> <p> \"abc\" . <s> <p> \"abx\" . <s> <p> \"xyz\" . "
+                     "<s> <p> \"abc\"^^<dt> . <s> <p> \"xyz\"^^<dt> . "
+                     "<s> <p> <abc> . <s> <p> <xyz> . ",
+                     additionalTriples)};
     config.vocabularyOrder = ad_utility::VocabularyOrder::Codepoint;
-    return ad_utility::testing::getQec(std::move(config));
+    return config;
   }
-  QueryExecutionContext* qec_ = makeQec();
+  explicit Context(ad_utility::testing::TestIndexConfig config = makeConfig())
+      : qec_{ad_utility::testing::getQec(std::move(config))} {}
+  QueryExecutionContext* qec_;
   std::function<Id(const std::string&)> getId_ =
       ad_utility::testing::makeGetId(qec_->getIndex());
   Id abc_ = getId_("\"abc\"");
@@ -61,9 +66,9 @@ struct Context {
 
   // Evaluate the `prefix` on the `ids` as values of `?x`, where every value
   // that is not decided by its `Id` yields `E`.
-  ExpressionResult evaluate(const GuaranteedPrefix& prefix,
-                            const std::vector<Id>& ids, bool isSorted,
-                            bool functionIsExactlyThePrefixCheck) {
+  std::optional<ExpressionResult> evaluateOrNullopt(
+      const GuaranteedPrefix& prefix, const std::vector<Id>& ids, bool isSorted,
+      bool functionIsExactlyThePrefixCheck) {
     table_.clear();
     for (Id id : ids) {
       table_.push_back({id});
@@ -79,9 +84,17 @@ struct Context {
       context._columnsByWhichResultIsSorted = {0};
     }
     VariableExpression expression{Variable{"?x"}};
-    auto result = prefix.evaluateOrNullopt(
+    return prefix.evaluateOrNullopt(
         expression, &context, [](Id) { return E; },
         functionIsExactlyThePrefixCheck);
+  }
+
+  // The same, for a `prefix` that has a result.
+  ExpressionResult evaluate(const GuaranteedPrefix& prefix,
+                            const std::vector<Id>& ids, bool isSorted,
+                            bool functionIsExactlyThePrefixCheck) {
+    auto result = evaluateOrNullopt(prefix, ids, isSorted,
+                                    functionIsExactlyThePrefixCheck);
     AD_CORRECTNESS_CHECK(result.has_value());
     return std::move(result.value());
   }
@@ -182,4 +195,35 @@ TEST(GuaranteedPrefix, exactRanges) {
   EXPECT_THAT(
       c.evaluate(makePrefix(false, false, false), ids, true, true),
       ::testing::VariantWith<SetOfIntervals>(SetOfIntervals{{{0, 2}}, 3}));
+}
+
+// Test that there is no result for a variable that is not bound in the input.
+TEST(GuaranteedPrefix, unboundVariable) {
+  Context c;
+  VariableExpression child{Variable{"?y"}};
+  auto prefix =
+      GuaranteedPrefix::fromChildOrNullopt(child, "ab", true, true, false);
+  ASSERT_TRUE(prefix.has_value());
+  for (bool isExactlyThePrefixCheck : {false, true}) {
+    EXPECT_FALSE(c.evaluateOrNullopt(prefix.value(), {c.abc_}, false,
+                                     isExactlyThePrefixCheck)
+                     .has_value());
+  }
+}
+
+// Test that a vocabulary entry that is neither a literal nor an IRI (like the
+// special predicate for a language tag) is left to the function.
+TEST(GuaranteedPrefix, entriesThatAreNeitherLiteralNorIri) {
+  Context c{Context::makeConfig("<s> <p> \"abc\"@en .")};
+  VocabIndex index;
+  ASSERT_TRUE(c.qec_->getIndex().getVocab().getId("@en@<p>", &index));
+  Id languageTaggedPredicate = Id::makeFromVocabIndex(index);
+  std::vector<Id> ids{c.abc_, c.xyz_, languageTaggedPredicate};
+  ASSERT_TRUE(ql::ranges::is_sorted(ids));
+  EXPECT_THAT(c.evaluate(makePrefix(false, true, false), ids, false, false),
+              isVector({E, F, E}));
+  for (bool isSorted : {false, true}) {
+    EXPECT_THAT(c.evaluate(makePrefix(true, false, false), ids, isSorted, true),
+                isVector({T, F, E}));
+  }
 }
