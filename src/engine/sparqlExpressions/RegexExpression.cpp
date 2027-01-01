@@ -272,11 +272,7 @@ class RegexExpression : public RegexExpressionBase {
       return legacyPrefixMatch_->getEstimatesForFilterExpression(
           inputSize, firstSortedVariable);
     }
-    // NOTE: A small size estimate makes the query planner evaluate the filter
-    // early, on many rows. Do not use it for a case-insensitive regex. With the
-    // legacy order, the regex is evaluated on each of these rows, and the
-    // blocks of an index scan that are skipped for it are skipped either way.
-    if (!prefixInfo_.has_value() || prefixInfo_->prefix_.isCaseInsensitive()) {
+    if (!prefixInfo_.has_value()) {
       return RegexExpressionBase::getEstimatesForFilterExpression(
           inputSize, firstSortedVariable);
     }
