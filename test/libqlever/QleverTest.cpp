@@ -348,10 +348,14 @@ TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
             absl::StrCat(negation, "REGEX(", argument, ", \"^", prefix, "\")"),
             absl::StrCat(negation, "REGEX(COALESCE(", argument, "), \"^",
                          prefix, "\")"));
-        filters.emplace_back(absl::StrCat(negation, "REGEX(", argument, ", \"^",
-                                          prefix, "\", \"i\")"),
-                             absl::StrCat(negation, "REGEX(COALESCE(", argument,
-                                          "), \"^", prefix, "\", \"i\")"));
+        // A regex with a prefix that is not just `^prefix`, and a
+        // case-insensitive `^prefix`.
+        for (std::string_view rest : {".\")", "\", \"i\")"}) {
+          filters.emplace_back(
+              absl::StrCat(negation, "REGEX(", argument, ", \"^", prefix, rest),
+              absl::StrCat(negation, "REGEX(COALESCE(", argument, "), \"^",
+                           prefix, rest));
+        }
       }
     }
   }
