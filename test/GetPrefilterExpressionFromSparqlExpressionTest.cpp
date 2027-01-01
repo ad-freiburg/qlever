@@ -614,6 +614,8 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
     if (context.hasLegacyVocabularyOrder()) {
       makeEvalAndEqualityCheck(context)(regexSparql(varX, L("\"^\"")),
                                         pr(prefixRegex(L("\"\"")), varX));
+      makeEvalAndEqualityCheck(context)(
+          regexSparql(strSprql(varX), L("\"^\"")));
     }
   }
   // The prefilter of a `REGEX` that is evaluated as a regex keeps the literals

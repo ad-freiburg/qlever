@@ -239,11 +239,13 @@ class RegexExpression : public RegexExpressionBase {
     // ranges of the range search, provided that both use the same prefix
     // (they differ for a regex like `^a{2}`).
     if (legacyPrefixMatch_ && context.hasLegacyVocabularyOrder()) {
-      const GuaranteedPrefix& prefix = prefixInfo_.value().prefix_;
-      if (!prefix.childIsStrExpression()) {
+      // NOTE: There is no `prefixInfo_` for the empty prefix (the regex `^`).
+      if (!prefixInfo_.has_value() ||
+          !prefixInfo_->prefix_.childIsStrExpression()) {
         return legacyPrefixMatch_->getPrefilterExpressionForMetadata(context,
                                                                      isNegated);
       }
+      const GuaranteedPrefix& prefix = prefixInfo_->prefix_;
       if (prefix.prefix() != legacyPrefixMatch_->prefix()) {
         return {};
       }
