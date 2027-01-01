@@ -326,16 +326,19 @@ TEST(VocabularyTest, getIdRangeForFullTextPrefixSortKeyEndsWithMaxByte) {
 }
 
 // Test that a `TextVocabulary` (which has no literals) has an empty range at
-// its end for the literals with a datatype.
+// its end for the literals with a datatype and for those with a language tag.
 TEST(VocabularyTest, prefixRangesOfLiteralsWithDatatypeForTextVocabulary) {
   TextVocabulary v;
   ad_utility::HashSet<string> words{"abc", "abx"};
   auto filename = gtestCurrentTestName();
   absl::Cleanup cleanup{[filename]() { ad_utility::deleteFile(filename); }};
   v.createFromSet(words, filename);
-  auto [begin, end] = v.prefixRangesOfLiteralsWithDatatype("ab").ranges()[0];
-  EXPECT_EQ(begin.get(), 2u);
-  EXPECT_EQ(end.get(), 2u);
+  for (const auto& ranges : {v.prefixRangesOfLiteralsWithDatatype("ab"),
+                             v.prefixRangesOfLiteralsWithLanguageTag("ab")}) {
+    auto [begin, end] = ranges.ranges()[0];
+    EXPECT_EQ(begin.get(), 2u);
+    EXPECT_EQ(end.get(), 2u);
+  }
 }
 
 // _____________________________________________________________________________
