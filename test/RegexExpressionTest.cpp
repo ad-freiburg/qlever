@@ -641,7 +641,8 @@ TEST(RegexExpression, guaranteedPrefixInsideAggregate) {
 }
 
 // Test that with the legacy order, a regex that is just `^prefix` is evaluated
-// on the collation level of the vocabulary, with and without `STR()`.
+// as a regex (and not on the collation level of the vocabulary), with and
+// without `STR()`.
 TEST(RegexExpression, prefixRegexWithLegacyOrder) {
   for (bool childAsStr : {false, true}) {
     TestContext ctx;
@@ -650,7 +651,7 @@ TEST(RegexExpression, prefixRegexWithLegacyOrder) {
     // ?vocab column is `"Beta", "alpha", "älpha"`.
     EXPECT_THAT(expression->evaluate(&ctx.context),
                 ::testing::VariantWith<VectorWithMemoryLimit<Id>>(
-                    ::testing::ElementsAre(F, T, T)));
+                    ::testing::ElementsAre(F, T, F)));
   }
 }
 
