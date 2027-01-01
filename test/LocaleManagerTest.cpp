@@ -402,8 +402,11 @@ TEST(LocaleManagerTest, getCaseVariantsOfPrefix) {
   // Only single code points are case variants: "\xc3\x9f" (sharp s) has the
   // capital sharp s U+1E9E, but not "ss", the Greek sigma has two more forms,
   // and U+0130 (capital I with dot) has no other form.
+  //
+  // NOTE: Newer versions of Unicode know further case variants of the sharp s,
+  // so only expect these two to be among the result.
   EXPECT_THAT(LocaleManagerICU::getCaseVariantsOfPrefix("\xc3\x9f", always),
-              UnorderedElementsAre("\xc3\x9f", "\xe1\xba\x9e"));
+              ::testing::IsSupersetOf({"\xc3\x9f", "\xe1\xba\x9e"}));
   EXPECT_THAT(LocaleManagerICU::getCaseVariantsOfPrefix("\xcf\x83", always),
               UnorderedElementsAre("\xcf\x83", "\xce\xa3", "\xcf\x82"));
   EXPECT_THAT(LocaleManagerICU::getCaseVariantsOfPrefix("\xc4\xb0", always),
