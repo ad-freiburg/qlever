@@ -16,14 +16,23 @@
 #include <optional>
 #include <variant>
 
+#include "backports/three_way_comparison.h"
 #include "engine/SpatialJoinConfig.h"
 #include "engine/operation/Operation.h"
 #include "global/Id.h"
 #include "rdfTypes/Variable.h"
 #include "util/ContainersWithAllocator.h"
 
-using SpatialJoinBoundingBoxColumns =
-    std::optional<std::pair<ColumnIndex, ColumnIndex>>;
+// The columns of a child of a `SpatialJoin` with precomputed information about
+// the geometries in its join column: the corners of their bounding boxes and
+// their IDs in the persisted `sj::GeometryStore`, each if available (see
+// `SpatialJoin::cloneWithPrecomputedColumns`).
+struct SpatialJoinPrecomputedColumns {
+  std::optional<std::pair<ColumnIndex, ColumnIndex>> boundingBox_;
+  std::optional<ColumnIndex> geometryStoreId_;
+  QL_DEFINE_DEFAULTED_EQUALITY_OPERATOR(SpatialJoinPrecomputedColumns,
+                                        boundingBox_, geometryStoreId_)
+};
 
 // Helper providing the left and right input tables and column indices to
 // each spatial join algorithm.
@@ -164,9 +173,9 @@ class SpatialJoin : public Operation {
     return prepareJoin();
   }
 
-  std::pair<SpatialJoinBoundingBoxColumns, SpatialJoinBoundingBoxColumns>
-  onlyForTestingGetLibspatialjoinBoundingBoxCols() const {
-    return prepareLibspatialjoinBoundingBoxCols();
+  std::pair<SpatialJoinPrecomputedColumns, SpatialJoinPrecomputedColumns>
+  onlyForTestingGetLibspatialjoinPrecomputedCols() const {
+    return prepareLibspatialjoinPrecomputedCols();
   }
 
   void checkCancellationWrapperForSpatialJoinAlgorithms() const {
@@ -196,14 +205,19 @@ class SpatialJoin : public Operation {
   static std::pair<Variable, Variable> getBoundingBoxColumnNames(
       const Variable& joinVar);
 
-  // Check if the child provides bounding boxes and if yes, return the column
-  // indices.
-  SpatialJoinBoundingBoxColumns getBoundingBoxColumnIndices(
-      std::shared_ptr<QueryExecutionTree> child, const Variable& joinVar) const;
+  // Get the internal variable name of the column with the IDs of the
+  // geometries in the persisted `sj::GeometryStore`.
+  static Variable getGeometryStoreIdColumnName(const Variable& joinVar);
+
+  // The columns of the child with the precomputed bounding boxes and geometry
+  // store IDs, each if available.
+  static SpatialJoinPrecomputedColumns getPrecomputedColumnIndices(
+      std::shared_ptr<QueryExecutionTree> child, const Variable& joinVar);
 
   // Make a clone of this `SpatialJoin` which uses precomputed bounding boxes of
-  // the geometries from an underlying `MaterializedView` if possible.
-  std::optional<std::shared_ptr<SpatialJoin>> cloneWithBoundingBoxColumns()
+  // the geometries from an underlying `MaterializedView` if possible, and also
+  // their IDs in the persisted `sj::GeometryStore` if the view has them.
+  std::optional<std::shared_ptr<SpatialJoin>> cloneWithPrecomputedColumns()
       const;
 
  private:
@@ -218,7 +232,7 @@ class SpatialJoin : public Operation {
 
   // The left/right children and join variables, swapped for a `WITHIN` join
   // (which is computed using `CONTAINS` on swapped tables, see `prepareJoin()`
-  // and `prepareLibspatialjoinBoundingBoxCols()`, the two places that need
+  // and `prepareLibspatialjoinPrecomputedCols()`, the two places that need
   // this swap).
   struct SwappedJoinSides {
     std::shared_ptr<QueryExecutionTree> childLeft_;
@@ -231,11 +245,12 @@ class SpatialJoin : public Operation {
   // helper function, to initialize various required objects for all algorithms
   PreparedSpatialJoinParams prepareJoin() const;
 
-  // Column indices of precomputed bounding boxes for both sides of the join,
-  // only needed by `LibspatialjoinAlgorithm`. Computed separately from
-  // `prepareJoin()` so the other algorithms don't pay for it.
-  std::pair<SpatialJoinBoundingBoxColumns, SpatialJoinBoundingBoxColumns>
-  prepareLibspatialjoinBoundingBoxCols() const;
+  // The precomputed columns of both sides of the join (see
+  // `getPrecomputedColumnIndices`), only needed by `LibspatialjoinAlgorithm`.
+  // Computed separately from `prepareJoin()` so the other algorithms don't pay
+  // for it.
+  std::pair<SpatialJoinPrecomputedColumns, SpatialJoinPrecomputedColumns>
+  prepareLibspatialjoinPrecomputedCols() const;
 
   // Copy the warnings of this operation to `target`. This is needed whenever a
   // `SpatialJoin` is replaced by a new one (see `addChild` and

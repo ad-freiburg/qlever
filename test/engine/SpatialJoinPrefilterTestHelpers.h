@@ -246,10 +246,10 @@ inline void runParsingAndSweeper(
 
   // Build `LibspatialjoinAlgorithm` instance from spatial join operation
   auto prepared = spatialJoin->onlyForTestingGetPrepareJoin();
-  auto [bbLeft, bbRight] =
-      spatialJoin->onlyForTestingGetLibspatialjoinBoundingBoxCols();
+  auto [colsLeft, colsRight] =
+      spatialJoin->onlyForTestingGetLibspatialjoinPrecomputedCols();
   LibspatialjoinAlgorithm sjAlgo{qec,         prepared, config,
-                                 spatialJoin, bbLeft,   bbRight};
+                                 spatialJoin, colsLeft, colsRight};
 
   // The regular implementation can also be tested instead of this mock version,
   // but then only limited information is available.

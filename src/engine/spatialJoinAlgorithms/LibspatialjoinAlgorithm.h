@@ -37,12 +37,12 @@ class LibspatialjoinAlgorithm : public SpatialJoinAlgorithmBase {
                           PreparedSpatialJoinParams params,
                           SpatialJoinConfiguration config,
                           std::optional<SpatialJoin*> spatialJoin,
-                          SpatialJoinBoundingBoxColumns boundingBoxColsLeft,
-                          SpatialJoinBoundingBoxColumns boundingBoxColsRight)
+                          SpatialJoinPrecomputedColumns precomputedColsLeft,
+                          SpatialJoinPrecomputedColumns precomputedColsRight)
       : SpatialJoinAlgorithmBase(qec, std::move(params), std::move(config),
                                  spatialJoin),
-        boundingBoxColsLeft_{std::move(boundingBoxColsLeft)},
-        boundingBoxColsRight_{std::move(boundingBoxColsRight)} {}
+        precomputedColsLeft_{std::move(precomputedColsLeft)},
+        precomputedColsRight_{std::move(precomputedColsRight)} {}
 
   Result run() override;
 
@@ -71,7 +71,7 @@ class LibspatialjoinAlgorithm : public SpatialJoinAlgorithmBase {
   struct ParseInput {
     const IdTableView<0>* idTable_;
     ColumnIndex geomsCol_;
-    SpatialJoinBoundingBoxColumns boundingBoxCols_;
+    SpatialJoinPrecomputedColumns precomputedCols_;
   };
   struct ParseMetadata {
     // Aggregated bounding box of all parsed geometries
@@ -159,7 +159,13 @@ class LibspatialjoinAlgorithm : public SpatialJoinAlgorithmBase {
   // available.
   static std::optional<ad_utility::BoundingBox> getBoundingBoxFromIdTable(
       const IdTableView<0>* idTable,
-      const SpatialJoinBoundingBoxColumns& boundingBoxes, size_t row);
+      const SpatialJoinPrecomputedColumns& precomputedCols, size_t row);
+
+  // Helper for `parse` to get the ID of the geometry in the persisted
+  // `sj::GeometryStore` from an `IdTable` if available.
+  static std::optional<uint64_t> getGeometryStoreIdFromIdTable(
+      const IdTableView<0>* idTable,
+      const SpatialJoinPrecomputedColumns& precomputedCols, size_t row);
 
   // Retrieve the number of threads to be used for `parse` and `run`.
   static size_t getNumThreads();
@@ -168,8 +174,8 @@ class LibspatialjoinAlgorithm : public SpatialJoinAlgorithmBase {
   // if the user has cancelled their query.
   static constexpr size_t wktParserChunkSizeForCancellationCheck = 10'000;
 
-  SpatialJoinBoundingBoxColumns boundingBoxColsLeft_;
-  SpatialJoinBoundingBoxColumns boundingBoxColsRight_;
+  SpatialJoinPrecomputedColumns precomputedColsLeft_;
+  SpatialJoinPrecomputedColumns precomputedColsRight_;
 };
 
 #endif  // QLEVER_SRC_ENGINE_LIBSPATIALJOINALGORITHM_H
