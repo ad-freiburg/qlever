@@ -693,8 +693,7 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
                        pr(prefixRegex(L("\"prefix\"")), varX));
   evalAndEqualityCheck(notSprqlExpr(prefixMatchSparql(varX, L("\"prefix\""))),
                        pr(notExpr(prefixRegex(L("\"prefix\""))), varX));
-  // As for `STRSTARTS` and `REGEX`, `ql:prefix-match` on `STR(?var)` cannot be
-  // prefiltered.
+  // The `ql:prefix-match` on `STR(?var)` is not prefiltered.
   evalAndEqualityCheck(prefixMatchSparql(strSprql(varX), L("\"Bob\"")));
   evalAndEqualityCheck(strStartsSprql(varX, IntId(33)));
   evalAndEqualityCheck(strStartsSprql(DoubleId(0.001), varY));

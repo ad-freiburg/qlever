@@ -555,6 +555,26 @@ static BlockMetadataRanges getRangesForDatatypes(
     const ValueIdSubrange& idRange, BlockMetadataSpan blockRange,
     const bool isNegated, ql::span<const Datatype> datatypes);
 
+// All datatypes except `Undefined` and those of the entries of the vocabulary
+// and the local vocab.
+//
+// NOTE: If you add a datatype, add it here, otherwise a prefix filter on
+// `STR(?var)` skips the blocks with its values.
+static constexpr std::array otherDatatypesWithString{
+    Datatype::Bool,
+    Datatype::Int,
+    Datatype::Double,
+    Datatype::SecondaryVocabIndex,
+    Datatype::TextRecordIndex,
+    Datatype::Date,
+    Datatype::GeoPoint,
+    Datatype::WordVocabIndex,
+    Datatype::BlankNodeIndex,
+    Datatype::EncodedVal,
+    Datatype::TripleTermIndex};
+static_assert(otherDatatypesWithString.size() + 3 ==
+              qlever::enumSize<Datatype>);
+
 //______________________________________________________________________________
 BlockMetadataRanges PrefixRegexExpression::evaluateOnStr(
     const IndexImpl& index, std::string_view prefix, bool caseInsensitive,
@@ -619,12 +639,7 @@ BlockMetadataRanges PrefixRegexExpression::evaluateOnStr(
   // are encoded in the `Id` by the prefixes of their patterns (both only if
   // the case matters).
   std::vector<Datatype> otherDatatypes;
-  for (auto datatype :
-       {Datatype::Bool, Datatype::Int, Datatype::Double,
-        Datatype::SecondaryVocabIndex, Datatype::TextRecordIndex,
-        Datatype::Date, Datatype::GeoPoint, Datatype::WordVocabIndex,
-        Datatype::BlankNodeIndex, Datatype::EncodedVal,
-        Datatype::TripleTermIndex}) {
+  for (auto datatype : otherDatatypesWithString) {
     using namespace sparqlExpression::detail;
     if (caseInsensitive ||
         (canStringOfDatatypeStartWith(datatype, prefix) &&
@@ -706,14 +721,8 @@ BlockMetadataRanges PrefixRegexExpression::evaluateOnPrefixRanges(
               make<GreaterThanExpression>(
                   Id::makeFromVocabIndex(upperVocabIndex.decremented())))
               .evaluateImpl(index, idRange, blockRange, false),
-          getRangesForDatatypes(
-              idRange, blockRange, false,
-              std::vector<Datatype>{
-                  Datatype::Bool, Datatype::Int, Datatype::Double,
-                  Datatype::SecondaryVocabIndex, Datatype::TextRecordIndex,
-                  Datatype::Date, Datatype::GeoPoint, Datatype::WordVocabIndex,
-                  Datatype::BlankNodeIndex, Datatype::EncodedVal,
-                  Datatype::TripleTermIndex}));
+          getRangesForDatatypes(idRange, blockRange, false,
+                                otherDatatypesWithString));
     }
     return evaluateOnStr(index, prefix, caseInsensitive_, idRange, blockRange);
   }

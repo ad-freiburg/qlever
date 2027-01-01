@@ -213,10 +213,8 @@ std::vector<PrefilterExprVariablePair>
 PrefixMatchExpression::getPrefilterExpressionForMetadata(
     [[maybe_unused]] const LocalVocabContext& context,
     [[maybe_unused]] bool isNegated) const {
-  // It is currently not possible to prefilter prefix matches involving
-  // STR(?var), since we not only have to match "Bob", but also "Bob"@en,
-  // "Bob"^^<iri>, and so on. The current prefilter expressions do not consider
-  // this matching logic.
+  // The `ql:prefix-match` on `STR(?var)` has no prefilter of its own (a
+  // `REGEX` or `STRSTARTS` on `STR(?var)` uses the one of `GuaranteedPrefix`).
   if (childIsStrExpression_) {
     return {};
   }
