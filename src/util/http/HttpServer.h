@@ -11,7 +11,9 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <functional>
 #include <future>
+#include <memory>
 #include <thread>
 
 #include "backports/span.h"
@@ -62,6 +64,53 @@ class HttpMessageSender {
   net::awaitable<void> operator()(Message message) {
     co_await http::async_write(stream_, message, net::use_awaitable);
     updateStreamNeedsClosing(message);
+  }
+
+  // Call `onDisconnect` if the client closes the connection while the returned
+  // object is alive (at most once, on the executor of the `stream_`, where also
+  // the returned object has to be destroyed). This makes it possible to stop
+  // the computation of a response that nobody is waiting for anymore.
+  //
+  // NOTE 1: Call this only when the request has been read completely. Data
+  // that the client sends afterwards (for example, the next request on the same
+  // connection) silently ends the watch.
+  //
+  // NOTE 2: A client that only closes its sending side, but still waits for
+  // the response, cannot be told apart from a client that is gone, and also
+  // counts as disconnected.
+  [[nodiscard]] auto callOnClientDisconnect(
+      std::function<void()> onDisconnect) {
+    // The signal ends the wait below when the returned object is destroyed. The
+    // flag covers the case that the wait has already completed by then, but its
+    // handler has not run yet (the `stream_` might no longer exist when it
+    // does).
+    struct Watch {
+      net::cancellation_signal stop_;
+      bool isActive_ = true;
+    };
+    auto watch = std::make_shared<Watch>();
+
+    // Wait until the socket becomes readable. For a connection that the client
+    // has closed, this happens at once and there is nothing to read.
+    stream_.socket().async_wait(
+        tcp::socket::wait_read,
+        net::bind_cancellation_slot(
+            watch->stop_.slot(), [watch, &socket = stream_.socket(),
+                                  onDisconnect = std::move(onDisconnect)](
+                                     const boost::system::error_code& error) {
+              if (!watch->isActive_ || error == net::error::operation_aborted) {
+                return;
+              }
+              boost::system::error_code availableError;
+              size_t numBytes = socket.available(availableError);
+              if (error || availableError || numBytes == 0) {
+                onDisconnect();
+              }
+            }));
+    return absl::Cleanup{[watch = std::move(watch)]() {
+      watch->isActive_ = false;
+      watch->stop_.emit(net::cancellation_type::terminal);
+    }};
   }
 
   // Send a `response` with a `streamable_body`. Its body is a generator that is
