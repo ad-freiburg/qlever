@@ -116,6 +116,37 @@ TEST(IndexVocabularyMergerImpl, vocabularyMergeOptions) {
                 3, VOCAB_MERGER_CHUNKS_IN_FLIGHT_PER_THREAD * parallelism));
 }
 
+// Test the input per chunk of the parallel merge of the partial vocabularies:
+// the default for few partial vocabularies, and one block per partial
+// vocabulary for many, if the memory allows one chunk in flight per thread.
+TEST(IndexVocabularyMergerImpl, inputPerChunkOfVocabularyMerge) {
+  using ad_utility::MemorySize;
+  using ad_utility::vocabulary_merger::inputPerChunkOfVocabularyMerge;
+  using ad_utility::vocabulary_merger::memoryPerChunkOfVocabularyMerge;
+  const size_t defaultInput = VOCAB_MERGER_INPUT_PER_CHUNK.getBytes();
+  const size_t blockSize = PARTIAL_VOCAB_BLOCK_SIZE.getBytes();
+
+  // Three partial vocabularies, whose blocks are much smaller than the
+  // default.
+  EXPECT_EQ(inputPerChunkOfVocabularyMerge(3, MemorySize::terabytes(100)),
+            defaultInput);
+
+  // So many partial vocabularies that one block of each is ten times the
+  // default, with exactly the memory for one chunk per thread, and with one
+  // byte less.
+  const size_t numPartialVocabularies = 10 * defaultInput / blockSize + 1;
+  const size_t largeInput = numPartialVocabularies * blockSize;
+  const size_t memory =
+      ad_utility::globalExecutorNumThreads() *
+      memoryPerChunkOfVocabularyMerge(numPartialVocabularies, largeInput);
+  EXPECT_EQ(inputPerChunkOfVocabularyMerge(numPartialVocabularies,
+                                           MemorySize::bytes(memory)),
+            largeInput);
+  EXPECT_EQ(inputPerChunkOfVocabularyMerge(numPartialVocabularies,
+                                           MemorySize::bytes(memory - 1)),
+            defaultInput);
+}
+
 // Test that the memory of the vocabulary merge is split between the chunks of
 // the merge and the data behind it, without losing or adding any byte.
 TEST(IndexVocabularyMergerImpl, splitMemoryOfVocabularyMerge) {
