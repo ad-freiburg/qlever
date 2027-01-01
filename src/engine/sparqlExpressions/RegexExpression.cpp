@@ -401,17 +401,23 @@ SparqlExpression::Ptr makeRegexExpression(SparqlExpression::Ptr string,
   // vocabulary (see `RegexExpression::legacyPrefixMatch_`). It gets a copy of
   // the variable (in `STR()` if the first argument is).
   std::unique_ptr<PrefixMatchExpression> legacyPrefixMatch;
-  if (!flags && prefixInfo.has_value()) {
+  // NOTE: Do not require `prefixInfo` here. It does not exist for the empty
+  // prefix (the regex `^`), for which the range search consists of all
+  // literals (and, with `STR()`, all IRIs).
+  bool stringIsStrExpression = string->isStrExpression();
+  const auto* variableExpression = dynamic_cast<const VariableExpression*>(
+      stringIsStrExpression ? string->children()[0].get() : string.get());
+  if (!flags && variableExpression) {
     auto regexString = detail::getConstantLiteralContent(*regex);
     auto prefix = regexString.has_value()
                       ? detail::getPrefixOfLegacyPrefixRegex(
                             std::string{regexString.value()})
                       : std::nullopt;
     if (prefix.has_value()) {
-      const Variable& variable = prefixInfo.value().prefix_.variable();
+      const Variable& variable = variableExpression->value();
       SparqlExpression::Ptr child =
           std::make_unique<VariableExpression>(variable);
-      if (prefixInfo.value().prefix_.childIsStrExpression()) {
+      if (stringIsStrExpression) {
         child = makeStrExpression(std::move(child));
       }
       legacyPrefixMatch = std::make_unique<PrefixMatchExpression>(
