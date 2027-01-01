@@ -74,6 +74,7 @@ ExpressionResult PrefixMatchExpression::evaluateForChild(
   //
   // TODO<joka921> prefix filters currently never find numbers or other
   // datatypes that are encoded directly inside the IDs.
+  //
   // NOTE: The ranges only depend on the index, so compute them only once (an
   // expression is evaluated once per block of a lazy input, and each
   // computation needs several binary searches in the vocabulary).
