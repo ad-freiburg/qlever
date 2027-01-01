@@ -442,9 +442,6 @@ class MaterializedViewsManager {
   // Check if a materialized view is currently loaded.
   bool isViewLoaded(const std::string& name) const;
 
-  // Check if any materialized view is currently loaded.
-  bool hasLoadedViews() const;
-
   // Return the names of all view files (of all views, loaded or not) that exist
   // on disk for the given index base name. Views are loaded lazily by name, so
   // the only way to enumerate them is to scan the directory for files with the
@@ -452,6 +449,13 @@ class MaterializedViewsManager {
   // used to move the views together with their index after a rebuild.
   static std::vector<ql::filesystem::path> viewFilesOnDisk(
       const ql::filesystem::path& onDiskBase);
+
+  // Return the name and the query of each view (loaded or not) that exists on
+  // disk for the given index base name, sorted by name. The query is
+  // `std::nullopt` for a view written by an older version of QLever, which did
+  // not store it. This is used to write the views again after an index rebuild.
+  static std::vector<std::pair<std::string, std::optional<std::string>>>
+  viewNamesAndQueriesOnDisk(const ql::filesystem::path& onDiskBase);
 
   // Since we don't want to break the const-ness in a lot of places just for the
   // loading of views, `loadedViews_` is mutable. Note that this is okay,

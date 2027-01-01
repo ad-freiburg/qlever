@@ -215,8 +215,9 @@ void rebuildAndSwap(
     const std::shared_ptr<ad_utility::CancellationHandle<>>& handle,
     absl::FunctionRef<void()> duringRebuild = [] {}) {
   auto oldIndexAndViews = engine.indexAndViewsSnapshot();
-  auto rebuildResult = engine.rebuildIndexToDisk(oldIndexAndViews->index_,
-                                                 dirs.swapConfig_, handle);
+  auto rebuildResult = engine.rebuildIndexToDisk(
+      oldIndexAndViews->index_, oldIndexAndViews->materializedViewsManager_,
+      dirs.swapConfig_, handle);
   duringRebuild();
   engine.swapInRebuiltIndex(oldIndexAndViews->index_, std::move(rebuildResult),
                             handle, dirs.swapConfig_,
