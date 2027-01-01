@@ -1690,7 +1690,8 @@ Server::createMessageSender<Server::StringBodyRequest>(
 // _____________________________________________________________________________
 Awaitable<qlever::IndexSwapConfig> Server::rebuildIndex(
     std::optional<std::string> rebuildTmpDir,
-    std::optional<std::string> rebuildPreviousIndexDir) {
+    std::optional<std::string> rebuildPreviousIndexDir,
+    bool swapInRebuiltIndex) {
   // There is no mechanism to actually cancel the handle.
   auto handle = std::make_shared<ad_utility::CancellationHandle<>>();
   auto indexAndViews = indexAndViewsSnapshot();
@@ -1708,14 +1709,14 @@ Awaitable<qlever::IndexSwapConfig> Server::rebuildIndex(
   // Warn if state that won't carry over to the rebuilt index was previously
   // loaded: the new index never calls `addTextFromOnDiskIndex()` and is paired
   // with a fresh, empty `MaterializedViewsManager`.
-  if (index.getNofTextRecords() > 0) {
+  if (swapInRebuiltIndex && index.getNofTextRecords() > 0) {
     AD_LOG_WARN << "A text index was loaded for the current index, but text "
                    "search will no longer work after the rebuild completes. "
                    "Restart the server using the original index to re-enable "
                    "text search."
                 << std::endl;
   }
-  if (oldManager.hasLoadedViews()) {
+  if (swapInRebuiltIndex && oldManager.hasLoadedViews()) {
     AD_LOG_WARN
         << "Materialized views were loaded for the current index, but they "
            "will no longer be available after the rebuild completes. You'll "
@@ -1739,6 +1740,9 @@ Awaitable<qlever::IndexSwapConfig> Server::rebuildIndex(
       },
       net::use_awaitable);
   auto rebuildResult = co_await std::move(coroutine);
+  if (!swapInRebuiltIndex) {
+    co_return config;
+  }
   // It is important that the swap is done in the update thread pool, because it
   // prevents other updates from being applied while the diff is computed for
   // the new index. Otherwise, the new index would be out of sync with the
@@ -1788,25 +1792,46 @@ Awaitable<Server::ResponseT> Server::processRebuildIndex(
     const ParamValueMap& parameters, const RequestT& request) {
   using namespace ad_utility::httpUtils;
   throwIfLoadedFromBlob("An index rebuild");
+  auto getParameter = [&parameters](std::string_view name) {
+    return ad_utility::url_parser::checkParameter(parameters, name,
+                                                  std::nullopt);
+  };
+  auto tmpDir = getParameter("rebuild-tmp-dir");
+  auto previousIndexDir = getParameter("rebuild-previous-index-dir");
+
+  // With `rebuild-target-dir`, the new index is built in that directory and
+  // stays there, and the current index is neither replaced nor moved. The new
+  // index then lacks the updates that are applied after the rebuild has
+  // started.
+  auto targetDir = getParameter("rebuild-target-dir");
+  bool swapInRebuiltIndex = !targetDir.has_value();
+  if (!swapInRebuiltIndex) {
+    if (tmpDir.has_value() || previousIndexDir.has_value()) {
+      throw std::runtime_error{
+          "The parameter `rebuild-target-dir` cannot be combined with "
+          "`rebuild-tmp-dir` or `rebuild-previous-index-dir`"};
+    }
+    tmpDir = std::move(targetDir);
+  }
+
   auto config = co_await rebuildIndexUnlessInProgress(
-      ad_utility::url_parser::checkParameter(parameters, "rebuild-tmp-dir",
-                                             std::nullopt),
-      ad_utility::url_parser::checkParameter(
-          parameters, "rebuild-previous-index-dir", std::nullopt));
+      std::move(tmpDir), std::move(previousIndexDir), swapInRebuiltIndex);
   if (!config.has_value()) {
     co_return createHttpResponseFromString(
         "Another rebuild is currently in progress!",
         http::status::too_many_requests, request, MediaType::textPlain);
   }
-  co_return createJsonResponse(responseJson::composeRebuildSuccess(*config),
-                               request);
+  co_return createJsonResponse(
+      responseJson::composeRebuildSuccess(*config, swapInRebuiltIndex),
+      request);
 }
 
 // _____________________________________________________________________________
 Awaitable<std::optional<qlever::IndexSwapConfig>>
 Server::rebuildIndexUnlessInProgress(
     std::optional<std::string> rebuildTmpDir,
-    std::optional<std::string> rebuildPreviousIndexDir) {
+    std::optional<std::string> rebuildPreviousIndexDir,
+    bool swapInRebuiltIndex) {
   if (rebuildInProgress_.exchange(true)) {
     co_return std::nullopt;
   }
@@ -1820,7 +1845,8 @@ Server::rebuildIndexUnlessInProgress(
     rebuildInProgress_.store(false);
   }};
   co_return co_await rebuildIndex(std::move(rebuildTmpDir),
-                                  std::move(rebuildPreviousIndexDir));
+                                  std::move(rebuildPreviousIndexDir),
+                                  swapInRebuiltIndex);
 }
 
 // _____________________________________________________________________________
