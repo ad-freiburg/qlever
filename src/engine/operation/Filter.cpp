@@ -248,7 +248,7 @@ void Filter::computeFilterImpl(IdTable& dynamicResultTable, Table&& inputTable,
 uint64_t Filter::getSizeEstimateBeforeLimit() {
   return _expression
       .getEstimatesForFilterExpression(
-          _subtree->getSizeEstimate(),
+          getLocalVocabContext(), _subtree->getSizeEstimate(),
           _subtree->getRootOperation()->getPrimarySortKeyVariable())
       .sizeEstimate;
 }
@@ -258,7 +258,7 @@ size_t Filter::getCostEstimate() {
   return _subtree->getCostEstimate() +
          _expression
              .getEstimatesForFilterExpression(
-                 _subtree->getSizeEstimate(),
+                 getLocalVocabContext(), _subtree->getSizeEstimate(),
                  _subtree->getRootOperation()->getPrimarySortKeyVariable())
              .costEstimate;
 }

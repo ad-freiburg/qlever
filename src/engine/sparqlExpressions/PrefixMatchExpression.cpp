@@ -192,7 +192,7 @@ ExpressionResult PrefixMatchExpression::evaluateForChild(
 
 // _____________________________________________________________________________
 auto PrefixMatchExpression::getEstimatesForFilterExpression(
-    uint64_t inputSize,
+    const LocalVocabContext&, uint64_t inputSize,
     const std::optional<Variable>& firstSortedVariable) const -> Estimates {
   // Assume that only 10^-k entries remain, where k is the length of the prefix
   // and cap to reasonable maximal values to prevent numerical stability

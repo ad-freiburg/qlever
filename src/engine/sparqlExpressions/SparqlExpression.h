@@ -114,7 +114,7 @@ class SparqlExpression {
   // ___________________________________________________________________________
   using Estimates = SparqlExpressionPimpl::Estimates;
   virtual Estimates getEstimatesForFilterExpression(
-      uint64_t inputSizeEstimate,
+      const LocalVocabContext&, uint64_t inputSizeEstimate,
       [[maybe_unused]] const std::optional<Variable>& primarySortKeyVariable)
       const;
 

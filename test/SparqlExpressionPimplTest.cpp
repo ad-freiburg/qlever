@@ -251,6 +251,7 @@ SparqlExpressionPimpl makeConjunct(const SparqlExpressionPimpl& expression) {
 // implementation in `SparqlExpression`. Each expression is chosen such that its
 // result differs from the default.
 TEST(MakeConjunction, conjunctsForwardFunctionsWithDefault) {
+  const auto& context = ad_utility::testing::getQec()->getLocalVocabContext();
   auto language = makeConjunct(parseFilter("LANG(?c) = \"en\""))
                       .getLanguageFilterExpression();
   ASSERT_TRUE(language.has_value());
@@ -291,11 +292,12 @@ TEST(MakeConjunction, conjunctsForwardFunctionsWithDefault) {
   // The default estimates would be 1000 for the size.
   auto equality = parseFilter("?c = 3");
   auto estimates = makeConjunct(equality).getEstimatesForFilterExpression(
-      1000, std::nullopt);
+      context, 1000, std::nullopt);
   EXPECT_LT(estimates.sizeEstimate, 1000);
-  EXPECT_EQ(estimates.sizeEstimate,
-            equality.getEstimatesForFilterExpression(1000, std::nullopt)
-                .sizeEstimate);
+  EXPECT_EQ(
+      estimates.sizeEstimate,
+      equality.getEstimatesForFilterExpression(context, 1000, std::nullopt)
+          .sizeEstimate);
 }
 
 // Test that a conjunct has the unaggregated variables of its expression.
