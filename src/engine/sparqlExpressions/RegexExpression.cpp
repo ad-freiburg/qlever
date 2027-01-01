@@ -266,15 +266,20 @@ class RegexExpression : public RegexExpressionBase {
   // (with the legacy order by `legacyPrefixMatch_`, otherwise by
   // `GuaranteedPrefix::evaluateWithExactRanges`).
   Estimates getEstimatesForFilterExpression(
-      uint64_t inputSize,
+      const LocalVocabContext& context, uint64_t inputSize,
       const std::optional<Variable>& firstSortedVariable) const override {
     if (legacyPrefixMatch_) {
       return legacyPrefixMatch_->getEstimatesForFilterExpression(
-          inputSize, firstSortedVariable);
+          context, inputSize, firstSortedVariable);
     }
-    if (!prefixInfo_.has_value()) {
+    // NOTE: A small size estimate makes the query planner evaluate the filter
+    // early, on many rows. Do not use it for a case-insensitive regex with the
+    // legacy order, where the regex is evaluated on each of these rows (with
+    // the other orders, most rows are rejected by their `Id`).
+    if (!prefixInfo_.has_value() || (prefixInfo_->prefix_.isCaseInsensitive() &&
+                                     context.hasLegacyVocabularyOrder())) {
       return RegexExpressionBase::getEstimatesForFilterExpression(
-          inputSize, firstSortedVariable);
+          context, inputSize, firstSortedVariable);
     }
     double reductionFactor =
         std::pow(10, std::min<size_t>(8, prefixInfo_->prefix_.prefix().size()));
