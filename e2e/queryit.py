@@ -187,9 +187,8 @@ def string_sort_key(collator: icu.Collator, value: str,
     """
     The ICU sort key of `value`. If `strip_iri_closing_bracket` is true, IRIs
     are compared without their closing `>` (as QLever does for indexes with
-    the critical setting `vocabulary-order` = `codepoint`), so
-    that an IRI comes
-    before all IRIs it is a prefix of.
+    the critical setting `vocabulary-order` = `codepoint`), so that an IRI
+    comes before all IRIs it is a prefix of.
     """
     if (strip_iri_closing_bracket and value.startswith('<')
             and value.endswith('>')):
@@ -210,7 +209,7 @@ def iris_sorted_without_closing_bracket(index_config_path: str) -> bool:
 
 
 def test_check(check_dict: Dict[str, Any], result: Dict[str, Any],
-               strip_iri_closing_bracket: bool = True) -> bool:
+               strip_iri_closing_bracket: bool = False) -> bool:
     """
     Test if the named result check holds. Returns True if it does
     """
@@ -407,8 +406,9 @@ def main() -> None:
 
     inpath = sys.argv[1]
     endpoint_url = sys.argv[2]
-    # Without the configuration of the index, assume the current IRI order.
-    strip_iri_closing_bracket = (len(sys.argv) < 4 or
+    # Without the configuration of the index, assume the legacy order of the
+    # vocabulary (the default of `qlever-index`).
+    strip_iri_closing_bracket = (len(sys.argv) == 4 and
                                  iris_sorted_without_closing_bracket(
                                      sys.argv[3]))
     qlever_json_check = functools.partial(
