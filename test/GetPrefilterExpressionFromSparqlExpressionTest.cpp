@@ -596,6 +596,9 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   const auto varY = Variable{"?y"};
   evalAndEqualityCheck(strStartsSprql(varX, L("\"de\"")),
                        pr(prefixRegex(L("\"de\"")), varX));
+  // A language tag of the pattern does not change the blocks to skip.
+  evalAndEqualityCheck(strStartsSprql(varX, L("\"de\"@en")),
+                       pr(prefixRegex(L("\"de\"")), varX));
   evalAndEqualityCheck(strStartsSprql(L("\"\""), varX));
   evalAndEqualityCheck(strStartsSprql(L("\"someRefStr\""), varX));
   evalAndEqualityCheck(regexSparql(varX, L("\"^prefix\"")),
