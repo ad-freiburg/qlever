@@ -11,6 +11,7 @@
 #include "backports/algorithm.h"
 #include "engine/CallFixedSize.h"
 #include "engine/QueryExecutionTree.h"
+#include "engine/filterFacts/Canonicalizer.h"
 #include "engine/operation/ColumnStrippingHelpers.h"
 #include "engine/operation/ExistsJoin.h"
 #include "engine/sparqlExpressions/ExistsExpression.h"
@@ -39,6 +40,7 @@ Filter::Filter(QueryExecutionContext* qec,
       getRuntimeParameter<&RuntimeParameters::enablePrefilterOnIndexScans_>()) {
     setPrefilterExpressionForChildren();
   }
+  setFilterFactsForChildren();
 }
 
 // _____________________________________________________________________________
@@ -78,6 +80,16 @@ void Filter::setPrefilterExpressionForChildren() {
           std::move(prefilterPairs));
   if (optNewSubTree.has_value()) {
     _subtree = std::move(optNewSubTree.value());
+  }
+}
+
+//______________________________________________________________________________
+void Filter::setFilterFactsForChildren() {
+  auto newSubtree =
+      _subtree->getUpdatedQueryExecutionTreeWithFilterFactsApplied(
+          filterFacts::canonicalize(_expression));
+  if (newSubtree.has_value()) {
+    _subtree = std::move(newSubtree.value());
   }
 }
 
@@ -289,6 +301,19 @@ Filter::makeTreeWithBindColumn(const parsedQuery::Bind& bind) const {
     return std::nullopt;
   }
   return pushDownBindToAnyChild(bind, {{_subtree}, allocator()});
+}
+
+// _____________________________________________________________________________
+std::optional<std::shared_ptr<QueryExecutionTree>>
+Filter::getUpdatedQueryExecutionTreeWithFilterFactsApplied(
+    const std::vector<filterFacts::Conjunct>& conjuncts) const {
+  auto newSubtree =
+      _subtree->getUpdatedQueryExecutionTreeWithFilterFactsApplied(conjuncts);
+  if (!newSubtree.has_value()) {
+    return std::nullopt;
+  }
+  return ad_utility::makeExecutionTree<Filter>(
+      _executionContext, std::move(newSubtree.value()), _expression);
 }
 
 // _____________________________________________________________________________

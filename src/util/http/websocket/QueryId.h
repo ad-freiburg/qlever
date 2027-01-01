@@ -82,6 +82,16 @@ inline std::string_view toString(QueryOperation op) noexcept {
   return op == QueryOperation::UPDATE ? "update" : "query";
 }
 
+// Describes the client that sent a request, using its HTTP headers. These
+// values are not checked, so use them only for logging. A field is empty if
+// its header is missing.
+struct ClientInfo {
+  // The IP address from the `X-Real-IP` header, set by the reverse proxy.
+  std::string_view ip_;
+  // The value of the `User-Agent` header.
+  std::string_view userAgent_;
+};
+
 // This class is similar to QueryId, but its instances are all unique within
 // the registry it was created with. (It can not be created without a registry)
 // Therefore it is not copyable and removes itself from said registry
@@ -166,7 +176,7 @@ class QueryRegistry {
   struct StartInfo {
     const QueryId& queryId_;
     std::string_view query_;
-    std::string_view clientIp_;
+    ClientInfo client_;
     std::chrono::system_clock::time_point startedAt_;
     QueryOperation operationType_;
 
@@ -177,7 +187,8 @@ class QueryRegistry {
       json["event"] = "start";
       json["qid"] = nlohmann::json(info.queryId_);
       json["type"] = toString(info.operationType_);
-      json["client-ip"] = info.clientIp_;
+      json["client-ip"] = info.client_.ip_;
+      json["user-agent"] = info.client_.userAgent_;
       json["query"] = info.query_;
     }
   };
@@ -216,14 +227,16 @@ class QueryRegistry {
   // `query`: the string representation of the associated SPARQL query.
   // `operationType`: Whether this is a query or an update. It is written to
   //     the `type` field of the `start` event.
-  // `clientIp`: the client's IP, empty when unknown.
+  // `client`: Who sent the request. It is written to the `client-ip` and
+  //     `user-agent` fields of the `start` event.
   //
   // Returns a `std::optional<OwningQueryId>` wrapping the passed string if it
   // was not present in the registry before, an empty `std::optional` if the id
   // already existed before.
-  std::optional<OwningQueryId> uniqueIdFromString(
-      std::string id, std::string_view query, QueryOperation operationType,
-      std::string_view clientIp = {}) {
+  std::optional<OwningQueryId> uniqueIdFromString(std::string id,
+                                                  std::string_view query,
+                                                  QueryOperation operationType,
+                                                  ClientInfo client = {}) {
     auto queryId = QueryId::idFromString(std::move(id));
 
     // The `end` event reports a failure unless the query thread
@@ -263,7 +276,7 @@ class QueryRegistry {
     // removes the entry again.
     OwningQueryId owningQueryId{std::move(queryId), std::move(status),
                                 std::move(unregister)};
-    StartInfo info{owningQueryId.toQueryId(), query, clientIp, startedAt,
+    StartInfo info{owningQueryId.toQueryId(), query, client, startedAt,
                    operationType};
     for (const auto& cb : onStart_) {
       cb(info);
@@ -274,13 +287,13 @@ class QueryRegistry {
   // Generates a unique pseudo-random OwningQueryId object for this registry
   // and associates it with the given query.
   OwningQueryId uniqueId(std::string_view query, QueryOperation operationType,
-                         std::string_view clientIp = {}) {
+                         ClientInfo client = {}) {
     static thread_local std::mt19937 generator(std::random_device{}());
     std::uniform_int_distribution<uint64_t> distrib{};
     std::optional<OwningQueryId> result;
     do {
       result = uniqueIdFromString(std::to_string(distrib(generator)), query,
-                                  operationType, clientIp);
+                                  operationType, client);
     } while (!result.has_value());
     return std::move(result.value());
   }

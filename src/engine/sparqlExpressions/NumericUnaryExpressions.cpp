@@ -245,4 +245,8 @@ SparqlExpression::Ptr makeUnaryNegateExpression(SparqlExpression::Ptr child) {
   return std::make_unique<UnaryNegateExpression>(std::move(child));
 }
 
+bool isUnaryNegateExpression(const SparqlExpression& expression) {
+  return dynamic_cast<const UnaryNegateExpression*>(&expression) != nullptr;
+}
+
 }  // namespace sparqlExpression

@@ -447,7 +447,7 @@ class Server {
       const std::weak_ptr<ad_utility::websocket::QueryHub>& queryHub,
       const RequestT& request, std::string_view operationString,
       ad_utility::websocket::QueryOperation operationType,
-      std::string_view clientIp = {});
+      ad_utility::websocket::ClientInfo client = {});
   /// Invoke `function` on `threadPool_`, and return an awaitable to wait for
   /// its completion, wrapping the result.
   CPP_template(typename Function, typename T = std::invoke_result_t<Function>)(
@@ -476,7 +476,7 @@ class Server {
   ad_utility::websocket::OwningQueryId
       getQueryId(const RequestT& request, std::string_view query,
                  ad_utility::websocket::QueryOperation operationType,
-                 std::string_view clientIp = {});
+                 ad_utility::websocket::ClientInfo client = {});
 
   /// Schedule a task to trigger the timeout after the `timeLimit`.
   /// The returned callback can be used to prevent this task from executing

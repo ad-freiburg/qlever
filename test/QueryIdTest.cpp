@@ -14,6 +14,7 @@
 #include "util/http/websocket/QueryId.h"
 
 using ad_utility::epochMillis;
+using ad_utility::websocket::ClientInfo;
 using ad_utility::websocket::OwningQueryId;
 using ad_utility::websocket::QueryId;
 using ad_utility::websocket::QueryOperation;
@@ -272,9 +273,9 @@ TEST(QueryRegistry, onStartFiresWithQueryDetails) {
     starts.push_back(info);
   });
 
-  auto owned =
-      registry.uniqueIdFromString("01123581321345589144", "SELECT * WHERE {}",
-                                  QueryOperation::QUERY, "10.0.0.5");
+  auto owned = registry.uniqueIdFromString(
+      "01123581321345589144", "SELECT * WHERE {}", QueryOperation::QUERY,
+      ClientInfo{"10.0.0.5"});
   ASSERT_TRUE(owned.has_value());
 
   ASSERT_EQ(starts.size(), 1u);
