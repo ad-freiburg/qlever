@@ -25,9 +25,8 @@ namespace sparqlExpression {
 // Class implementing the fast, but inaccurate `ql:prefix-match` function. It
 // does not evaluate an actual regex, but performs a range search on the sorted
 // vocabulary (which is case-insensitive and works on the primary collation
-// level). This is only used for the dedicated `ql:prefix-match` function; the
-// standard `REGEX` function always evaluates the real regex (see
-// `makeRegexExpression`).
+// level). With the legacy order of the vocabulary, it is also used for a
+// `REGEX` whose regex is just `^prefix` (see `makeRegexExpression`).
 class PrefixMatchExpression : public SparqlExpression {
  private:
   Ptr child_;
@@ -38,8 +37,9 @@ class PrefixMatchExpression : public SparqlExpression {
   // If the variable is wrapped inside a `STR()` function, this is set to true.
   bool childIsStrExpression_ = false;
   // The ranges of `Id`s of the vocabulary entries that match the prefix (one
-  // for the literals and, with `STR()`, one for the IRIs), computed on the
-  // first evaluation.
+  // for the literals, one for the literals with a datatype unless the
+  // vocabulary has the legacy order, and, with `STR()`, one for the IRIs),
+  // computed on the first evaluation.
   mutable std::vector<std::pair<Id, Id>> lowerAndUpperIds_;
   mutable std::once_flag rangesComputed_;
 

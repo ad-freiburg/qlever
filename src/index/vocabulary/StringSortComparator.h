@@ -397,8 +397,7 @@ class TripleComponentComparatorImpl {
     // `comparesByCodepoints`).
     auto compareValues = [&]() {
       if constexpr (std::is_same_v<A, std::string_view>) {
-        if (collationForLanguageTags_ &&
-            a.firstOriginalChar_ != literalWithLanguageTagMarker) {
+        if (comparesByCodepoints(a.firstOriginalChar_)) {
           return LocaleManagerBase::compareByCodepoints(a.transformedVal_,
                                                         b.transformedVal_);
         }
@@ -502,10 +501,18 @@ class TripleComponentComparatorImpl {
     return collationForLanguageTags_;
   }
 
-  // Return true iff the words of which the comparison starts with
-  // `firstChar` (one of ", `literalWithDatatypeMarker`,
-  // `literalWithLanguageTagMarker`, <) are compared by their codepoints and
-  // such that the range of a prefix contains exactly the words that start
+  // Return true iff the words of which the comparison starts with `firstChar`
+  // are compared by their codepoints although the locale is not (this is the
+  // case for all words but the literals with a language tag if
+  // `usesCollationForLanguageTags()`).
+  [[nodiscard]] bool comparesByCodepoints(char firstChar) const {
+    return collationForLanguageTags_ &&
+           firstChar != literalWithLanguageTagMarker;
+  }
+
+  // Return true iff the range of a prefix among the words of which the
+  // comparison starts with `firstChar` (one of ", `literalWithDatatypeMarker`,
+  // `literalWithLanguageTagMarker`, <) contains exactly the words that start
   // with it.
   [[nodiscard]] bool hasExactPrefixRanges(char firstChar) const {
     if (legacyVocabularyOrder_) {
@@ -636,11 +643,10 @@ class TripleComponentComparatorImpl {
       }
     }
     if constexpr (std::is_same_v<SplitValType, SplitVal>) {
-      bool byCodepoints =
-          collationForLanguageTags_ && first != literalWithLanguageTagMarker;
       return {first,
-              byCodepoints ? LocaleManagerBase::getCodepointSortKey(res)
-                           : locManager_.getSortKey(res, level),
+              comparesByCodepoints(first)
+                  ? LocaleManagerBase::getCodepointSortKey(res)
+                  : locManager_.getSortKey(res, level),
               std::string{langtagOrDatatype}, std::string{a}};
     } else if constexpr (std::is_same_v<SplitValType, SplitValNonOwning>) {
       return {first, res, langtagOrDatatype, a};

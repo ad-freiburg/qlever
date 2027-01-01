@@ -555,6 +555,26 @@ static BlockMetadataRanges getRangesForDatatypes(
     const ValueIdSubrange& idRange, BlockMetadataSpan blockRange,
     const bool isNegated, ql::span<const Datatype> datatypes);
 
+// All datatypes except `Undefined` and those of the entries of the vocabulary
+// and the local vocab.
+//
+// NOTE: If you add a datatype, add it here, otherwise a prefix filter on
+// `STR(?var)` skips the blocks with its values.
+static constexpr std::array otherDatatypesWithString{
+    Datatype::Bool,
+    Datatype::Int,
+    Datatype::Double,
+    Datatype::SecondaryVocabIndex,
+    Datatype::TextRecordIndex,
+    Datatype::Date,
+    Datatype::GeoPoint,
+    Datatype::WordVocabIndex,
+    Datatype::BlankNodeIndex,
+    Datatype::EncodedVal,
+    Datatype::TripleTermIndex};
+static_assert(otherDatatypesWithString.size() + 3 ==
+              qlever::enumSize<Datatype>);
+
 //______________________________________________________________________________
 BlockMetadataRanges PrefixRegexExpression::evaluateOnStr(
     const IndexImpl& index, std::string_view prefix, bool caseInsensitive,
@@ -612,12 +632,7 @@ BlockMetadataRanges PrefixRegexExpression::evaluateOnStr(
         prefix, [](std::string_view) { return true; });
   }
   std::vector<Datatype> otherDatatypes;
-  for (auto datatype :
-       {Datatype::Bool, Datatype::Int, Datatype::Double,
-        Datatype::SecondaryVocabIndex, Datatype::TextRecordIndex,
-        Datatype::Date, Datatype::GeoPoint, Datatype::WordVocabIndex,
-        Datatype::BlankNodeIndex, Datatype::EncodedVal,
-        Datatype::TripleTermIndex}) {
+  for (auto datatype : otherDatatypesWithString) {
     using namespace sparqlExpression::detail;
     if (ql::ranges::any_of(variants, [&](const std::string& variant) {
           // The empty string restricts nothing.
@@ -707,14 +722,8 @@ BlockMetadataRanges PrefixRegexExpression::evaluateOnPrefixRanges(
               make<GreaterThanExpression>(
                   Id::makeFromVocabIndex(upperVocabIndex.decremented())))
               .evaluateImpl(index, idRange, blockRange, false),
-          getRangesForDatatypes(
-              idRange, blockRange, false,
-              std::vector<Datatype>{
-                  Datatype::Bool, Datatype::Int, Datatype::Double,
-                  Datatype::SecondaryVocabIndex, Datatype::TextRecordIndex,
-                  Datatype::Date, Datatype::GeoPoint, Datatype::WordVocabIndex,
-                  Datatype::BlankNodeIndex, Datatype::EncodedVal,
-                  Datatype::TripleTermIndex}));
+          getRangesForDatatypes(idRange, blockRange, false,
+                                otherDatatypesWithString));
     }
     return evaluateOnStr(index, prefix, caseInsensitive_, idRange, blockRange);
   }
@@ -731,7 +740,7 @@ BlockMetadataRanges PrefixRegexExpression::evaluateOnPrefixRanges(
                   Id::makeFromVocabIndex(upperVocabIndex))
             : make<GreaterThanExpression>(
                   Id::makeFromVocabIndex(upperVocabIndex.decremented()));
-    // Case `!ql:prefix-match(?var, "prefix")`.
+    // Case of a negated prefix check like `!ql:prefix-match(?var, "prefix")`.
     // Prefilter ?var >= Id(next("prefix)) || ?var < Id("prefix).
     return OrExpression(
                make<LessThanExpression>(
