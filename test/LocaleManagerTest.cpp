@@ -370,6 +370,18 @@ TEST(LocaleManagerTest, getLongestPrefixWithCaseInvariantSortKey) {
   // (iota), but has a different weight.
   EXPECT_EQ(prefix(en, "x\xce\xb9y"), "x");
   EXPECT_EQ(prefix(en, ""), "");
+  // "\xc3\x9f" (sharp s) has the string "ss" as a case variant, which a regex
+  // does not match and which is hence ignored.
+  EXPECT_EQ(prefix(en,
+                   "a\xc3\x9f"
+                   "b"),
+            "a\xc3\x9f"
+            "b");
+  // The prefix ends before a byte that is not valid UTF-8.
+  EXPECT_EQ(prefix(en,
+                   "ab\xff"
+                   "c"),
+            "ab");
 
   // In Turkish, "I" is the upper case of the dotless "\xc4\xb1", not of "i".
   LocaleManagerICU tr(LocaleConfig{"tr", "TR", false});

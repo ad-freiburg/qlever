@@ -325,6 +325,19 @@ TEST(VocabularyTest, getIdRangeForFullTextPrefixSortKeyEndsWithMaxByte) {
   EXPECT_EQ(range.value().last().get(), 4u);
 }
 
+// Test that a `TextVocabulary` (which has no literals) has an empty range at
+// its end for the literals with a datatype.
+TEST(VocabularyTest, prefixRangesOfLiteralsWithDatatypeForTextVocabulary) {
+  TextVocabulary v;
+  ad_utility::HashSet<string> words{"abc", "abd"};
+  auto filename = gtestCurrentTestName();
+  absl::Cleanup cleanup{[filename]() { ad_utility::deleteFile(filename); }};
+  v.createFromSet(words, filename);
+  auto [begin, end] = v.prefixRangesOfLiteralsWithDatatype("ab").ranges()[0];
+  EXPECT_EQ(begin.get(), 2u);
+  EXPECT_EQ(end.get(), 2u);
+}
+
 // _____________________________________________________________________________
 TEST(Vocabulary, IsGeoInfoAvailable) {
   using ad_utility::VocabularyType;
