@@ -157,6 +157,7 @@ TEST(LibQlever, codepointOrder) {
     auto ofs = ad_utility::makeOfstream(filename);
     ofs << R"(<s> <p> "a", "b", "B", "Z" . <s> <q> "b1", "b2"^^<t>, <b3> .)";
   }
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
   IndexBuilderConfig c;
   c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
   c.baseName_ = "LibQlever.codepointOrder";
