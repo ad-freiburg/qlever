@@ -178,9 +178,9 @@ class ParallelMergeRange
   // legitimately keeps that (now exhausted) range alive while it disposes of
   // the input. `CompressedIdTableRunsInput` for example unregisters itself from
   // `CompressedExternalIdTableWriter::registerActiveReader` only in its
-  // *destructor*, and `IndexImpl::buildOspWithPatterns` exhausts such a range,
-  // keeps it in a local variable, and then calls `clear()` on the sorter, which
-  // throws while a reader is still registered.
+  // *destructor*, and `PermutationsBuilder::buildOspWithPatterns` exhausts such
+  // a range, keeps it in a local variable, and then calls `clear()` on the
+  // sorter, which throws while a reader is still registered.
   //
   // NOTE: The wait for the merge comes last, because the coroutines only
   // release the state once our own references are gone.

@@ -76,6 +76,10 @@ class Permutation {
   static constexpr std::array<std::pair<Enum, Enum>, 3> TWIN_PAIRS{
       {{Enum::PSO, Enum::POS}, {Enum::SPO, Enum::SOP}, {Enum::OPS, Enum::OSP}}};
 
+  // Return the twin of the `permutation` (e.g. POS for PSO and vice versa),
+  // see `TWIN_PAIRS`.
+  static Enum twin(Enum permutation);
+
   template <bool isInternal>
   static constexpr const auto& all() {
     if constexpr (isInternal) {

@@ -5,7 +5,6 @@
 
 #include "index/IndexImpl.h"
 
-#include <absl/cleanup/cleanup.h>
 #include <absl/strings/str_cat.h>
 #include <absl/strings/str_join.h>
 #include <absl/time/clock.h>
@@ -17,7 +16,6 @@
 #include <cstdio>
 #include <functional>
 #include <future>
-#include <numeric>
 #include <optional>
 #include <type_traits>
 #include <utility>
@@ -26,7 +24,6 @@
 #include "backports/StartsWithAndEndsWith.h"
 #include "backports/algorithm.h"
 #include "backports/filesystem.h"
-#include "engine/AddCombinedRowToTable.h"
 #include "global/FileSuffixConstants.h"
 #include "global/RuntimeParameters.h"
 #include "index/Index.h"
@@ -35,7 +32,6 @@
 #include "index/PartialVocabularyBuilder.h"
 #include "index/TripleComponentConversions.h"
 #include "index/VocabularyMerger.h"
-#include "index/chunkwisePermutationWriter/ChunkwisePermutationWriter.h"
 #include "parser/AsyncRdfParserBase.h"
 #include "parser/AsyncSerialParserAdapter.h"
 #ifndef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
@@ -46,20 +42,15 @@
 #include "util/FilesystemHelpers.h"
 #include "util/GlobalExecutor.h"
 #include "util/HashMap.h"
-#include "util/InputRangeUtils.h"
 #include "util/Iterators.h"
 #include "util/ParallelExecutor.h"
 #include "util/ProgressBar.h"
 #include "util/Synchronized.h"
-#include "util/ThreadSafeQueue.h"
 #include "util/Timer.h"
-#include "util/TypeTraits.h"
 #include "util/UnicodeSupport.h"
 #include "util/Views.h"
 #include "util/blockSort/BoostSortHeaders.h"
-#include "util/joinAlgorithms/JoinAlgorithms.h"
 #include "util/json.h"
-#include "util/views/UniqueBlockView.h"
 
 using std::array;
 using namespace ad_utility::memory_literals;
@@ -141,244 +132,6 @@ std::unique_ptr<AsyncRdfParserBase> IndexImpl::makeRdfParser(
       executor, std::move(files), &encodedIriManager(), parserBufferSize(),
       parserSettings);
 #endif
-}
-
-// Several helper functions for joining the OSP permutation with the patterns.
-namespace {
-// Return an input range of the blocks that are returned by the external sorter
-// to which `sorterPtr` points. Only the subset/permutation specified by the
-// `columnIndices` will be returned for each block.
-template <typename T1, typename T2>
-static auto lazyScanWithPermutedColumns(T1& sorterPtr, T2 columnIndices) {
-  auto setSubset = [columnIndices](auto& idTable) {
-    idTable.setColumnSubset(columnIndices);
-    return std::move(idTable);
-  };
-
-  return ad_utility::CachingTransformInputRange{
-      sorterPtr->template getSortedBlocks<0>(), setSubset};
-}
-
-// Perform a lazy optional block join on the first column of `leftInput` and
-// `rightInput`. The `resultCallback` will be called for each block of resulting
-// rows. Assumes that `leftInput` and `rightInput` have 6 columns in total, so
-// the result will have 5 columns.
-template <typename T1, typename T2, typename F>
-static auto lazyOptionalJoinOnFirstColumn(T1& leftInput, T2& rightInput,
-                                          F resultCallback) {
-  auto projection = [](const auto& row) -> Id { return row[0]; };
-  auto projectionForComparator = [](const auto& rowOrId) -> ConstIdRef {
-    using T = std::decay_t<decltype(rowOrId)>;
-    if constexpr (ad_utility::SimilarTo<T, Id>) {
-      return rowOrId;
-    } else {
-      return rowOrId[0];
-    }
-  };
-  auto comparator = [&projectionForComparator](const auto& l, const auto& r) {
-    return projectionForComparator(l).compareWithoutLocalVocab(
-               projectionForComparator(r)) < 0;
-  };
-
-  // There are 6 columns in the result (4 from the triple + graph ID, as well as
-  // subject patterns of the subject and object).
-  IdTable outputTable{NumColumnsIndexBuilding + 2,
-                      ad_utility::makeUnlimitedAllocator<Id>()};
-  // The first argument is the number of join columns.
-  auto rowAdder = ad_utility::AddCombinedRowToIdTable{
-      1,
-      std::move(outputTable),
-      std::make_shared<ad_utility::CancellationHandle<>>(),
-      true,
-      BUFFER_SIZE_JOIN_PATTERNS_WITH_OSP(),
-      resultCallback};
-
-  ad_utility::zipperJoinForBlocksWithoutUndef(leftInput, rightInput, comparator,
-                                              rowAdder, projection, projection,
-                                              ad_utility::OptionalJoinTag{});
-  rowAdder.flush();
-}
-
-// Return the array {2, 1, 0, 3, 4, 5, ..., numColumns - 1};
-template <size_t numColumns>
-constexpr auto makePermutationFirstThirdSwitched = []() {
-  static_assert(numColumns >= 3);
-  std::array<ColumnIndex, numColumns> permutation{};
-  std::iota(permutation.begin(), permutation.end(), ColumnIndex{0});
-  std::swap(permutation[0], permutation[2]);
-  return permutation;
-};
-// In the pattern column replace UNDEF (which is created by the optional join)
-// by the special `NoPattern` ID and undo the permutation of the columns that
-// was only needed for the join algorithm.
-template <typename T>
-static auto fixBlockAfterPatternJoin(T block) {
-  // The permutation must be the inverse of the original permutation, which just
-  // switches the third column (the object) into the first column (where the
-  // join column is expected by the algorithms).
-  static QL_CONSTEXPR auto permutation =
-      makePermutationFirstThirdSwitched<NumColumnsIndexBuilding + 2>();
-  block.value().setColumnSubset(permutation);
-  ql::ranges::for_each(
-      block.value().getColumn(ADDITIONAL_COLUMN_INDEX_OBJECT_PATTERN),
-      [](IdRef id) {
-        if (id.isUndefined()) {
-          id = Id::makeFromInt(Pattern::NoPattern);
-        }
-      });
-  return std::move(block.value()).template toStatic<0>();
-}
-}  // namespace
-
-// ____________________________________________________________________________
-template <typename InternalTripleSorter>
-std::unique_ptr<ExternalSorter<SortByPSO, NumColumnsIndexBuilding + 2>>
-IndexImpl::buildOspWithPatterns(
-    PatternCreator::TripleSorter sortersFromPatternCreator,
-    InternalTripleSorter& internalTripleSorter) {
-  auto&& [hasPatternPredicateSortedByPSO, secondSorter] =
-      sortersFromPatternCreator;
-  // We need the patterns twice: once for the additional column, and once for
-  // the additional permutation.
-  hasPatternPredicateSortedByPSO->moveResultOnMerge() = false;
-
-  // Lambda that creates and returns a generator that reads the `has-pattern`
-  // relation. Only reads columns 0 and 2 (subject and object pattern), since
-  // column 1 is always the `has-pattern` predicate. The relation is sorted by
-  // PSO, so the result is sorted by subject and then object.
-  //
-  // NOTE: We will iterate over the `hasPatternPredicateSortedByPSO` twice. It
-  // is important that the respective generators are not active at the same
-  // time, otherwise the assertion `!mergeIsActive_.load()` in
-  // `CompressedExternalIdTableSorter::getSortedBlocks` will fail. We therefore
-  // scope the lifetime of this generator inside the `joinWithPatternThread`.
-  // That is, when we are done with the join (which we now explicitly wait
-  // for before starting the second generator, see below), the generator is
-  // destroyed.
-  auto getLazyPatternScan = [&]() {
-    return lazyScanWithPermutedColumns(hasPatternPredicateSortedByPSO,
-                                       std::array<ColumnIndex, 2>{0, 2});
-  };
-
-  // Create a producer-consumer queue with space for up to four `IdTable`s.
-  ad_utility::data_structures::ThreadSafeQueue<IdTable> queue{4};
-
-  // The permutation (2, 1, 0, 3) switches the third column (the object) with
-  // the first column (where the join column is expected by the algorithms).
-  // This permutation is reverted as part of the `fixBlockAfterPatternJoin`
-  // function.
-  auto ospAsBlocksTransformed = lazyScanWithPermutedColumns(
-      secondSorter,
-      makePermutationFirstThirdSwitched<NumColumnsIndexBuilding + 1>());
-
-  // Run the actual join between the OSP permutation and the `has-pattern`
-  // predicate on a background thread. The result will be pushed to the `queue`
-  // so that we can consume it asynchronously.
-  ad_utility::JThread joinWithPatternThread{
-      [&queue, &ospAsBlocksTransformed,
-       lazyPatternScan = getLazyPatternScan()]() mutable {
-        // Setup the callback for the join that will buffer the results and push
-        // them to the queue.
-        IdTable outputBufferTable{NumColumnsIndexBuilding + 2,
-                                  ad_utility::makeUnlimitedAllocator<Id>()};
-        auto pushToQueue = [&, bufferSize =
-                                   BUFFER_SIZE_JOIN_PATTERNS_WITH_OSP().load()](
-                               IdTable& table, LocalVocab&) {
-          if (table.numRows() >= bufferSize) {
-            if (!outputBufferTable.empty()) {
-              queue.push(std::move(outputBufferTable));
-              outputBufferTable.clear();
-            }
-            queue.push(std::move(table));
-          } else {
-            outputBufferTable.insertAtEnd(table);
-            if (outputBufferTable.size() >= bufferSize) {
-              queue.push(std::move(outputBufferTable));
-              outputBufferTable.clear();
-            }
-          }
-          table.clear();
-        };
-
-        lazyOptionalJoinOnFirstColumn(ospAsBlocksTransformed, lazyPatternScan,
-                                      pushToQueue);
-
-        // We still might have some buffered results left, push them to the
-        // queue and then finish the queue.
-        if (!outputBufferTable.empty()) {
-          queue.push(std::move(outputBufferTable));
-          outputBufferTable.clear();
-        }
-        queue.finish();
-      }};
-
-  // Set up a generator that yields blocks with the following columns:
-  // S P O PatternOfS PatternOfO, sorted by OPS.
-  // If an exception occurs in the block that is consuming the blocks yielded
-  // from this generator, we have to explicitly finish the `queue`, otherwise
-  // there will be a deadlock because the threads involved in the queue can
-  // never join.
-  auto get{[&queue]() -> std::optional<IdTableStatic<0>> {
-    if (auto block = queue.pop()) {
-      return fixBlockAfterPatternJoin(std::move(block));
-    }
-    return std::nullopt;
-  }};
-  using namespace ad_utility;
-  auto blockGenerator = InputRangeTypeErased{
-      CallbackOnEndView{InputRangeFromGetCallable{std::move(get)},
-                        [&queue]() noexcept { queue.finish(); }}};
-  // Actually create the permutations.
-  auto thirdSorter =
-      makeSorterPtr<ThirdPermutation, NumColumnsIndexBuilding + 2>("third");
-  createSecondPermutationPair(NumColumnsIndexBuilding + 2,
-                              std::move(blockGenerator), *thirdSorter);
-  joinWithPatternThread.join();
-  secondSorter->clear();
-  // Add the `ql:has-pattern` predicate to the sorter such that it will become
-  // part of the PSO and POS permutation.
-  AD_LOG_INFO << "Adding " << hasPatternPredicateSortedByPSO->size()
-              << " triples to the POS and PSO permutation for "
-                 "the internal `ql:has-pattern` ..."
-              << std::endl;
-  static_assert(NumColumnsIndexBuilding == 4,
-                "When adding additional payload columns, the following code "
-                "has to be changed");
-  Id internalGraph = idOfInternalGraphDuringIndexBuilding_.value();
-  // Note: We are getting the patterns sorted by PSO and then sorting them again
-  // by PSO.
-  // TODO<joka921> Simply get the output unsorted (should be cheaper).
-  for (const auto& row : hasPatternPredicateSortedByPSO->sortedView()) {
-    internalTripleSorter.push(
-        std::array<Id, 4>{row[0], row[1], row[2], internalGraph});
-  }
-  hasPatternPredicateSortedByPSO->clear();
-  return thirdSorter;
-}
-
-// _____________________________________________________________________________
-template <typename InternalTriplePsoSorter>
-std::pair<size_t, size_t> IndexImpl::createInternalPSOandPOS(
-    InternalTriplePsoSorter&& internalTriplesPsoSorter) {
-  auto onDiskBaseBackup = onDiskBase_;
-  auto configurationJsonBackup = configurationJson_;
-  onDiskBase_.append(QLEVER_INTERNAL_INDEX_INFIX);
-
-  BlocksOfTriples internalTriplesUnique = ad_utility::uniqueBlockView(
-      internalTriplesPsoSorter.template getSortedBlocks<0>());
-  createPSOAndPOSImpl(NumColumnsIndexBuilding, std::move(internalTriplesUnique),
-                      false);
-  onDiskBase_ = std::move(onDiskBaseBackup);
-  // The "normal" triples from the "internal" index builder are actually
-  // internal.
-  size_t numTriplesInternal =
-      static_cast<NumNormalAndInternal>(configurationJson_["num-triples"])
-          .normal;
-  size_t numPredicatesInternal =
-      static_cast<NumNormalAndInternal>(configurationJson_["num-predicates"])
-          .normal;
-  configurationJson_ = std::move(configurationJsonBackup);
-  return {numTriplesInternal, numPredicatesInternal};
 }
 
 // _____________________________________________________________________________
@@ -509,103 +262,28 @@ void IndexImpl::createFromFilesAfterPreparation(
   // case any of the permutations fail.
   writeConfiguration();
 
-  auto& firstSorter = *indexBuilderData.sorter_.firstPermutationSorter_;
+  auto statistics =
+      makePermutationsBuilder().build(std::move(indexBuilderData.sorter_));
 
-  size_t numTriplesInternal = 0;
-  size_t numPredicatesInternal = 0;
-
-  // Create the internal PSO and POS permutations. This has to be called AFTER
-  // all triples have been added to the `internalTriplesPso_` sorter, in
-  // particular, after the patterns have been created.
-  auto createInternalPsoAndPosAndSetMetadata = [this, &numTriplesInternal,
-                                                &numPredicatesInternal,
-                                                &indexBuilderData]() {
-    std::tie(numTriplesInternal, numPredicatesInternal) =
-        createInternalPSOandPOS(*indexBuilderData.sorter_.internalTriplesPso_);
-  };
-
-  // The `firstSorter` is type-erased, because it sorts by PSO if only two
-  // permutations are built, and by SPO otherwise (see
-  // `IndexBuilderDataAsFirstPermutationSorter`). The chunkwise writer needs
-  // the concrete sorter, so it is cast back here.
-  if (!buildsAllNonGraphPermutations()) {
-    createInternalPsoAndPosAndSetMetadata();
-    // Only two permutations, no patterns, in this case the `firstSorter` is a
-    // PSO sorter, and `createPSOAndPOS` creates PSO/POS permutations.
-    auto& firstSorterPso =
-        dynamic_cast<ExternalSorter<SortByPSO>&>(firstSorter);
-    // The first sorter may yield duplicate triples, which are removed by the
-    // writer of the first pair of permutations (also below).
-    createPSOAndPOS(NumColumnsIndexBuilding,
-                    ChunkwiseInput{firstSorterPso, RemoveDuplicates::True});
-  } else if (!usePatterns_) {
-    createInternalPsoAndPosAndSetMetadata();
-    // Without patterns, we explicitly have to pass in the next sorters to all
-    // permutation creating functions. All the pairs are written directly from
-    // the chunks of the merge of the respective sorter.
-    auto& firstSorterSpo =
-        dynamic_cast<ExternalSorter<FirstPermutation>&>(firstSorter);
-    auto secondSorter = makeSorter<SecondPermutation>("second");
-    createFirstPermutationPair(
-        NumColumnsIndexBuilding,
-        ChunkwiseInput{firstSorterSpo, RemoveDuplicates::True}, secondSorter);
-    firstSorter.clearUnderlying();
-
-    auto thirdSorter = makeSorter<ThirdPermutation>("third");
-    createSecondPermutationPair(
-        NumColumnsIndexBuilding,
-        ChunkwiseInput{secondSorter, RemoveDuplicates::False}, thirdSorter);
-    secondSorter.clear();
-    createThirdPermutationPair(
-        NumColumnsIndexBuilding,
-        ChunkwiseInput{thirdSorter, RemoveDuplicates::False});
-  } else {
-    // Load all permutations and also load the patterns. In this case the
-    // `createFirstPermutationPair` function returns the next sorter, already
-    // enriched with the patterns of the subjects in the triple.
-    //
-    // NOTE: The pattern creation needs the triples in order, so the first
-    // pair of permutations is written from the sequential (deduplicated)
-    // output of the sorter, and the second pair from the output of the join
-    // with the patterns (see `buildOspWithPatterns`). Only the last pair is
-    // written directly from the chunks of the merge of its sorter.
-    BlocksOfTriples firstSorterWithUnique =
-        ad_utility::uniqueBlockView(firstSorter.getSortedOutput());
-    auto patternOutput = createFirstPermutationPair(
-        NumColumnsIndexBuilding, std::move(firstSorterWithUnique));
-    firstSorter.clearUnderlying();
-    auto thirdSorterPtr =
-        buildOspWithPatterns(std::move(patternOutput.value()),
-                             *indexBuilderData.sorter_.internalTriplesPso_);
-    createInternalPsoAndPosAndSetMetadata();
-    createThirdPermutationPair(
-        NumColumnsIndexBuilding + 2,
-        ChunkwiseInput{*thirdSorterPtr, RemoveDuplicates::False});
+  if (statistics.numSubjects_.has_value()) {
+    configurationJson_["num-subjects"] =
+        NumNormalAndInternal::fromNormal(statistics.numSubjects_.value());
   }
-  setPermutationsInConfiguration(permutationsToBuild());
-
+  if (statistics.numObjects_.has_value()) {
+    configurationJson_["num-objects"] =
+        NumNormalAndInternal::fromNormal(statistics.numObjects_.value());
+  }
+  configurationJson_["num-predicates"] = NumNormalAndInternal{
+      statistics.numPredicates_, statistics.numPredicatesInternal_};
+  configurationJson_["num-triples"] = NumNormalAndInternal{
+      statistics.numTriples_, statistics.numTriplesInternal_};
+  graphNameManager_ = GraphNameManager(std::string(QLEVER_NEW_GRAPH_PREFIX),
+                                       statistics.nextAvailableGraphIndex_);
+  configurationJson_["graphNameManager"] = graphNameManager_;
   configurationJson_[BLANK_NODE_ALLOCATION_START] =
       indexBuilderData.vocabularyMetaData_.getNextBlankNodeIndex();
-
-  addInternalStatisticsToConfiguration(numTriplesInternal,
-                                       numPredicatesInternal);
+  setPermutationsInConfiguration(permutationsToBuild());
   AD_LOG_INFO << "Index build completed" << std::endl;
-}
-
-// _____________________________________________________________________________
-void IndexImpl::addInternalStatisticsToConfiguration(
-    size_t numTriplesInternal, size_t numPredicatesInternal) {
-  // Combine the number of normal triples and predicates with their internal
-  // counterparts.
-  auto numTriples =
-      static_cast<NumNormalAndInternal>(configurationJson_["num-triples"]);
-  auto numPredicates =
-      static_cast<NumNormalAndInternal>(configurationJson_["num-predicates"]);
-  numTriples.internal = numTriplesInternal;
-  numPredicates.internal = numPredicatesInternal;
-  configurationJson_["num-triples"] = numTriples;
-  configurationJson_["num-predicates"] = numPredicates;
-  writeConfiguration();
 }
 
 // _____________________________________________________________________________
@@ -818,37 +496,27 @@ class ConversionOutput {
   // term and then by the graph (see `extractTripleTermOccurrences`). Created
   // when the first occurrence is found.
   using TripleTermOccurrenceSorter =
-      ExternalSorter<SortBySPO, NumColumnsTripleTermOccurrence>;
+      ad_utility::CompressedExternalIdTableSorter<
+          SortBySPO, NumColumnsTripleTermOccurrence>;
   std::unique_ptr<TripleTermOccurrenceSorter> tripleTermOccurrences_;
+  std::string tripleTermSorterFilename_;
   ad_utility::MemorySize sorterMemory_;
+  ad_utility::AllocatorWithLimit<Id> allocator_;
   size_t numTriplesConverted_ = 0;
   ad_utility::ProgressBar progressBar_{numTriplesConverted_,
                                        "Triples converted: "};
 
-  // The sorter for the first permutation. Its type is erased, because its
-  // comparator depends on the subset of permutations that is built and hence
-  // is only known at runtime.
-  static Sorters::SorterPtr makeFirstPermutationSorter(
-      IndexImpl& index, std::string_view permutationName,
-      ad_utility::MemorySize memory) {
-    if (index.buildsAllNonGraphPermutations()) {
-      return index.makeSorterPtr<FirstPermutation>(permutationName, memory);
-    }
-    return index.makeSorterPtr<SortByPSO>(permutationName, memory);
-  }
-
  public:
-  // Create the two sorters. The names have to be unique for one index build
-  // (see `IndexImpl::makeSorter`). Each sorter, including the one for the
-  // RDF 1.2 triple-term occurrences, gets `sorterMemory`.
-  ConversionOutput(IndexImpl& index, std::string_view firstPermutationName,
-                   std::string_view internalTriplesName,
-                   ad_utility::MemorySize sorterMemory)
-      : sorters_{makeFirstPermutationSorter(index, firstPermutationName,
-                                            sorterMemory),
-                 index.makeSorterPtr<SortByPSO, NumColumnsIndexBuilding>(
-                     internalTriplesName, sorterMemory)},
-        sorterMemory_{sorterMemory} {}
+  // Take the two `sorters` (see `PermutationsBuilder::makeInputSorters`). The
+  // sorter for the RDF 1.2 triple-term occurrences is created on demand with
+  // the given `tripleTermSorterFilename`, `sorterMemory`, and `allocator`.
+  ConversionOutput(Sorters sorters, std::string tripleTermSorterFilename,
+                   ad_utility::MemorySize sorterMemory,
+                   ad_utility::AllocatorWithLimit<Id> allocator)
+      : sorters_{std::move(sorters)},
+        tripleTermSorterFilename_{std::move(tripleTermSorterFilename)},
+        sorterMemory_{sorterMemory},
+        allocator_{std::move(allocator)} {}
 
   // Push a block of normal `triples` and a block of `internalTriples` to their
   // respective sorters and report the progress. Both blocks are views, because
@@ -865,15 +533,13 @@ class ConversionOutput {
 
   // Push the RDF 1.2 triple-term `occurrences` of one partial vocabulary (see
   // `extractTripleTermOccurrences`) to the occurrence sorter.
-  void pushTripleTermOccurrences(IndexImpl& index,
-                                 const TripleTermOccurrences& occurrences) {
+  void pushTripleTermOccurrences(const TripleTermOccurrences& occurrences) {
     if (occurrences.empty()) {
       return;
     }
     if (!tripleTermOccurrences_) {
-      tripleTermOccurrences_ =
-          index.makeSorterPtr<SortBySPO, NumColumnsTripleTermOccurrence>(
-              "triple-term-occurrences", sorterMemory_);
+      tripleTermOccurrences_ = std::make_unique<TripleTermOccurrenceSorter>(
+          tripleTermSorterFilename_, sorterMemory_, allocator_);
     }
     tripleTermOccurrences_->pushBlock(occurrences.asStaticView<0>());
   }
@@ -1009,9 +675,12 @@ auto IndexImpl::convertPartialToGlobalIds(
   // objects, their occurrence sorter gets an equal share.
   size_t numSorters = NUM_EXTERNAL_SORTERS_AT_SAME_TIME +
                       (data.numTripleTermOccurrences_ > 0 ? 1 : 0);
+  auto sorterMemory = memoryLimitIndexBuilding() / numSorters;
+  auto permutationsBuilder = makePermutationsBuilder();
   ad_utility::Synchronized<ConversionOutput> output{
-      *this, "first", "internalTriples",
-      memoryLimitIndexBuilding() / numSorters};
+      permutationsBuilder.makeInputSorters(sorterMemory),
+      permutationsBuilder.sorterFilename("triple-term-occurrences"),
+      sorterMemory, allocator()};
 
   // Convert the triples that were mapped using the partial vocabulary with
   // index `partialVocabIdx` and push them to the sorters. The partial
@@ -1053,7 +722,7 @@ auto IndexImpl::convertPartialToGlobalIds(
     size_t numNormalTriples =
         numRowsWithoutTripleTermOccurrences - numInternalTriples;
     auto lock = output.wlock();
-    lock->pushTripleTermOccurrences(*this, tripleTermOccurrences);
+    lock->pushTripleTermOccurrences(tripleTermOccurrences);
     lock->push(triples.subView(numInternalTriples, numNormalTriples),
                triples.subView(0, numInternalTriples));
   };
@@ -1111,234 +780,25 @@ auto IndexImpl::convertPartialToGlobalIds(
 }
 
 // _____________________________________________________________________________
-
-namespace {
-// Lift a callback that works on single elements to a callback that works on
-// blocks.
-template <typename Callback>
-auto liftCallback(Callback callback) {
-  return [callback = std::move(callback)](const auto& block) mutable {
-    ql::ranges::for_each(block, callback);
-  };
-}
-
-// A callback for `IndexImpl::createPermutationPairImpl` that pushes each block
-// of the input to the external sorter for the next pair of permutations, see
-// `pushToNextSorter` below.
-//
-// NOTE: This struct only holds a reference, so `std::reference_wrapper` could
-// be used instead. It is used as a tag for the overload resolution of the
-// callbacks (see `toSequentialBlockCallback` and `toConcurrentBlockCallback`),
-// which we want to be explicitly visible.
-template <typename Sorter>
-struct PushToNextSorter {
-  Sorter& sorter_;
-};
-
-// Return a `PushToNextSorter` for the `sorter`.
-template <typename Sorter>
-PushToNextSorter<Sorter> pushToNextSorter(Sorter& sorter) {
-  return {sorter};
-}
-
-// Turn one of the callbacks of `IndexImpl::createPermutationPairImpl` into a
-// callback for the classical sequential writer, see
-// `CompressedRelationWriter::createPermutationPair`.
-template <typename Callback>
-std::function<void(const IdTableStatic<0>&)> toSequentialBlockCallback(
-    Callback callback) {
-  if constexpr (ad_utility::isInstantiation<Callback, PushToNextSorter>) {
-    // Pushing a complete block into an external sorter is much more efficient
-    // than pushing its rows one by one, because the `IdTable`s are stored
-    // column-based.
-    return callback.sorter_.makePushBlockCallback();
-  } else {
-    return callback;
-  }
-}
-
-// Turn one of the callbacks of `IndexImpl::createPermutationPairImpl` into a
-// callback for the chunkwise writer, see
-// `chunkwisePermutationWriter::ConcurrentBlockCallback`.
-template <typename Callback>
-chunkwisePermutationWriter::ConcurrentBlockCallback toConcurrentBlockCallback(
-    Callback callback) {
-  if constexpr (ad_utility::isInstantiation<Callback, PushToNextSorter>) {
-    return callback.sorter_.makeAsyncPushBlockCallback();
-  } else {
-    return chunkwisePermutationWriter::toConcurrentBlockCallback(
-        std::move(callback));
-  }
-}
-
-// Return the blocks of the `input` as a sequential range, with the duplicates
-// removed if `removeDuplicates_` is `RemoveDuplicates::True`.
-template <typename Sorter>
-IndexImpl::BlocksOfTriples toSequentialInput(
-    const IndexImpl::ChunkwiseInput<Sorter>& input) {
-  IndexImpl::BlocksOfTriples blocks =
-      input.sorter_.template getSortedBlocks<0>();
-  if (input.removeDuplicates_ == IndexImpl::RemoveDuplicates::True) {
-    blocks = ad_utility::uniqueBlockView(std::move(blocks));
-  }
-  return blocks;
-}
-
-// Raise the `maximum` atomically to the `value` if it is smaller.
-inline void atomicMax(std::atomic<uint64_t>& maximum, uint64_t value) {
-  uint64_t current = maximum.load();
-  while (current < value && !maximum.compare_exchange_weak(current, value)) {
-  }
-}
-}  // namespace
-
-// _____________________________________________________________________________
-std::string IndexImpl::getFilenameForPermutation(const Permutation& permutation,
-                                                 bool internal) const {
-  return absl::StrCat(onDiskBase_, internal ? QLEVER_INTERNAL_INDEX_INFIX : "",
-                      ".index", permutation.fileSuffix());
+IndexPermutationWriter::Config IndexImpl::permutationWriterConfig() const {
+  return {onDiskBase_, getKbName(), rowsPerBlock_,
+          memoryLimitIndexBuilding() / NUM_EXTERNAL_SORTERS_AT_SAME_TIME};
 }
 
 // _____________________________________________________________________________
-CompressedRelationWriter::WriterAndCallback IndexImpl::getWriterAndCallback(
-    IndexMetaData& metaData, size_t numColumns, const std::string& fileName,
-    qlever::Executor executor) const {
-  auto writer = std::make_unique<CompressedRelationWriter>(
-      numColumns, ad_utility::File(fileName, "w"), rowsPerBlock_,
-      std::move(executor));
-
-  auto callback =
-      liftCallback([&metaData](const auto& md) { metaData.add(md); });
-  return {std::move(writer), std::move(callback)};
-}
-
-// _____________________________________________________________________________
-template <typename T, typename... Callbacks>
-std::tuple<size_t, IndexMetaData, IndexMetaData>
-IndexImpl::createPermutationPairImpl(size_t numColumns,
-                                     const std::string& fileName1,
-                                     const std::string& fileName2,
-                                     T&& sortedTriples,
-                                     Permutation::KeyOrder permutation,
-                                     qlever::Executor executor,
-                                     Callbacks&&... callbacks) {
-  constexpr bool isChunkwise =
-      ad_utility::isInstantiation<std::decay_t<T>, ChunkwiseInput>;
-  static_assert(isChunkwise ||
-                std::is_same_v<std::decay_t<T>, BlocksOfTriples>);
-#ifdef QLEVER_REDUCED_FEATURE_SET_FOR_CPP17
-  // There is no chunkwise writer in this mode (see
-  // `chunkwisePermutationWriter::createPermutationPair`), so the sorted blocks
-  // are consumed sequentially by the classical writer.
-  if constexpr (isChunkwise) {
-    return createPermutationPairImpl(
-        numColumns, fileName1, fileName2, toSequentialInput(sortedTriples),
-        permutation, std::move(executor), AD_FWD(callbacks)...);
+PermutationsBuilder IndexImpl::makePermutationsBuilder() const {
+  std::optional<PermutationsBuilder::PatternSettings> patterns;
+  if (usePatterns_) {
+    patterns = PermutationsBuilder::PatternSettings{
+        getPatternFilename(), idOfHasPatternDuringIndexBuilding_.value(),
+        idOfInternalGraphDuringIndexBuilding_.value()};
   }
-#endif
-  IndexMetaData metaData1;
-  auto writerAndCallback1 =
-      getWriterAndCallback(metaData1, numColumns, fileName1, executor);
-  IndexMetaData metaData2;
-  auto writerAndCallback2 = getWriterAndCallback(
-      metaData2, numColumns, fileName2, std::move(executor));
-
-  auto writePermutations = [&]() {
-    if constexpr (isChunkwise) {
-      // The input is a sorter whose chunks are written directly, see
-      // `ChunkwiseInput`. The callbacks are invoked concurrently.
-      //
-      // NOTE: The callbacks are move-only, so they cannot be passed via an
-      // `std::initializer_list`.
-      std::vector<chunkwisePermutationWriter::ConcurrentBlockCallback>
-          concurrentCallbacks;
-      (concurrentCallbacks.push_back(
-           toConcurrentBlockCallback(AD_FWD(callbacks))),
-       ...);
-      chunkwisePermutationWriter::Options options;
-      options.removeDuplicates_ =
-          sortedTriples.removeDuplicates_ == RemoveDuplicates::True;
-      // The twin sorters of the chunks share the memory of the sorter that is
-      // being consumed, and the consolidation of the boundary relations (which
-      // runs while the chunks are suspended) may use all of it, see
-      // `CHUNKWISE_WRITER_MIN_TWIN_SORTER_MEMORY_PER_CHUNK`.
-      const auto sorterMemory =
-          memoryLimitIndexBuilding() / NUM_EXTERNAL_SORTERS_AT_SAME_TIME;
-      options.twinSorterMemoryPerChunk_ =
-          std::clamp(sorterMemory / ad_utility::globalExecutorNumThreads(),
-                     CHUNKWISE_WRITER_MIN_TWIN_SORTER_MEMORY_PER_CHUNK,
-                     CHUNKWISE_WRITER_MAX_TWIN_SORTER_MEMORY_PER_CHUNK);
-      options.boundaryTwinMergeMemory_ = sorterMemory;
-      return chunkwisePermutationWriter::createPermutationPair(
-          fileName1, std::move(writerAndCallback1),
-          std::move(writerAndCallback2), sortedTriples.sorter_, permutation,
-          std::move(concurrentCallbacks), options);
-    } else {
-      std::vector<std::function<void(const IdTableStatic<0>&)>>
-          sequentialCallbacks{toSequentialBlockCallback(AD_FWD(callbacks))...};
-      return CompressedRelationWriter::createPermutationPair(
-          fileName1, std::move(writerAndCallback1),
-          std::move(writerAndCallback2), AD_FWD(sortedTriples), permutation,
-          sequentialCallbacks);
-    }
-  };
-  auto [numDistinctCol0, blockData1, blockData2] = writePermutations();
-  metaData1.blockData() = std::move(blockData1);
-  metaData2.blockData() = std::move(blockData2);
-
-  return {numDistinctCol0, std::move(metaData1), std::move(metaData2)};
-}
-
-// _____________________________________________________________________________
-std::tuple<size_t, IndexMetaData> IndexImpl::createPermutationImpl(
-    size_t numColumns, const std::string& fileName,
-    ad_utility::InputRangeTypeErased<IdTableStatic<0>> sortedTriples,
-    qlever::Executor executor) {
-  IndexMetaData metaData;
-  auto writerAndCallback =
-      getWriterAndCallback(metaData, numColumns, fileName, std::move(executor));
-
-  // We can always supply the tables with the correct permutation. No need to
-  // re-order everything.
-  auto [numDistinctCol0, blockData] =
-      CompressedRelationWriter::createPermutation(std::move(writerAndCallback),
-                                                  std::move(sortedTriples),
-                                                  {0, 1, 2, 3}, {});
-  metaData.blockData() = std::move(blockData);
-
-  return {numDistinctCol0, std::move(metaData)};
-}
-
-// ________________________________________________________________________
-template <typename T, typename... Callbacks>
-std::tuple<size_t, IndexMetaData, IndexMetaData> IndexImpl::createPermutations(
-    size_t numColumns, T&& sortedTriples, const Permutation& p1,
-    const Permutation& p2, Callbacks&&... callbacks) {
-  AD_LOG_INFO << "Creating permutations " << p1.readableName() << " and "
-              << p2.readableName() << " ..." << std::endl;
-  auto metaData = createPermutationPairImpl(
-      numColumns, getFilenameForPermutation(p1, false),
-      getFilenameForPermutation(p2, false), AD_FWD(sortedTriples),
-      p1.keyOrder(), ad_utility::globalExecutor(), AD_FWD(callbacks)...);
-
-  auto& [numDistinctCol0, meta1, meta2] = metaData;
-  meta1.calculateStatistics(numDistinctCol0);
-  meta2.calculateStatistics(numDistinctCol0);
-  AD_LOG_INFO << "Statistics for " << p1.readableName() << ": "
-              << meta1.statistics() << std::endl;
-  AD_LOG_INFO << "Statistics for " << p2.readableName() << ": "
-              << meta2.statistics() << std::endl;
-
-  return metaData;
-}
-
-// _____________________________________________________________________________
-void IndexImpl::writeMetaData(IndexMetaData& metaData,
-                              const std::string& filename) const {
-  metaData.setName(getKbName());
-  ad_utility::File f(filename, "r+");
-  ad_utility::File metaFile(filename + META_FILE_SUFFIX, "w");
-  metaData.appendToFile(f, metaFile);
+  auto newGraphPrefixIndex =
+      encodedIriManager_->getIndexOfPrefix(QLEVER_NEW_GRAPH_PREFIX);
+  AD_CORRECTNESS_CHECK(newGraphPrefixIndex.has_value());
+  return PermutationsBuilder{{permutationWriterConfig(), allocator_,
+                              permutationsToBuild(), std::move(patterns),
+                              newGraphPrefixIndex.value()}};
 }
 
 // _____________________________________________________________________________
@@ -1346,65 +806,28 @@ std::pair<size_t, IndexMetaData> IndexImpl::createPermutationWithoutMetadata(
     size_t numColumns,
     ad_utility::InputRangeTypeErased<IdTableStatic<0>> sortedTriples,
     const Permutation& permutation, bool internal, qlever::Executor executor) {
-  AD_LOG_INFO << "Creating permutation " << permutation.readableName() << " ..."
-              << std::endl;
-  std::string fileName = getFilenameForPermutation(permutation, internal);
-  auto metaData = createPermutationImpl(
-      numColumns, fileName, std::move(sortedTriples), std::move(executor));
-
-  auto& [numDistinctCol0, meta] = metaData;
-  meta.calculateStatistics(numDistinctCol0);
-  AD_LOG_INFO << "Statistics for " << permutation.readableName() << ": "
-              << meta.statistics() << std::endl;
-
-  return std::make_pair(numDistinctCol0, std::move(meta));
+  return IndexPermutationWriter{permutationWriterConfig()}
+      .writePermutationWithoutMetaData(numColumns, std::move(sortedTriples),
+                                       permutation.permutation(), internal,
+                                       std::move(executor));
 }
 
 // _____________________________________________________________________________
 void IndexImpl::finalizePermutation(IndexMetaData& meta,
                                     const Permutation& permutation,
                                     bool internal) const {
-  std::string fileName = getFilenameForPermutation(permutation, internal);
-
-  writeMetaData(meta, fileName);
-}
-
-// ________________________________________________________________________
-template <typename SortedTriplesType, typename... CallbackTypes>
-size_t IndexImpl::createPermutationPair(size_t numColumns,
-                                        SortedTriplesType&& sortedTriples,
-                                        const Permutation& p1,
-                                        const Permutation& p2,
-                                        CallbackTypes&&... callbacks) {
-  auto [numDistinctC0, metaData1, metaData2] = createPermutations(
-      numColumns, AD_FWD(sortedTriples), p1, p2, AD_FWD(callbacks)...);
-  AD_LOG_DEBUG << "Writing meta data for " << p1.readableName() << " and "
-               << p2.readableName() << " ..." << std::endl;
-  writeMetaData(metaData1, getFilenameForPermutation(p1, false));
-  writeMetaData(metaData2, getFilenameForPermutation(p2, false));
-  return numDistinctC0;
+  IndexPermutationWriter{permutationWriterConfig()}.writeMetaData(
+      meta, permutation.permutation(), internal);
 }
 
 // _____________________________________________________________________________
-void IndexImpl::createPermutationWithoutTwin(size_t numColumns,
-                                             BlocksOfTriples sortedTriples,
-                                             const Permutation& permutation,
-                                             qlever::Executor executor) {
-  AD_LOG_INFO << "Creating permutation " << permutation.readableName() << " ..."
-              << std::endl;
-  auto fileName = getFilenameForPermutation(permutation, false);
-  auto twinFileName = absl::StrCat(fileName, ".twin-tmp");
-  absl::Cleanup deleteTwin = [&twinFileName]() {
-    ad_utility::deleteFile(twinFileName, false);
-  };
-  // The `sortedTriples` are already in the column order of the `permutation`.
-  auto [numDistinctCol0, metaData, twinMetaData] = createPermutationPairImpl(
-      numColumns, fileName, twinFileName, std::move(sortedTriples),
-      qlever::KeyOrder{0, 1, 2, 3}, std::move(executor));
-  metaData.calculateStatistics(numDistinctCol0);
-  AD_LOG_INFO << "Statistics for " << permutation.readableName() << ": "
-              << metaData.statistics() << std::endl;
-  writeMetaData(metaData, fileName);
+void IndexImpl::createPermutationWithoutTwin(
+    size_t numColumns,
+    ad_utility::InputRangeTypeErased<IdTableStatic<0>> sortedTriples,
+    const Permutation& permutation, qlever::Executor executor) {
+  IndexPermutationWriter{permutationWriterConfig()}.writePermutationWithoutTwin(
+      numColumns, std::move(sortedTriples), permutation.permutation(),
+      std::move(executor));
 }
 
 // _____________________________________________________________________________
@@ -2700,164 +2123,6 @@ void IndexImpl::deleteTemporaryFile(const std::string& path) {
 // _____________________________________________________________________________
 std::string IndexImpl::getPatternFilename() const {
   return absl::StrCat(onDiskBase_, PATTERNS_FILE_SUFFIX);
-}
-
-// _____________________________________________________________________________
-CPP_template_def(typename Input, typename... NextSorter)(
-    requires(sizeof...(NextSorter) <= 1))
-void IndexImpl::createPSOAndPOSImpl(size_t numColumns, Input sortedTriples,
-                                    bool doWriteConfiguration,
-                                    NextSorter&... nextSorter) {
-  // NOTE: For a `ChunkwiseInput` the callbacks are invoked concurrently, hence
-  // the atomics (which are only accessed once per block).
-  std::atomic<size_t> numTriples = 0;
-  auto countTriples = [&numTriples](const IdTableStatic<0>& block) {
-    numTriples.fetch_add(block.numRows());
-  };
-  std::atomic<uint64_t> nextAvailableIndex = 1;
-  auto newGraphPrefixIdx = [this]() {
-    auto prefix = encodedIriManager_->getIndexOfPrefix(QLEVER_NEW_GRAPH_PREFIX);
-    AD_CORRECTNESS_CHECK(prefix.has_value());
-    return std::move(prefix).value();
-  }();
-  auto determineNextAvailableInternalGraph =
-      [&nextAvailableIndex, newGraphPrefixIdx](const auto& triple) mutable {
-        const auto& graph = triple[3];
-        if (graph.getDatatype() != Datatype::EncodedVal) {
-          return;
-        }
-        // NOTE: The payload may only be decoded after the prefix has been
-        // checked, because the payload of a general pattern is not a single
-        // decimal number (see `EncodedIriManager`).
-        auto [prefix, payload] =
-            EncodedIriManager::splitIntoPrefixIdxAndPayload(graph);
-        if (prefix != newGraphPrefixIdx) {
-          return;
-        }
-        atomicMax(nextAvailableIndex,
-                  EncodedIriManager::decodeDecimalFrom64Bit(payload) + 1);
-      };
-  size_t numPredicates =
-      createPermutationPair(numColumns, std::move(sortedTriples), *pso_, *pos_,
-                            pushToNextSorter(nextSorter)..., countTriples,
-                            liftCallback(determineNextAvailableInternalGraph));
-  configurationJson_["num-predicates"] =
-      NumNormalAndInternal::fromNormal(numPredicates);
-  configurationJson_["num-triples"] =
-      NumNormalAndInternal::fromNormal(numTriples.load());
-  graphNameManager_ = GraphNameManager(std::string(QLEVER_NEW_GRAPH_PREFIX),
-                                       nextAvailableIndex.load());
-  configurationJson_["graphNameManager"] = graphNameManager_;
-  if (doWriteConfiguration) {
-    writeConfiguration();
-  }
-}
-
-// _____________________________________________________________________________
-CPP_template_def(typename Input, typename... NextSorter)(
-    requires(sizeof...(NextSorter) <= 1))
-void IndexImpl::createPSOAndPOS(size_t numColumns, Input sortedTriples,
-                                NextSorter&... nextSorter) {
-  createPSOAndPOSImpl(numColumns, std::move(sortedTriples), true,
-                      nextSorter...);
-}
-
-// _____________________________________________________________________________
-CPP_template_def(typename Input, typename... NextSorter)(
-    requires(sizeof...(NextSorter) <= 1))
-std::optional<PatternCreator::TripleSorter> IndexImpl::createSPOAndSOP(
-    size_t numColumns, Input sortedTriples, NextSorter&... nextSorter) {
-  std::optional<PatternCreator::TripleSorter> result;
-  if (usePatterns_) {
-    // The pattern creation needs the triples in order.
-    AD_CORRECTNESS_CHECK(
-        (!ad_utility::isInstantiation<Input, ChunkwiseInput>),
-        "The patterns can't be built while the SPO and SOP permutations are "
-        "written chunkwise");
-    // We will return the next sorter.
-    AD_CORRECTNESS_CHECK(sizeof...(nextSorter) == 0);
-    // For now (especially for testing) We build the new pattern format as well
-    // as the old one to see that they match.
-    PatternCreator patternCreator{
-        getPatternFilename(), idOfHasPatternDuringIndexBuilding_.value(),
-        memoryLimitIndexBuilding() / NUM_EXTERNAL_SORTERS_AT_SAME_TIME};
-    auto pushTriplesToPatterns =
-        [&patternCreator](const IdTableStatic<0>& block) {
-          static_assert(NumColumnsIndexBuilding == 4,
-                        "this place probably has to be changed when additional "
-                        "payload columns are added");
-          for (const auto& triple : block) {
-            auto tripleArr =
-                std::array<Id, 4>{triple[0], triple[1], triple[2], triple[3]};
-            patternCreator.processTriple(tripleArr);
-          }
-        };
-    size_t numSubjects =
-        createPermutationPair(numColumns, std::move(sortedTriples), *spo_,
-                              *sop_, pushTriplesToPatterns);
-    patternCreator.finish();
-    configurationJson_["num-subjects"] =
-        NumNormalAndInternal::fromNormal(numSubjects);
-    writeConfiguration();
-    result = std::move(patternCreator).getTripleSorter();
-  } else {
-    AD_CORRECTNESS_CHECK(sizeof...(nextSorter) == 1);
-    size_t numSubjects =
-        createPermutationPair(numColumns, std::move(sortedTriples), *spo_,
-                              *sop_, pushToNextSorter(nextSorter)...);
-    configurationJson_["num-subjects"] =
-        NumNormalAndInternal::fromNormal(numSubjects);
-    writeConfiguration();
-  }
-  return result;
-}
-
-// _____________________________________________________________________________
-CPP_template_def(typename Input, typename... NextSorter)(
-    requires(sizeof...(NextSorter) <= 1))
-void IndexImpl::createOSPAndOPS(size_t numColumns, Input sortedTriples,
-                                NextSorter&... nextSorter) {
-  // For the last pair of permutations we don't need a next sorter, so we
-  // have no fourth argument.
-  size_t numObjects =
-      createPermutationPair(numColumns, std::move(sortedTriples), *osp_, *ops_,
-                            pushToNextSorter(nextSorter)...);
-  configurationJson_["num-objects"] =
-      NumNormalAndInternal::fromNormal(numObjects);
-  writeConfiguration();
-}
-
-// _____________________________________________________________________________
-template <typename Comparator, size_t I, bool returnPtr>
-auto IndexImpl::makeSorterImpl(
-    std::string_view permutationName,
-    std::optional<ad_utility::MemorySize> memory) const {
-  using Sorter = ExternalSorter<Comparator, I>;
-  auto apply = [](auto&&... args) {
-    if constexpr (returnPtr) {
-      return std::make_unique<Sorter>(AD_FWD(args)...);
-    } else {
-      return Sorter{AD_FWD(args)...};
-    }
-  };
-  return apply(absl::StrCat(onDiskBase_, ".", permutationName, "-sorter.dat"),
-               memory.value_or(memoryLimitIndexBuilding() /
-                               NUM_EXTERNAL_SORTERS_AT_SAME_TIME),
-               allocator_);
-}
-
-// _____________________________________________________________________________
-template <typename Comparator, size_t I>
-ExternalSorter<Comparator, I> IndexImpl::makeSorter(
-    std::string_view permutationName) const {
-  return makeSorterImpl<Comparator, I, false>(permutationName);
-}
-// _____________________________________________________________________________
-template <typename Comparator, size_t I>
-std::unique_ptr<ExternalSorter<Comparator, I>> IndexImpl::makeSorterPtr(
-    std::string_view permutationName,
-    std::optional<ad_utility::MemorySize> memory) const {
-  return makeSorterImpl<Comparator, I, true>(permutationName, memory);
 }
 
 // _____________________________________________________________________________
