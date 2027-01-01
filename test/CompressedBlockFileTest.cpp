@@ -16,6 +16,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <range/v3/view/cartesian_product.hpp>
 #include <string>
 #include <vector>
@@ -298,6 +299,28 @@ TEST(CompressedBlockFile, clearTruncatesAndAllowsReuse) {
               secondBlock.compressedSize_ + thirdBlock.compressedSize_);
   }
   EXPECT_FALSE(ql::filesystem::exists(filename));
+}
+
+// Test that files which are created with the same `ThreadLocalZstdContext`
+// share it, and that each of them still stores and reads its own blocks.
+TEST(CompressedBlockFile, filesShareTheGivenZstdContext) {
+  auto context = std::make_shared<const ad_utility::ThreadLocalZstdContext>();
+  std::string filename = gtestCurrentTestName();
+
+  // Two files with the same context, which hold it together with `context`.
+  CompressedBlockFile file1{absl::StrCat(filename, ".1"),
+                            ad_utility::ZSTD_DEFAULT_LEVEL, context};
+  CompressedBlockFile file2{absl::StrCat(filename, ".2"),
+                            ad_utility::ZSTD_DEFAULT_LEVEL, context};
+  EXPECT_EQ(context.use_count(), 3);
+
+  // Blocks that are appended alternately come back unchanged from each file.
+  auto bytes1 = makeBytes(100'000, 1);
+  auto bytes2 = makeBytes(50'000, 2);
+  auto metadata1 = file1.appendBlock(bytes1.data(), bytes1.size());
+  auto metadata2 = file2.appendBlock(bytes2.data(), bytes2.size());
+  EXPECT_EQ(readBytes(file1, metadata1), bytes1);
+  EXPECT_EQ(readBytes(file2, metadata2), bytes2);
 }
 
 // _____________________________________________________________________________
