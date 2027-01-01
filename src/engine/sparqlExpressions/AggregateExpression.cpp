@@ -144,6 +144,9 @@ template <typename AggregateOperation, typename FinalOperation>
 ExpressionResult
 AggregateExpression<AggregateOperation, FinalOperation>::evaluate(
     EvaluationContext* context) const {
+  if (auto result = context->getPrecomputedResult(this)) {
+    return std::move(result).value();
+  }
   auto childResult = _child->evaluate(context);
 
   return std::visit(

@@ -113,10 +113,10 @@ ExpressionResult PrefixMatchExpression::evaluate(
           // `VariableExpression`, so the result is a single `ValueId`.
           if constexpr (ad_utility::isSimilar<T, ValueId>) {
             return matchesPrefix(childResult);
-            // Hash-map based or lazy GROUP BY implementations can lead to the
-            // child being replaced by `sparqlExpression::VectorIdExpression`.
-            // In this case, we have to apply the prefix check to each value in
-            // the vector.
+            // Hash-map based or lazy GROUP BY implementations precompute the
+            // values of the grouped variables for several groups at once (see
+            // `EvaluationContext::precomputedResults_`). In this case, we have
+            // to apply the prefix check to each value in the vector.
           } else if constexpr (ad_utility::isSimilar<
                                    T, VectorWithMemoryLimit<ValueId>>) {
             VectorWithMemoryLimit<Id> result{context->_allocator};

@@ -36,6 +36,9 @@ class ExistsExpression : public SparqlExpression {
   // To evaluate, just return the variable of the column computed by the
   // `ExistsJoin`.
   ExpressionResult evaluate(EvaluationContext* context) const override {
+    if (auto result = context->getPrecomputedResult(this)) {
+      return std::move(result).value();
+    }
     auto column = context->getColumnIndexForVariable(variable_);
     AD_CONTRACT_CHECK(column.has_value(),
                       "The internal exists variable does not exist.");

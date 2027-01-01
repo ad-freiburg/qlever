@@ -173,6 +173,11 @@ class SparqlExpressionPimpl {
   std::vector<SparqlExpression*> getExistsExpressions();
 
  private:
+  // Share ownership of an existing expression without modifying it (in
+  // particular, keep its descriptor).
+  explicit SparqlExpressionPimpl(std::shared_ptr<SparqlExpression> pimpl)
+      : _pimpl{std::move(pimpl)} {}
+
   // TODO<joka921> Why can't this be a unique_ptr.
   std::shared_ptr<SparqlExpression> _pimpl;
 };

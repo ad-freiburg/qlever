@@ -262,10 +262,10 @@ class GroupByImpl : public Operation {
   // Stores information required for substitution of an expression in an
   // expression tree.
   struct ParentAndChildIndex {
-    sparqlExpression::SparqlExpression* parent_;
+    const sparqlExpression::SparqlExpression* parent_;
     size_t nThChild_;
 
-    ParentAndChildIndex(sparqlExpression::SparqlExpression* parent,
+    ParentAndChildIndex(const sparqlExpression::SparqlExpression* parent,
                         size_t nThChild)
         : parent_{parent}, nThChild_{nThChild} {
       AD_CONTRACT_CHECK(parent != nullptr);
@@ -293,7 +293,7 @@ class GroupByImpl : public Operation {
   // as the alias containing it.
   struct HashMapAggregateInformation {
     // The expression of this aggregate.
-    sparqlExpression::SparqlExpression* expr_;
+    const sparqlExpression::SparqlExpression* expr_;
     // The index in the vector of `HashMapAggregationData` where results of this
     // aggregate are stored.
     size_t aggregateDataIndex_;
@@ -304,8 +304,8 @@ class GroupByImpl : public Operation {
     HashMapAggregateTypeWithData aggregateType_;
 
     HashMapAggregateInformation(
-        sparqlExpression::SparqlExpression* expr, size_t aggregateDataIndex,
-        HashMapAggregateTypeWithData aggregateType,
+        const sparqlExpression::SparqlExpression* expr,
+        size_t aggregateDataIndex, HashMapAggregateTypeWithData aggregateType,
         std::optional<ParentAndChildIndex> parentAndIndex = std::nullopt)
         : expr_{expr},
           aggregateDataIndex_{aggregateDataIndex},
@@ -472,14 +472,13 @@ class GroupByImpl : public Operation {
       const Allocator& allocator);
 
   // Helper function of `evaluateAlias`.
-  // 1. In the Expressions for the aliases of this GROUP BY, replace all
-  //    aggregates and all occurrences of the grouped variables values that have
-  //    been precomputed.
-  // 2. Evaluate the (partially substituted) expressions using the
-  //    `evaluationContext`, to get the final values of the aliases and store
-  //    them in the `result`.
-  // 3. Undo the substitution, s.t. we can reuse the expressions for additional
-  //    blocks of values etc.
+  // 1. Store the precomputed values of all aggregates and of all occurrences of
+  //    the grouped variables in the `evaluationContext`. The expressions of the
+  //    aliases themselves are not modified.
+  // 2. Evaluate the expression of the `alias` using the `evaluationContext`, to
+  //    get its final values and store them in the `result`.
+  // 3. Remove the precomputed values from the `evaluationContext`, s.t. it can
+  //    be reused for additional blocks of values etc.
   //
   // Basically, perform the fallback case if no faster approach can be chosen
   // instead.
@@ -541,38 +540,39 @@ class GroupByImpl : public Operation {
       sparqlExpression::EvaluationContext& evaluationContext,
       IdTable* resultTable, LocalVocab* localVocab, size_t outCol);
 
-  // Substitute the group values for all occurrences of a group variable. Return
-  // a vector of the replaced `SparqlExpression`s to potentially put them pack
-  // afterwards.
-  static std::vector<std::unique_ptr<sparqlExpression::SparqlExpression>>
-  substituteGroupVariable(const std::vector<ParentAndChildIndex>& occurrences,
-                          IdTable* resultTable, size_t beginIndex, size_t count,
-                          size_t columnIndex, const Allocator& allocator);
+  // For all `occurrences` of a grouped variable, store the values of the groups
+  // `[beginIndex, beginIndex + count)` in the `precomputedResults_` of the
+  // `evaluationContext`.
+  static void precomputeGroupVariable(
+      const std::vector<ParentAndChildIndex>& occurrences, IdTable* resultTable,
+      size_t beginIndex, size_t count, size_t columnIndex,
+      const Allocator& allocator,
+      sparqlExpression::EvaluationContext& evaluationContext);
 
-  // Substitute the results for all aggregates in `info`. The values of the
-  // grouped variable should be at column 0 in `groupValues`. Return a vector of
-  // the replaced `SparqlExpression`s to potentially put them pack afterwards.
+  // Store the results of all aggregates in `info` in the `precomputedResults_`
+  // of the `evaluationContext`. The values of the grouped variables should be
+  // in the first columns of the `resultTable`.
   template <size_t NUM_GROUP_COLUMNS>
-  std::
-      vector<std::unique_ptr<sparqlExpression::SparqlExpression>> static substituteAllAggregates(
-          std::vector<HashMapAggregateInformation>& info, size_t beginIndex,
-          size_t endIndex,
-          const HashMapAggregationData<NUM_GROUP_COLUMNS>& aggregationData,
-          IdTable* resultTable, const LocalVocabContext& context,
-          LocalVocab* localVocab, const Allocator& allocator);
+  static void precomputeAllAggregates(
+      std::vector<HashMapAggregateInformation>& info, size_t beginIndex,
+      size_t endIndex,
+      const HashMapAggregationData<NUM_GROUP_COLUMNS>& aggregationData,
+      IdTable* resultTable, const LocalVocabContext& context,
+      LocalVocab* localVocab, const Allocator& allocator,
+      sparqlExpression::EvaluationContext& evaluationContext);
 
   // Check if an expression is a currently supported aggregate.
   static std::optional<HashMapAggregateTypeWithData> isSupportedAggregate(
-      sparqlExpression::SparqlExpression* expr);
+      const sparqlExpression::SparqlExpression* expr);
 
   // Find all occurrences of grouped by variable for expression `expr`.
   static std::variant<std::vector<ParentAndChildIndex>, OccurAsRoot>
-  findGroupedVariable(sparqlExpression::SparqlExpression* expr,
+  findGroupedVariable(const sparqlExpression::SparqlExpression* expr,
                       const Variable& groupedVariable);
 
   // The recursive implementation of `findGroupedVariable` (see above).
   static void findGroupedVariableImpl(
-      sparqlExpression::SparqlExpression* expr,
+      const sparqlExpression::SparqlExpression* expr,
       std::optional<ParentAndChildIndex> parentAndChildIndex,
       std::variant<std::vector<ParentAndChildIndex>, OccurAsRoot>&
           substitutions,
@@ -583,11 +583,11 @@ class GroupByImpl : public Operation {
   // TODO<kcaliban> Remove std::optional as soon as all aggregates are
   // supported
   static std::optional<std::vector<HashMapAggregateInformation>> findAggregates(
-      sparqlExpression::SparqlExpression* expr);
+      const sparqlExpression::SparqlExpression* expr);
 
   // The recursive implementation of `findAggregates` (see above).
   static bool findAggregatesImpl(
-      sparqlExpression::SparqlExpression* expr,
+      const sparqlExpression::SparqlExpression* expr,
       std::optional<ParentAndChildIndex> parentAndChildIndex,
       std::vector<HashMapAggregateInformation>& info);
 
