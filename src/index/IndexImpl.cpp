@@ -1994,8 +1994,8 @@ void IndexImpl::applyConfiguration(const nlohmann::json& configuration) {
                 << std::endl;
   }
 
-  // Indexes built without `setVocabularyOrderForIndexBuilding` (and all indexes
-  // from before the setting existed) have the legacy order of the vocabulary
+  // Indexes for which the legacy order was requested (and all indexes from
+  // before the setting existed) have the legacy order of the vocabulary
   // (see `legacyVocabularyOrder_`). The value was already checked by
   // `checkIndexFormatVersion` above.
   auto vocabularyOrder = qlever::getCriticalSetting(
@@ -2397,10 +2397,10 @@ void IndexImpl::readIndexBuilderSettings() {
                      "the locale is only used for the conversion to lowercase"
                   << std::endl;
     }
-    // Only an index for which the codepoint order was requested gets the
-    // new order. In particular, an index built without ICU and without that
-    // request is sorted by codepoints in the legacy way, so that older
-    // versions of QLever without ICU still load it correctly.
+    // An index for which the legacy order was requested does not get the new
+    // order. In particular, such an index built without ICU is sorted by
+    // codepoints in the legacy way, so that older versions of QLever without
+    // ICU still load it correctly.
     collationForLanguageTags_ =
         vocabularyOrderForIndexBuilding_ ==
         ad_utility::VocabularyOrder::CollationForLanguageTags;
