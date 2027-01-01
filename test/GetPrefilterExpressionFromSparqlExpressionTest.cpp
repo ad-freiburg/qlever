@@ -673,13 +673,20 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   // With the legacy order of the vocabulary, the range of a prefix also
   // contains values that do not start with it (e.g. "ÄBC" for the prefix
   // "abc"), so neither of the two is prefiltered.
+  //
+  // NOTE:
+  // Skip this for a binary without ICU, because it builds every index with
+  // the codepoint order.
   ad_utility::testing::TestIndexConfig legacyConfig;
   legacyConfig.vocabularyOrder = ad_utility::VocabularyOrder::Legacy;
-  auto* legacyQec = ad_utility::testing::getQec(std::move(legacyConfig));
-  auto legacyCheck =
-      makeEvalAndEqualityCheck(legacyQec->getLocalVocabContext());
-  legacyCheck(negatedStrStarts());
-  legacyCheck(negatedPrefixRegex());
+  const auto& legacyContext =
+      ad_utility::testing::getQec(std::move(legacyConfig))
+          ->getLocalVocabContext();
+  if (legacyContext.hasLegacyVocabularyOrder()) {
+    auto legacyCheck = makeEvalAndEqualityCheck(legacyContext);
+    legacyCheck(negatedStrStarts());
+    legacyCheck(negatedPrefixRegex());
+  }
   // The dedicated `ql:prefix-match` function is prefiltered in the same way as
   // `STRSTARTS` (note that its argument is a plain prefix, not a regex). Unlike
   // `STRSTARTS`, it is also prefiltered when negated, as it is defined via the

@@ -597,14 +597,14 @@ TEST(RegexExpression, invalidConstruction) {
 }
 
 // Test that a regex that is just `^prefix` can be evaluated inside an
-// aggregate.
+// aggregate, here with the legacy order.
 TEST(RegexExpression, prefixRegexInsideAggregate) {
   auto aggregate = std::make_unique<SampleExpression>(
       false, makeRegexExpression("?vocab", "^al"));
   const auto* child = aggregate->children()[0].get();
   ASSERT_TRUE(child->isInsideAggregate());
 
-  TestContext ctx;
+  TestContext ctx{true};
   ctx.context._groupedVariables = {Variable{"?vocab"}};
   ctx.context._isPartOfGroupBy = true;
   auto T = Id::makeFromBool(true);
