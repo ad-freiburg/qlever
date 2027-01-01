@@ -155,14 +155,15 @@ TEST(GuaranteedPrefix, exactRanges) {
       c.abcIri_, c.xyzIri_, Id::makeFromInt(1)};
   EXPECT_THAT(c.evaluate(makePrefix(false, false, false), ids, false, true),
               isVector({T, F, U, U, U, U, E}));
+  // Inside of `STR()`, an integer is known not to start with "ab".
   EXPECT_THAT(c.evaluate(makePrefix(true, false, false), ids, false, true),
-              isVector({T, F, T, F, T, F, E}));
+              isVector({T, F, T, F, T, F, F}));
 
   // The integer is the first value of the sorted input.
   ql::ranges::sort(ids);
   ASSERT_EQ(ids.front(), Id::makeFromInt(1));
   EXPECT_THAT(c.evaluate(makePrefix(true, false, false), ids, true, true),
-              isVector({E, T, F, T, F, T, F}));
+              isVector({F, T, F, T, F, T, F}));
   EXPECT_THAT(c.evaluate(makePrefix(true, false, false), {}, true, true),
               isVector({}));
 
