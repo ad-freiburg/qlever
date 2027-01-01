@@ -38,8 +38,9 @@ class PrefixMatchExpression : public SparqlExpression {
   // If the variable is wrapped inside a `STR()` function, this is set to true.
   bool childIsStrExpression_ = false;
   // The ranges of `Id`s of the vocabulary entries that match the prefix (one
-  // for the literals and, with `STR()`, one for the IRIs), computed on the
-  // first evaluation.
+  // for the literals, one for the literals with a datatype unless the
+  // vocabulary has the legacy order, and, with `STR()`, one for the IRIs),
+  // computed on the first evaluation.
   mutable std::vector<std::pair<Id, Id>> lowerAndUpperIds_;
   mutable std::once_flag rangesComputed_;
 

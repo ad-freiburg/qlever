@@ -993,6 +993,7 @@ TEST(IndexRebuilder, materializeToIndexKeepsGeoPointEncoding) {
       "<a> <b> \"POINT(7.8 48.0)\"^^"
       "<http://www.opengis.net/ont/geosparql#wktLiteral> ."};
   config.geoPointEncoding = ad_utility::GeoPointEncoding::LatMajor;
+  config.vocabularyOrder = ad_utility::VocabularyOrder::Legacy;
   ad_utility::testing::makeTestIndex(sourceIndexName, std::move(config));
   nlohmann::json configuration;
   ad_utility::makeIfstream(sourceIndexName + CONFIGURATION_FILE) >>
@@ -1041,7 +1042,7 @@ TEST(IndexRebuilder, materializeToIndexKeepsGeoPointEncoding) {
   ad_utility::makeIfstream(newIndexName + CONFIGURATION_FILE) >> configuration;
   EXPECT_EQ(
       configuration["index-format-version"].get<qlever::IndexFormatVersion>(),
-      qlever::indexFormatVersionForConfiguration(configuration));
+      qlever::indexFormatVersion);
   EXPECT_EQ(configuration["geo-point-encoding"], "lat-major");
   const auto& blocks =
       newIndex.getPermutation(Permutation::OSP).metaData().blockData();

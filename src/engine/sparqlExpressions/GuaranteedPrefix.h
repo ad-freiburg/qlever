@@ -25,22 +25,6 @@
 
 namespace sparqlExpression::detail {
 
-// A literal prefix with which every string starts on which a string function
-// (`REGEX` with a prefix regex, `STRSTARTS`) can be true, for a first argument
-// `?var` or `STR(?var)`. It is exploited in two ways:
-//
-// 1. Prefiltering: blocks of an index scan whose values all lie outside the
-//    range of the prefix are skipped (see `getPrefilterExpressionForMetadata`).
-//
-// 2. Vocabulary entries outside the range of the prefix are rejected via their
-//    `Id`, without looking up their string (see `evaluateOrNullopt`). This
-//    matters when the input is not sorted by the variable, because the lookups
-//    are then random accesses, which are expensive for a vocabulary on disk.
-//
-// The range is computed on the PRIMARY level of the collation, so it contains
-// every entry that starts with the prefix, but also others (e.g. "ABC" for
-// "abc"). The actual function therefore still has to be evaluated on all
-// values that are not rejected.
 // Return false if no value with the given `datatype` has a string (as returned
 // by `STR()`) that starts with the non-empty `prefix`, judged by the first
 // character of the prefix alone. For example, no integer starts with `a`. For
@@ -111,6 +95,23 @@ PrefixCandidateRanges getPrefixCandidateRanges(const Index::Vocab& vocab,
                                                std::string_view prefix,
                                                bool caseInsensitive);
 
+// A literal prefix with which every string starts on which a string function
+// (`REGEX` with a prefix regex, `STRSTARTS`) can be true, for a first argument
+// `?var` or `STR(?var)`. It is exploited in two ways:
+//
+// 1. Prefiltering: blocks of an index scan whose values all lie outside the
+//    range of the prefix are skipped (see `getPrefilterExpressionForMetadata`).
+//
+// 2. Vocabulary entries outside the range of the prefix are rejected via their
+//    `Id`, without looking up their string (see `evaluateOrNullopt`). This
+//    matters when the input is not sorted by the variable, because the lookups
+//    are then random accesses, which are expensive for a vocabulary on disk.
+//
+// With the legacy order, the range is computed on the PRIMARY level of the
+// collation, so it contains every entry that starts with the prefix, but also
+// others (e.g. "ABC" for "abc"). The actual function therefore still has to be
+// evaluated on all values that are not rejected (see the NOTE at
+// `evaluateOrNullopt` for the codepoint order).
 class GuaranteedPrefix {
  private:
   Variable variable_;

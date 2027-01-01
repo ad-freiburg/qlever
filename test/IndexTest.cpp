@@ -1684,7 +1684,7 @@ TEST(IndexImpl, icuSupportConfiguration) {
   auto& indexImpl = index.getImpl();
   const auto& localeManager = indexImpl.getVocab().getLocaleManager();
 
-  // An index that is built without the codepoint order is sorted by ICU
+  // An index that is built with the legacy order is sorted by ICU
   // collation iff the current binary has ICU support.
   ASSERT_TRUE(indexImpl.configurationJson().contains("has-icu-support"));
   EXPECT_EQ(indexImpl.configurationJson()["has-icu-support"],
@@ -1839,8 +1839,8 @@ TEST(IndexImpl, iriOrderWithoutClosingBracket) {
   }
 }
 
-// Test that an index that is built without the codepoint order has the legacy
-// order that compares the full IRIs, and that it is loaded with it.
+// Test that an index that is built with the legacy order compares the full
+// IRIs, and that it is loaded with that order.
 TEST(IndexImpl, legacyVocabularyOrder) {
   {
     TestIndexConfig config{"<s> <p> <x/a> . <s> <p> <x/a/b> ."};
@@ -2445,6 +2445,7 @@ TEST(IndexImpl, geoPointEncodingOfBuiltAndLoadedIndex) {
     std::string basename = absl::StrCat("geoPointEncoding.previous.", name);
     TestIndexConfig config{turtle};
     config.geoPointEncoding = GeoPointEncoding::LatMajor;
+    config.vocabularyOrder = ad_utility::VocabularyOrder::Legacy;
     config.rowsPerBlock = 3;
     makeTestIndex(basename, std::move(config));
     auto configuration = readConfiguration(basename);

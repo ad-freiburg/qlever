@@ -297,7 +297,7 @@ class IndexImpl {
   // `qlever::vocabularyOrderSetting`): IRIs are compared including their
   // closing `>`, and literals with a datatype are sorted among the other
   // literals (see `TripleComponentComparatorImpl`). A new index has this order
-  // unless another order was requested for it (see
+  // only if it was requested for it (see
   // `setVocabularyOrderForIndexBuilding`). An index is loaded with it iff its
   // critical setting `qlever::vocabularyOrderSetting` has the legacy value
   // (which includes an index without the setting).

@@ -136,7 +136,6 @@ class LocaleManagerBase {
     }
   };
 
- public:
   // Compare `a` and `b` by their Unicode codepoints. This is the order of the
   // `LocaleManagerNoICU` and of a `LocaleManagerICU` that was constructed with
   // `codepointOrder == true`. It has no collation levels (all levels compare

@@ -898,7 +898,7 @@ TEST(RelationalExpression, VariableAndConstantBinarySearch) {
   testSortedVariableAndConstant<LE>(vocab, IdOrLocalVocabEntry{lve("\"ball\"")},
                                     {{{0, 2}}, 3});
   testSortedVariableAndConstant<NE>(
-      vocab, IdOrLocalVocabEntry{lve("\"älpha\"")}, {{{0, 2}}, 3});
+      vocab, IdOrLocalVocabEntry{lve("\"alpha\"")}, {{{0, 1}, {2, 3}}, 3});
 
   // Vocab entries and numeric values are not compatible, so every comparison
   // returns UNDEF.
