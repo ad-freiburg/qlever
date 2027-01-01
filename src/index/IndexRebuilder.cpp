@@ -665,6 +665,11 @@ indexRebuilder::IndexRebuildMapping materializeToIndex(
     numPermutationThreads =
         std::min(numPermutationThreads, 2 * maxConcurrentPairs);
   }
+  REBUILD_LOG_INFO << "Writing at most " << maxConcurrentPairs << " of the "
+                   << numberOfPairs
+                   << " permutation pairs concurrently (see the runtime "
+                      "parameter `rebuild-max-concurrent-permutation-pairs`)"
+                   << std::endl;
   namespace net = boost::asio;
 
   // Bundle the state that the writer tasks of all permutations share.
