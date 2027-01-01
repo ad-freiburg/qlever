@@ -10,7 +10,9 @@
 #include <absl/strings/str_cat.h>
 #include <absl/strings/str_split.h>
 #include <gmock/gmock.h>
+#include <zstd.h>
 
+#include <algorithm>
 #include <cstring>
 #include <random>
 #include <string>
@@ -20,6 +22,7 @@
 #include "../../util/GTestHelpers.h"
 #include "../QleverTestHelpers.h"
 #include "backports/algorithm.h"
+#include "libqlever/BlobCompression.h"
 #include "libqlever/Qlever.h"
 #include "libqlever/blobDiff/BlobDiff.h"
 
@@ -39,7 +42,7 @@ constexpr size_t versionOffset = 8;
 constexpr size_t checksumTypeOffset = versionOffset + 2;
 constexpr size_t targetSizeOffset = checksumTypeOffset + 1 + 8 + 32;
 constexpr size_t targetChecksumOffset = targetSizeOffset + 8;
-constexpr size_t payloadSizeOffset = targetChecksumOffset + 32;
+constexpr size_t payloadSizeOffset = targetChecksumOffset + 32 + 8;
 constexpr size_t payloadOffset = payloadSizeOffset + 8;
 
 // The options of `computeBlobDiff` with the given checksum `type` (and the
@@ -143,6 +146,8 @@ Bytes diffAndCheck(ql::span<const char> base, ql::span<const char> target,
           AD_FIELD(BlobDiffHeader, baseChecksum_, Eq(blobChecksum(base, type))),
           AD_FIELD(BlobDiffHeader, targetChecksum_,
                    Eq(blobChecksum(target, type))),
+          AD_FIELD(BlobDiffHeader, targetStablePrefixSize_,
+                   Eq(options.targetStablePrefixSize_)),
           AD_FIELD(BlobDiffHeader, payloadSize_,
                    AllOf(Gt(0u), Eq(diff.size() - payloadOffset))))));
   return diff;
@@ -196,7 +201,7 @@ TEST(BlobDiff, syntheticBytes) {
   auto zeros = Bytes(10'000'000, '\0');
   EXPECT_LT(diffAndCheck({}, zeros).size(), 2'000u);
 
-  // All compression levels and checksum types work.
+  // All compression levels, checksum types, and stable prefix sizes work.
   for (int level : {1, 3, 9, 22}) {
     BlobDiffOptions options;
     options.compressionLevel_ = level;
@@ -204,6 +209,9 @@ TEST(BlobDiff, syntheticBytes) {
   }
   for (BlobChecksumType type : BlobChecksumType::all()) {
     diffAndCheck(base, target, withChecksums(type));
+    BlobDiffOptions options = withChecksums(type);
+    options.targetStablePrefixSize_ = 12345;
+    diffAndCheck(base, target, options);
   }
 }
 
@@ -219,7 +227,7 @@ TEST(BlobDiff, invalidInputsAreReported) {
   target.insert(target.end(), base.begin(), base.begin() + 5'000);
   auto diff =
       diffAndCheck(base, target, withChecksums(BlobChecksumType::sha256));
-  Bytes garbage(100, 'x');
+  Bytes garbage(200, 'x');
 
   // The diff only fits its base (same size, different content), which is
   // detected by the checksums. Without checksums, it is detected by the
@@ -254,7 +262,7 @@ TEST(BlobDiff, invalidInputsAreReported) {
               isError(ErrorType::invalidMagicBytes, "not a blob diff file"));
   EXPECT_THAT(readBlobDiffHeader(Bytes(5, 'x'), maxTargetSize),
               isError(ErrorType::invalidMagicBytes, "too small"));
-  EXPECT_THAT(readBlobDiffHeader(Bytes(98, 'x'), maxTargetSize),
+  EXPECT_THAT(readBlobDiffHeader(Bytes(106, 'x'), maxTargetSize),
               isError(ErrorType::invalidMagicBytes, "too small"));
   AD_EXPECT_THROW_WITH_MESSAGE(describeBlobDiff(garbage),
                                HasSubstr("not a blob diff file"));
@@ -441,13 +449,69 @@ TEST(BlobDiff, realBlobsAfterUpdate) {
   EXPECT_THAT(
       applyBlobDiffToCompressedBase(targetCompressed, diff, maxTargetSize),
       isError(ErrorType::wrongBase, "does not belong to the given base"));
-  Bytes garbage(100, 'x');
+  Bytes garbage(200, 'x');
   EXPECT_THAT(applyBlobDiffToCompressedBase(garbage, diff, maxTargetSize),
               isError(ErrorType::baseNotDecompressible,
                       "base blob cannot be decompressed"));
   EXPECT_THAT(
       applyBlobDiffToCompressedBase(baseCompressed, garbage, maxTargetSize),
       isError(ErrorType::invalidMagicBytes, "not a blob diff file"));
+}
+
+// Test that applying a diff to a compressed base copies the compressed stable
+// prefix of the base (see `BlobCompression.h`), and yields the compressed
+// target that was written with the same settings byte for byte.
+TEST(BlobDiff, stablePrefixIsCopied) {
+  auto config = buildTestIndex(
+      manyTriples(2000), ad_utility::VocabularyType::InMemoryUncompressed);
+  Qlever source{EngineConfig{config}};
+  BlobSerializationConfig serializationConfig;
+  serializationConfig.writeStablePrefix_ = true;
+  serializationConfig.compressionLevel_ = 2;
+  source.queryAndPinResultWithName(
+      "all", "SELECT ?s ?p ?o WHERE { ?s ?p ?o } INTERNAL SORT BY ?s ?p ?o");
+  auto baseCompressed =
+      source.serializeVocabAndNamedCacheToCompressedBlob(serializationConfig);
+  // An update without new words keeps the vocabulary (and thereby the stable
+  // prefix) unchanged.
+  ad_utility::testing::applyUpdateToEngine(source,
+                                           "INSERT DATA { <s10> <q> <o20> }");
+  ad_utility::testing::applyUpdateToEngine(source,
+                                           "DELETE DATA { <s5> <p> <o5> }");
+  source.queryAndPinResultWithName(
+      "all", "SELECT ?s ?p ?o WHERE { ?s ?p ?o } INTERNAL SORT BY ?s ?p ?o");
+  auto targetCompressed =
+      source.serializeVocabAndNamedCacheToCompressedBlob(serializationConfig);
+
+  auto targetIndex = blobCompression::readBlobIndex(targetCompressed);
+  ASSERT_TRUE(targetIndex.has_value());
+  EXPECT_EQ(targetIndex->encoding_.compressionLevel_, 2);
+  BlobDiffOptions options;
+  options.targetStablePrefixSize_ = targetIndex->encoding_.stablePrefixSize_;
+  auto diff = diffAndCheck(decompressToBytes(baseCompressed),
+                           decompressToBytes(targetCompressed), options);
+  auto result =
+      applyBlobDiffToCompressedBase(baseCompressed, diff, maxTargetSize, 2);
+  ASSERT_THAT(result, isBlob(targetCompressed));
+
+  // The stable prefix requires the sequence API of ZSTD 1.5.5 (see
+  // `BlobCompression.h`).
+  if (ZSTD_versionNumber() < 10505) {
+    EXPECT_EQ(targetIndex->encoding_.stablePrefixSize_, 0u);
+    return;
+  }
+  // The compressed stable prefix of the result is the one of the base.
+  auto prefixEnd = targetIndex->stablePrefixBlocksEnd_;
+  EXPECT_GT(targetIndex->encoding_.stablePrefixSize_, 4096u);
+  auto baseIndex = blobCompression::readBlobIndex(baseCompressed);
+  ASSERT_TRUE(baseIndex.has_value());
+  EXPECT_EQ(baseIndex->stablePrefixBlocksEnd_, prefixEnd);
+  // The frame headers (13 bytes) differ in the size of the content.
+  const auto& resultBytes = std::get<Bytes>(result);
+  constexpr size_t frameHeaderSize = 13;
+  EXPECT_TRUE(std::equal(resultBytes.begin() + frameHeaderSize,
+                         resultBytes.begin() + prefixEnd,
+                         baseCompressed.begin() + frameHeaderSize));
 }
 
 // Test that `applyBlobDiffToCompressedBase` validates the diff before the
@@ -459,7 +523,7 @@ TEST(BlobDiff, compressedBaseIsCheckedAfterTheDiff) {
   auto target = randomBytes(10'000, 3);
   auto diff =
       diffAndCheck(base, target, withChecksums(BlobChecksumType::crc32c));
-  Bytes garbage(100, 'x');
+  Bytes garbage(200, 'x');
 
   // The diff is validated before the base, so an invalid diff is reported even
   // if the base is garbage as well.

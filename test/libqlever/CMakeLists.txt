@@ -1,6 +1,7 @@
 add_subdirectory(blobDiff)
 addLinkAndDiscoverTestNoLibs(QleverTest qlever testUtil)
 addLinkAndDiscoverTestNoLibs(NamedCachedQueryBlobManagerTest qlever testUtil)
+addLinkAndDiscoverTestNoLibs(BlobCompressionTest qlever testUtil)
 addLinkAndDiscoverTestNoLibs(NamedCacheSecondaryVocabRewriterTest qlever testUtil)
 addLinkAndDiscoverTestNoLibs(CanonicalRowOrderTest qlever testUtil)
 addLinkAndDiscoverTestNoLibs(PermutationSubsetTest qlever testUtil)

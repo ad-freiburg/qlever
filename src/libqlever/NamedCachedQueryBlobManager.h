@@ -93,6 +93,14 @@ struct BlobSerializationConfig {
   // The ZSTD compression level of the blob (see
   // `NamedCachedQueryBlobManager::compressBlob`).
   int compressionLevel_ = defaultBlobCompressionLevel;
+
+  // If true, then the start of the blob (the header, the index metadata, and
+  // the vocabulary) is compressed as a stable prefix (see
+  // `BlobCompression.h`). This makes the compression slower, but the stable
+  // prefix does not have to be compressed again when a blob with the same
+  // vocabulary is computed from this blob (see
+  // `blobDiff::applyBlobDiffToCompressedBase`).
+  bool writeStablePrefix_ = false;
 };
 
 // Serialize and deserialize the vocabulary and the `NamedResultCache` of a

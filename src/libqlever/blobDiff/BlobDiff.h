@@ -12,11 +12,14 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
 #include "backports/span.h"
+#include "libqlever/BlobCompression.h"
 #include "libqlever/NamedCachedQueryBlobManager.h"
 #include "libqlever/blobDiff/BlobChecksum.h"
 #include "util/UninitializedAllocator.h"
@@ -43,15 +46,18 @@ namespace qlever::blobDiff {
 // FILE FORMAT (all integers in the native byte order, which is little endian
 // on all platforms that QLever currently supports):
 //   8 bytes   the magic bytes `QLVRBDIF`
-//   uint16_t  the format version (currently 3; version 2 always stored SHA-256
-//             checksums and had no checksum type, version 1 was a layout-based
-//             diff of a prototype; neither is supported)
+//   uint16_t  the format version (currently 4; version 3 had no size of the
+//             stable prefix, version 2 always stored SHA-256 checksums and had
+//             no checksum type, version 1 was a layout-based diff of a
+//             prototype; none of them is supported)
 //   uint8_t   the `BlobChecksumType` of the two checksums below
 //   uint64_t  the size of the decompressed base
 //   32 bytes  the checksum of the decompressed base (see `blobChecksum` for
 //             the bytes that each `BlobChecksumType` uses)
 //   uint64_t  the size of the decompressed target
 //   32 bytes  the checksum of the decompressed target
+//   uint64_t  the size of the stable prefix of the compressed target (see
+//             `blobCompression::BlobEncoding`)
 //   uint64_t  the size of the payload
 //   payload   a ZSTD frame of the decompressed target, compressed with the
 //             decompressed base as reference
@@ -63,6 +69,12 @@ namespace qlever::blobDiff {
 // `ZstdWrapper::compressWithReference`). It detects a corrupted payload or a
 // wrong base with high probability, also if the diff has no checksums
 // (`BlobChecksumType::none`).
+//
+// The size of the stable prefix of the compressed target is stored, so that
+// applying the diff to the compressed base can copy the compressed stable
+// prefix of the base (see `BlobCompression.h`), and yields the same compressed
+// target as on the side that computed the diff (provided that both use the
+// same compression level and the same version of ZSTD).
 
 // The fields of the header of a diff file (see the file format above).
 struct BlobDiffHeader {
@@ -72,6 +84,7 @@ struct BlobDiffHeader {
   Checksum baseChecksum_{};
   uint64_t targetSize_ = 0;
   Checksum targetChecksum_{};
+  uint64_t targetStablePrefixSize_ = 0;
   uint64_t payloadSize_ = 0;
 };
 
@@ -87,6 +100,12 @@ struct BlobDiffOptions {
   int compressionLevel_ = defaultBlobDiffCompressionLevel;
   // The kind of the checksums of the base and the target.
   BlobChecksumType checksumType_ = BlobChecksumType::none;
+  // The size of the stable prefix of the compressed target. It is used when
+  // the diff is applied to a compressed base (see
+  // `applyBlobDiffToCompressedBase`), and should be the one of the compressed
+  // target on the side that computes the diff (see
+  // `blobCompression::readBlobIndex`).
+  uint64_t targetStablePrefixSize_ = 0;
 };
 
 // Compute the diff file that turns the decompressed blob `base` into the
@@ -177,7 +196,10 @@ DecompressedBlobOrError applyBlobDiffToDecompressedBase(
 // that can be loaded by
 // `Qlever::deserializeVocabAndNamedCacheFromCompressedBlob`). The
 // `maxTargetSize` limits the size of the decompressed target (see
-// `readBlobDiffHeader`).
+// `readBlobDiffHeader`). The compressed stable prefix of the `compressedBase`
+// is copied if it is also the stable prefix of the target (see
+// `BlobDiffOptions::targetStablePrefixSize_` and
+// `blobCompression::compressBlob`).
 //
 // Report an error if the base cannot be decompressed, or in the cases of
 // `applyBlobDiffToDecompressedBase`. Do not throw for any input, except if the
