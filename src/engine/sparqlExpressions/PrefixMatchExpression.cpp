@@ -74,6 +74,7 @@ ExpressionResult PrefixMatchExpression::evaluateForChild(
   //
   // TODO<joka921> prefix filters currently never find numbers or other
   // datatypes that are encoded directly inside the IDs.
+  //
   // NOTE: The ranges only depend on the index, so compute them only once (an
   // expression is evaluated once per block of a lazy input, and each
   // computation needs several binary searches in the vocabulary).
@@ -217,10 +218,8 @@ std::vector<PrefilterExprVariablePair>
 PrefixMatchExpression::getPrefilterExpressionForMetadata(
     [[maybe_unused]] const LocalVocabContext& context,
     [[maybe_unused]] bool isNegated) const {
-  // It is currently not possible to prefilter prefix matches involving
-  // STR(?var), since we not only have to match "Bob", but also "Bob"@en,
-  // "Bob"^^<iri>, and so on. The current prefilter expressions do not consider
-  // this matching logic.
+  // The `ql:prefix-match` on `STR(?var)` has no prefilter of its own (a
+  // `REGEX` or `STRSTARTS` on `STR(?var)` uses the one of `GuaranteedPrefix`).
   if (childIsStrExpression_) {
     return {};
   }

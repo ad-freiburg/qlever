@@ -15,8 +15,10 @@
 
 namespace sparqlExpression {
 
-// Make a standard SPARQL `REGEX` expression. The resulting expression always
-// evaluates the actual regex (using Google's RE2 library). If the regex is a
+// Make a standard SPARQL `REGEX` expression. The resulting expression
+// evaluates the actual regex (using Google's RE2 library), except for a regex
+// that is just `^prefix` with the legacy order of the vocabulary, which is
+// evaluated by a range search in the vocabulary. If the regex is a
 // prefix regex (e.g. `^prefix` or `^prefix[0-9]`) on a plain variable
 // (optionally wrapped in `STR()`), vocabulary entries outside the range of the
 // prefix are rejected via their `Id`. Without `STR()`, the expression also

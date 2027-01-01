@@ -223,10 +223,10 @@ TEST(RegexExpression, nonPrefixRegex) {
                         {T, F, T, T, T, U}, false);
 }
 
-// A `REGEX` with a prefix regex (`^...`) is no longer turned into a prefix
-// filter, but evaluates the actual regex. In particular it is case-sensitive
-// and does not use the primary-level collation (where `a` and `ä` are equal),
-// unlike the `ql:prefix-match` function (see below).
+// Test that with the codepoint order, a `REGEX` with a prefix regex (`^...`)
+// evaluates the actual regex. In particular it is case-sensitive and does not
+// use the primary-level collation (where `a` and `ä` are equal), unlike the
+// `ql:prefix-match` function (see below).
 TEST(RegexExpression, prefixRegexRunsRealRegex) {
   // ?vocab column is `"Beta", "alpha", "älpha"`.
   auto test = testNonPrefixRegex;
@@ -246,8 +246,8 @@ TEST(RegexExpression, prefixRegexRunsRealRegex) {
   test("?vocab", "^al\\\\\\\\pha", {F, F, F});
 }
 
-// A prefix regex rejects vocabulary entries outside the range of the prefix via
-// their `Id`. Test that the result is still that of the actual regex.
+// Test that the result of a prefix regex is that of the actual regex, although
+// it rejects vocabulary entries outside the range of the prefix via their `Id`.
 TEST(RegexExpression, prefixRegexRejectsVocabEntriesById) {
   auto test = testNonPrefixRegex;
   // ?vocab column is `"Beta", "alpha", "älpha"`.
@@ -289,10 +289,10 @@ TEST(RegexExpression, prefixRegexRejectsVocabEntriesById) {
   test("?everything", "^notInVocabC", {T, F, U}, true);
 }
 
-// `STRSTARTS` with a constant prefix rejects vocabulary entries outside the
-// range of the prefix via their `Id` like a prefix `REGEX` (see
-// `GuaranteedPrefix`). Test that the result is still that of the actual
-// `STRSTARTS`, which only matches IRIs and numbers inside of `STR()`.
+// Test that the result of `STRSTARTS` with a constant prefix is that of the
+// actual `STRSTARTS` (which only matches IRIs and numbers inside of `STR()`),
+// although it rejects vocabulary entries outside the range of the prefix via
+// their `Id` like a prefix `REGEX` (see `GuaranteedPrefix`).
 TEST(RegexExpression, strStartsRejectsVocabEntriesById) {
   auto test = [](std::string var, std::string_view prefix,
                  const std::vector<Id>& expected, bool childAsStr = false,
@@ -332,8 +332,8 @@ TEST(RegexExpression, strStartsRejectsVocabEntriesById) {
   test("?everything", "notInVocabC", {T, F, U}, true);
 }
 
-// Local vocab entries are never rejected via their `Id`, also not when they
-// share the prefix with entries of the vocabulary.
+// Test that local vocab entries are never rejected via their `Id`, also not
+// when they share the prefix with entries of the vocabulary.
 TEST(RegexExpression, prefixRegexOnLocalVocabEntries) {
   // NOTE: With the legacy order, a regex that is just `^prefix` is not
   // evaluated as a regex (see `RegexExpression::legacyPrefixMatch_`).
@@ -839,9 +839,9 @@ TEST(RegexExpression, negatedPrefixKeepsBlocksWithinRange) {
       ::testing::ElementsAreArray(expected.begin(), expected.begin() + 8));
 }
 
-// With the `i` flag, a value matches if it starts with a case variant of the
-// prefix. Test a case variant that does not lie in the range of the prefix
-// (U+0345, a case variant of the iota "\xce\xb9", see
+// Test that with the `i` flag, a value also matches if it starts with a case
+// variant of the prefix that does not lie in the range of the prefix (U+0345, a
+// case variant of the iota "\xce\xb9", see
 // `getLongestPrefixWithCaseInvariantSortKey`).
 TEST(RegexExpression, caseInsensitivePrefixWithVariantOutsideOfRange) {
   // Enough triples (one per line) that the prefilter can drop blocks.
@@ -864,9 +864,9 @@ TEST(RegexExpression, caseInsensitivePrefixWithVariantOutsideOfRange) {
               ::testing::ElementsAreArray(expected));
 }
 
-// `STRSTARTS` only matches an IRI inside of `STR()`, so the prefilter, which
-// only keeps the blocks with literals in the range of the prefix, drops no
-// matches.
+// Test that the prefilter of `STRSTARTS`, which only keeps the blocks with
+// literals in the range of the prefix, drops no matches (`STRSTARTS` only
+// matches an IRI inside of `STR()`).
 TEST(RegexExpression, strStartsOnIris) {
   // Enough triples (one per line) that the prefilter can drop blocks.
   std::string kg;

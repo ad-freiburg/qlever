@@ -179,8 +179,9 @@ class PrefixRegexExpression : public PrefilterExpression {
  private:
   TripleComponent::Literal prefixLiteral_;
   // `isNegated_ = true` implies that we prefilter a negated expression, hence
-  // `!ql:prefix-match()` (a negated `REGEX()` or `STRSTARTS()` is not
-  // prefiltered, see `GuaranteedPrefix::getPrefilterExpressionForMetadata`).
+  // `!ql:prefix-match()`, or a negated `REGEX()` or `STRSTARTS()` (see
+  // `GuaranteedPrefix::getPrefilterExpressionForMetadata` for when these are
+  // prefiltered).
   bool isNegated_;
   // If true, the values only start with a case variant of the prefix (for a
   // `REGEX()` with the `i` flag). The blocks of all case variants of the
@@ -195,9 +196,10 @@ class PrefixRegexExpression : public PrefilterExpression {
   bool keepSplitOffLiterals_;
   // If true, the expression is applied to `STR(?var)` instead of to `?var`.
   // Then not only literals without a datatype can match, but all values with
-  // a string representation (IRIs, numbers, ...). Blocks are only skipped if
-  // the vocabulary is sorted such that the range of a prefix contains exactly
-  // the words that start with it (see `qlever::vocabularyOrderSetting`).
+  // a string representation (IRIs, numbers, ...). For the negation, blocks
+  // are only skipped if the vocabulary is sorted such that the range of a
+  // prefix contains exactly the words that start with it (see
+  // `qlever::vocabularyOrderSetting`).
   bool appliedToStr_;
 
  public:
