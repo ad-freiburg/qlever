@@ -69,6 +69,16 @@ class LocalVocabContext {
   // vocabulary.
   virtual bool hasSecondaryVocabulary() const = 0;
 
+  // Return the number of the underlying vocabulary to which `word` belongs if
+  // the vocabulary of this index is split into several vocabularies (see
+  // `SplitVocabulary`, which stores the WKT literals separately), and zero
+  // otherwise. All the words of an underlying vocabulary are positioned after
+  // all the words of the underlying vocabularies with a smaller number.
+  //
+  // NOTE: This only looks at `word` itself, so it is cheap, unlike
+  // `getPositionOfWord`.
+  virtual uint8_t getSubVocabularyOfWord(std::string_view word) const = 0;
+
   // Look up `word` in the secondary vocabulary of this index (see
   // `index/vocabulary/SecondaryVocabulary.h`). Return `std::nullopt` if it is
   // not contained there, and in particular also if the index has no secondary

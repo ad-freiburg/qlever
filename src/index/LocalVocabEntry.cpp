@@ -45,6 +45,16 @@ ql::strong_ordering BasicLocalVocabEntry<LiteralOrIriT>::compareThreeWay(
                          : ql::strong_ordering::less;
     }
   }
+  // If the vocabulary of the index is split, then first compare the underlying
+  // vocabularies of the two words, see the documentation in the header.
+  auto subVocabulary =
+      context_->getSubVocabularyOfWord(this->toStringRepresentation());
+  auto rhsSubVocabulary =
+      context_->getSubVocabularyOfWord(rhs.toStringRepresentation());
+  if (subVocabulary != rhsSubVocabulary) {
+    return subVocabulary < rhsSubVocabulary ? ql::strong_ordering::less
+                                            : ql::strong_ordering::greater;
+  }
   int i = context_->compareWords(this->toStringRepresentation(),
                                  rhs.toStringRepresentation());
   if (i < 0) {
