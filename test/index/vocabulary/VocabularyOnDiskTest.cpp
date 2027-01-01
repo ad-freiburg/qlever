@@ -257,6 +257,51 @@ TEST(VocabularyOnDisk, ReadLegacyMmapVectorOffsetsFormat) {
   }
 }
 
+// Test that words that are added one by one, followed by blocks of words that
+// are written in a different order than they were reserved (see
+// `WordWriter::reserveBlock`), give the vocabulary of all the words.
+TEST(VocabularyOnDisk, WordsFollowedByBlocks) {
+  // 5,000 words of different lengths.
+  std::vector<std::string> words;
+  for (size_t i = 0; i < 5000; ++i) {
+    words.push_back(absl::StrCat("word", i, std::string(i % 37, 'x')));
+  }
+  const std::string filename = "VocabularyOnDisk.WordsFollowedByBlocks.tmp";
+  deleteVocabularyFiles<VocabularyOnDisk>(filename);
+
+  // Add the first ten words one by one, and the others in blocks of 700
+  // words, which are written in the reverse order.
+  {
+    VocabularyOnDisk::WordWriter writer{filename};
+    for (size_t i = 0; i < 10; ++i) {
+      writer(words[i], true);
+    }
+    std::vector<std::pair<WordBlock, uint64_t>> blocks;
+    for (size_t i = 10; i < words.size(); i += 700) {
+      WordBlock block;
+      block.firstPosition_ = i;
+      for (size_t j = i; j < std::min(i + 700, words.size()); ++j) {
+        block.push(words[j], true);
+      }
+      uint64_t offset = writer.reserveBlock(block);
+      blocks.emplace_back(std::move(block), offset);
+    }
+    for (const auto& [block, offset] : ql::views::reverse(blocks)) {
+      writer.writeBlockAt(block, offset);
+    }
+    writer.finish();
+  }
+
+  // Read the vocabulary.
+  VocabularyOnDisk vocabulary;
+  vocabulary.open(filename);
+  ASSERT_EQ(vocabulary.size(), words.size());
+  for (size_t i = 0; i < words.size(); ++i) {
+    EXPECT_EQ(vocabulary[i], words[i]);
+  }
+  deleteVocabularyFiles<VocabularyOnDisk>(filename);
+}
+
 // _____________________________________________________________________________
 TEST(VocabularyOnDisk, ScanAll) {
   // A basic scan over many small words (fits into a single batch).

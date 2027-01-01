@@ -13,6 +13,7 @@
 #include "index/vocabulary/VocabularyBinarySearchMixin.h"
 #include "index/vocabulary/VocabularyTypes.h"
 #include "util/Algorithm.h"
+#include "util/ConcurrentFileWriter.h"
 #include "util/File.h"
 #include "util/Generator.h"
 #include "util/IoUringManager.h"
@@ -70,6 +71,10 @@ class VocabularyOnDisk : public VocabularyBinarySearchMixin<VocabularyOnDisk> {
     ad_utility::File offsetsFile_;
     uint64_t currentOffset_ = 0;
     uint64_t numWords_ = 0;
+    // The writers of the two files for the blocks (see `writeBlockAt`), which
+    // are created with the first block.
+    std::unique_ptr<ad_utility::ConcurrentFileWriter> blocksWriter_;
+    std::unique_ptr<ad_utility::ConcurrentFileWriter> offsetsOfBlocksWriter_;
 
    public:
     // Constructor, used by `VocabularyOnDisk::wordWriter`.
@@ -83,8 +88,11 @@ class VocabularyOnDisk : public VocabularyBinarySearchMixin<VocabularyOnDisk> {
     // next words of the vocabulary, see `WordBlock::firstPosition_`), which
     // returns the offset of its data in the file and has to be called in the
     // order of the blocks, then write the block at that offset, which is
-    // thread-safe (a positioned write) and may happen in any order. All the
-    // writes have to be complete before `finish()`.
+    // thread-safe and may happen in any order (the blocks are written with
+    // an `ad_utility::ConcurrentFileWriter`, so that the writes of many
+    // threads do not wait for each other). All the writes have to be complete
+    // before `finish()`. After the first block, no more words may be added
+    // one by one.
     //
     // NOTE: The `VocabularyOnDisk` has no `BlockWriter` of its own, because it
     // is only used as the external part of the `VocabularyInternalExternal`,

@@ -387,9 +387,21 @@ uint64_t VocabularyOnDisk::WordWriter::operator()(
 // _____________________________________________________________________________
 uint64_t VocabularyOnDisk::WordWriter::reserveBlock(const WordBlock& block) {
   AD_CONTRACT_CHECK(block.firstPosition_ == numWords_);
+  // With the first block, create the writers for the blocks. They continue
+  // after the words that were added one by one.
+  if (blocksWriter_ == nullptr) {
+    bool isFlushed = file_.flush() && offsetsFile_.flush();
+    AD_CONTRACT_CHECK(isFlushed, "Writing the words of the vocabulary failed");
+    blocksWriter_ = std::make_unique<ad_utility::ConcurrentFileWriter>(
+        file_.name(), currentOffset_);
+    offsetsOfBlocksWriter_ = std::make_unique<ad_utility::ConcurrentFileWriter>(
+        offsetsFile_.name(), numWords_ * sizeof(uint64_t));
+  }
   uint64_t dataOffset = currentOffset_;
   currentOffset_ += block.data().size();
   numWords_ += block.numWords();
+  blocksWriter_->reserve(currentOffset_);
+  offsetsOfBlocksWriter_->reserve(numWords_ * sizeof(uint64_t));
   return dataOffset;
 }
 
@@ -403,19 +415,21 @@ void VocabularyOnDisk::WordWriter::writeBlockAt(const WordBlock& block,
   for (size_t i = 0; i < numWords; ++i) {
     offsets[i] = dataOffset + block.offsets()[i];
   }
-  // NOTE: The positioned `write` throws if not all the bytes could be written.
-  offsetsFile_.write(
-      offsets.data(), numWords * sizeof(uint64_t),
-      static_cast<off_t>(block.firstPosition_ * sizeof(uint64_t)));
-  file_.write(block.data().data(), block.data().size(),
-              static_cast<off_t>(dataOffset));
+  // NOTE: The `write` throws if not all the bytes could be written.
+  offsetsOfBlocksWriter_->write(offsets.data(), numWords * sizeof(uint64_t),
+                                block.firstPosition_ * sizeof(uint64_t));
+  blocksWriter_->write(block.data().data(), block.data().size(), dataOffset);
 }
 
 // _____________________________________________________________________________
 void VocabularyOnDisk::WordWriter::finishImpl() {
-  // The blocks are written with positioned writes (see `writeBlockAt`), which
-  // bypass the position of the files, so the trailer has to go to the end
-  // explicitly. This is a no-op for words that were added one by one.
+  // The blocks are written by writers of their own (see `writeBlockAt`),
+  // which bypass the position of the files, so the trailer has to go to the
+  // end explicitly. This is a no-op for words that were added one by one.
+  if (blocksWriter_ != nullptr) {
+    blocksWriter_->close(currentOffset_);
+    offsetsOfBlocksWriter_->close(numWords_ * sizeof(uint64_t));
+  }
   offsetsFile_.seek(0, SEEK_END);
   file_.seek(0, SEEK_END);
   // End offset of last vocabulary entry, also consistent with the empty
