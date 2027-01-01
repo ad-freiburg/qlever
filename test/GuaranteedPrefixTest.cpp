@@ -236,10 +236,10 @@ TEST(GuaranteedPrefix, entriesThatAreNeitherLiteralNorIri) {
 // via its `Id` if it starts with no case variant of the prefix, also for a
 // function that is exactly the prefix check.
 TEST(GuaranteedPrefix, caseInsensitive) {
-  Context c{Context::makeConfig("<s> <p> \"Abd\"^^<dt> . <s> <p> <ABe> .")};
+  Context c{Context::makeConfig("<s> <p> \"Abq\"^^<dt> . <s> <p> <ABe> .")};
   std::vector<Id> ids{c.abc_,
                       c.xyz_,
-                      c.getId_("\"Abd\"^^<dt>"),
+                      c.getId_("\"Abq\"^^<dt>"),
                       c.xyzWithDatatype_,
                       c.getId_("<ABe>"),
                       c.xyzIri_};
