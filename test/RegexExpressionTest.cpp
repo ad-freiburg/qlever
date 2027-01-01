@@ -885,7 +885,7 @@ TEST(RegexExpression, getEncodedIriPrefixRanges) {
 
   // A prefix that no IRI of a plain prefix pattern starts with: no digit
   // after the prefix of the pattern, something after the digits, and more
-  // digits than fit into an `Id`.
+  // digits than fit into an `Id` (of any layout).
   using ::testing::IsEmpty;
   EXPECT_THAT(getEncodedIriPrefixRanges(manager, "http://x/entity/P", false),
               IsEmpty());
@@ -893,9 +893,11 @@ TEST(RegexExpression, getEncodedIriPrefixRanges) {
               IsEmpty());
   EXPECT_THAT(getEncodedIriPrefixRanges(manager, "http://x/entity/Q4a", false),
               IsEmpty());
-  EXPECT_THAT(getEncodedIriPrefixRanges(
-                  manager, "http://x/entity/Q12345678901234", false),
-              IsEmpty());
+  EXPECT_THAT(
+      getEncodedIriPrefixRanges(
+          manager, "http://x/entity/Q1234567890123456789012345678901234567890",
+          false),
+      IsEmpty());
   EXPECT_THAT(getEncodedIriPrefixRanges(manager, "Albert", false), IsEmpty());
 
   // For a pattern that is not a plain prefix, an extension of its prefix by
