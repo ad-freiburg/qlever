@@ -517,8 +517,9 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 # LTO noticeably increases build time, so it is off by default (e.g. for CI and
 # local builds). It is opted into explicitly for the Docker image and the
 # portable binaries published from `master` (see `Dockerfile`,
-# `.github/workflows/docker-publish.yml`, and
-# `.github/scripts/build-portable-binaries.sh`).
+# `.github/workflows/docker-publish.yml`,
+# `.github/scripts/build-portable-binaries.sh`, and
+# `.github/scripts/build-portable-binaries-macos.sh`).
 option(QLEVER_ENABLE_LTO "Enable link-time optimization" OFF)
 
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}  -Wall -Wextra")
@@ -636,6 +637,13 @@ if (QLEVER_ENABLE_LTO)
             message(FATAL_ERROR "`QLEVER_ENABLE_LTO` with Clang requires the `lld` "
                     "linker, which was not found.")
         endif ()
+    elseif (CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
+        # Apple's linker does not support fat objects. It runs ThinLTO on every
+        # target whose objects contain bitcode, so all targets get ThinLTO. The
+        # portable macOS script only builds the two shipped binaries.
+        add_compile_options(-flto=thin)
+        message(STATUS "`QLEVER_ENABLE_LTO` with AppleClang: all targets are "
+                "linked with ThinLTO, not only the shipped binaries.")
     else()
         message(WARNING "`QLEVER_ENABLE_LTO` is ON, but link-time optimization is not "
                 "configured for the compiler `${CMAKE_CXX_COMPILER_ID}`. "
@@ -645,7 +653,8 @@ endif()
 
 # Link the given target with LTO (full LTO with GCC, ThinLTO via `lld` with
 # Clang) if `QLEVER_ENABLE_LTO` is set. All other targets link the machine code
-# of the fat objects without LTO (see above).
+# of the fat objects without LTO (see above). With AppleClang, there is nothing
+# to do here, because all targets already get ThinLTO.
 function(qlever_enable_lto target)
     if (NOT QLEVER_ENABLE_LTO)
         return()

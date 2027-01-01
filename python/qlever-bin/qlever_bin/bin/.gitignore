@@ -1,0 +1,4 @@
+# The release workflow puts the binaries here. Keep the folder, but never
+# commit binaries that were copied here for a local test.
+*
+!.gitignore
