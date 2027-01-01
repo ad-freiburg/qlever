@@ -396,6 +396,45 @@ const IdTableView<0>& Result::idTableView() const {
 }
 
 // _____________________________________________________________________________
+Result::IdTableSharedLocalVocabPair
+Result::IdTableSharedLocalVocabPair::shareWith(
+    const std::shared_ptr<const void>& owner) const {
+  AD_CONTRACT_CHECK(owner != nullptr);
+  auto sharedTable = std::visit(
+      [&owner](const auto& arg) -> IdTablePtr {
+        using T = std::decay_t<decltype(arg)>;
+        if constexpr (std::is_same_v<T, IdTable>) {
+          // An aliasing `shared_ptr` that points to `arg` but owns `owner`.
+          return IdTablePtr{owner, &arg};
+        } else if constexpr (std::is_same_v<T, IdTablePtr>) {
+          return arg;
+        } else {
+          static_assert(std::is_same_v<T, IdTableView<0>>);
+          return std::make_shared<const IdTable>(arg.clone());
+        }
+      },
+      idTableOrPtr_);
+  return IdTableSharedLocalVocabPair{std::move(sharedTable), localVocab_};
+}
+
+// _____________________________________________________________________________
+Result::Result(IdTableSharedLocalVocabPair pair,
+               qlm::vector<ColumnIndex> sortedBy)
+    : data_{std::move(pair)}, sortedBy_{std::move(sortedBy)} {
+  assertSortOrderIsRespected(idTableView(), sortedBy_);
+}
+
+// _____________________________________________________________________________
+Result Result::shareContents(const std::shared_ptr<const Result>& input) {
+  AD_CONTRACT_CHECK(input != nullptr);
+  if (!input->isFullyMaterialized()) {
+    return Result{input->idTables(), input->sortedBy()};
+  }
+  const auto& pair = std::get<IdTableSharedLocalVocabPair>(input->data_);
+  return Result{pair.shareWith(input), input->sortedBy()};
+}
+
+// _____________________________________________________________________________
 Result::LazyResult Result::idTables() const {
   AD_CONTRACT_CHECK(!isFullyMaterialized());
   const auto& container = std::get<GenContainer>(data_);
