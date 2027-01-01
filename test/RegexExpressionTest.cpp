@@ -238,6 +238,10 @@ TEST(RegexExpression, prefixRegexRunsRealRegex) {
   // prefiltering, see `getLiteralPrefixOfRegex`) is evaluated as a real regex.
   test("?vocab", "^al[abcp]", {F, T, F});
   test("?vocab", "^[aä]lpha", {F, T, T});
+  // An escaped letter is a character class, an escaped backslash is a
+  // backslash.
+  test("?vocab", "^alph\\\\w", {F, T, F});
+  test("?vocab", "^al\\\\\\\\pha", {F, F, F});
 }
 
 // A prefix regex rejects vocabulary entries outside the range of the prefix via
@@ -614,6 +618,46 @@ TEST(RegexExpression, prefixRegexInsideAggregate) {
   EXPECT_THAT(child->evaluate(&ctx.context),
               ::testing::VariantWith<VectorWithMemoryLimit<Id>>(
                   ::testing::ElementsAre(F, T, T)));
+}
+
+// Test the same for the codepoint order, where the values of a grouped
+// variable cannot be rejected via their `Id`, also not for `STRSTARTS` and for
+// a regex with flags.
+TEST(RegexExpression, guaranteedPrefixInsideAggregate) {
+  auto test = [](SparqlExpression::Ptr expression,
+                 const std::vector<Id>& expected,
+                 source_location l = AD_CURRENT_SOURCE_LOC()) {
+    auto trace = generateLocationTrace(std::move(l), "test");
+    auto aggregate =
+        std::make_unique<SampleExpression>(false, std::move(expression));
+    const auto* child = aggregate->children()[0].get();
+    ASSERT_TRUE(child->isInsideAggregate());
+    TestContext ctx{false};
+    ctx.context._groupedVariables = {Variable{"?vocab"}};
+    ctx.context._isPartOfGroupBy = true;
+    EXPECT_THAT(child->evaluate(&ctx.context),
+                ::testing::VariantWith<VectorWithMemoryLimit<Id>>(
+                    ::testing::ElementsAreArray(expected)));
+  };
+  // ?vocab column is `"Beta", "alpha", "älpha"`.
+  test(makeRegexExpression("?vocab", "^al"), {F, T, F});
+  test(makeRegexExpression("?vocab", "^AL", "i"), {F, T, F});
+  test(makeStrStartsExpression(variable("?vocab"), literal("\"al\"")),
+       {F, T, F});
+}
+
+// Test that with the legacy order, a regex that is just `^prefix` is evaluated
+// on the collation level of the vocabulary, with and without `STR()`.
+TEST(RegexExpression, prefixRegexWithLegacyOrder) {
+  for (bool childAsStr : {false, true}) {
+    TestContext ctx;
+    auto expression =
+        makeRegexExpression("?vocab", "^al", std::nullopt, childAsStr);
+    // ?vocab column is `"Beta", "alpha", "älpha"`.
+    EXPECT_THAT(expression->evaluate(&ctx.context),
+                ::testing::VariantWith<VectorWithMemoryLimit<Id>>(
+                    ::testing::ElementsAre(F, T, T)));
+  }
 }
 
 // _____________________________________________________________________________
