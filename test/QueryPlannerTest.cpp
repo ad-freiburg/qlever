@@ -3023,6 +3023,24 @@ TEST(QueryPlanner, graphVariablesWithinPattern) {
               internalVar(0), Variable{"?g"}));
 }
 
+// Test that a join of a scan on its graph variable with a subtree that yields
+// distinct graphs restricts the scan to these graphs.
+TEST(QueryPlanner, graphFilterJoin) {
+  auto scan = h::IndexScanFromStrings;
+  auto graphScan = scan("?s", "<p>", "?o", {}, NamedTag{}, {Variable{"?g"}},
+                        {ADDITIONAL_COLUMN_GRAPH_ID});
+
+  // The graphs come from a scan with a single variable, in both orders.
+  h::expect("SELECT * { GRAPH ?g { ?s <p> ?o } ?g <in> <m> }",
+            h::GraphFilterJoin(graphScan, scan("?g", "<in>", "<m>")));
+  h::expect("SELECT * { ?g <in> <m> . GRAPH ?g { ?s <p> ?o } }",
+            h::GraphFilterJoin(graphScan, scan("?g", "<in>", "<m>")));
+
+  // A scan with two variables does not yield distinct graphs.
+  h::expect("SELECT * { GRAPH ?g { ?s <p> ?o } ?g <in> ?m }",
+            h::Join(h::Sort(graphScan), scan("?g", "<in>", "?m")));
+}
+
 // _____________________________________________________________________________
 TEST(QueryPlanner, emptyGraphPattern) {
   h::expect("SELECT ?g WHERE { GRAPH ?g {} }",

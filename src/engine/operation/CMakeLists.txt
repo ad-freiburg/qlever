@@ -10,6 +10,7 @@ target_sources(engine PRIVATE
         ExplicitIdTableOperation.cpp
         ExternalValues.cpp
         Filter.cpp
+        GraphFilterJoin.cpp
         GroupBy.cpp
         GroupByImpl.cpp
         HasPredicateScan.cpp

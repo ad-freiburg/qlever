@@ -28,6 +28,7 @@
 #include "engine/operation/ExistsJoin.h"
 #include "engine/operation/ExplicitIdTableOperation.h"
 #include "engine/operation/Filter.h"
+#include "engine/operation/GraphFilterJoin.h"
 #include "engine/operation/GroupBy.h"
 #include "engine/operation/IndexScan.h"
 #include "engine/operation/Join.h"
@@ -319,6 +320,8 @@ inline auto Join = MatchTypeAndUnorderedChildren<::Join>;
 constexpr auto OptionalJoin = MatchTypeAndOrderedChildren<::OptionalJoin>;
 
 constexpr auto NeutralOptional = MatchTypeAndOrderedChildren<::NeutralOptional>;
+
+constexpr auto GraphFilterJoin = MatchTypeAndOrderedChildren<::GraphFilterJoin>;
 
 constexpr auto Minus = MatchTypeAndOrderedChildren<::Minus>;
 

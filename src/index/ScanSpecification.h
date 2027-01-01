@@ -77,6 +77,13 @@ class ScanSpecification {
 
   const GraphFilter& graphFilter() const { return graphFilter_; }
 
+  // Return a copy of this specification with the given graph filter.
+  ScanSpecification withGraphFilter(GraphFilter graphFilter) const {
+    ScanSpecification result = *this;
+    result.graphFilter_ = std::move(graphFilter);
+    return result;
+  }
+
   // Only used in tests.
   void setCol1Id(T col1Id) {
     col1Id_ = col1Id;
