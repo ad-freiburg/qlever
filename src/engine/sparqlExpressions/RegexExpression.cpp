@@ -149,8 +149,8 @@ struct RegexImpl {
   }
 };
 
-// The standard `REGEX` expression. It always evaluates the actual regex (via
-// Google's RE2 library) by delegating to the string-expression machinery.
+// The base of the standard `REGEX` expression. It evaluates the actual regex
+// (via Google's RE2 library) by delegating to the string-expression machinery.
 using RegexExpressionBase =
     string_expressions::StringExpressionImpl<2, RegexImpl, RegexValueGetter>;
 
@@ -202,9 +202,7 @@ class RegexExpression : public RegexExpressionBase {
                                   .usesLegacyVocabularyOrder()) {
       // NOTE: A `GROUP BY` can replace the expression of the variable among
       // the children of this expression, so use that one.
-      const SparqlExpression& child = *children()[0];
-      return legacyPrefixMatch_->evaluateForChild(
-          child.isStrExpression() ? *child.children()[0] : child, context);
+      return legacyPrefixMatch_->evaluateForChild(*children()[0], context);
     }
     if (!prefixInfo_.has_value()) {
       return RegexExpressionBase::evaluate(context);
@@ -385,9 +383,8 @@ SparqlExpression::Ptr makeRegexExpression(SparqlExpression::Ptr string,
   }
   detail::ensureIsValidRegexIfConstant(*regex);
   // Compute the prefix information (if the regex is a prefix regex) before the
-  // arguments are moved into the expression below. The actual regex is always
-  // evaluated by `RegexExpression`; the prefix only restricts which blocks and
-  // values it is evaluated on.
+  // arguments are moved into the expression below. The prefix only restricts
+  // on which blocks and values the regex is evaluated.
   auto prefixInfo = detail::getRegexPrefixInfo(*string, *regex, flags.get());
   // The range search that replaces the regex with the legacy order of the
   // vocabulary (see `RegexExpression::legacyPrefixMatch_`). It gets a copy of

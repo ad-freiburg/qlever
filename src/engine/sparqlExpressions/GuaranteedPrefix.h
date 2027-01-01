@@ -35,10 +35,11 @@ namespace sparqlExpression::detail {
 //    matters when the input is not sorted by the variable, because the lookups
 //    are then random accesses, which are expensive for a vocabulary on disk.
 //
-// The range is computed on the PRIMARY level of the collation, so it contains
-// every entry that starts with the prefix, but also others (e.g. "ABC" for
-// "abc"). The actual function therefore still has to be evaluated on all
-// values that are not rejected.
+// With the legacy order, the range is computed on the PRIMARY level of the
+// collation, so it contains every entry that starts with the prefix, but also
+// others (e.g. "ABC" for "abc"). The actual function therefore still has to be
+// evaluated on all values that are not rejected (see the NOTE at
+// `evaluateOrNullopt` for the codepoint order).
 class GuaranteedPrefix {
  private:
   Variable variable_;

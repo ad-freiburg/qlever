@@ -597,7 +597,7 @@ BlockMetadataRanges PrefixRegexExpression::evaluateOnPrefixRanges(
                   Id::makeFromVocabIndex(upperVocabIndex))
             : make<GreaterThanExpression>(
                   Id::makeFromVocabIndex(upperVocabIndex.decremented()));
-    // Case `!ql:prefix-match(?var, "prefix")`.
+    // Case of a negated prefix check like `!ql:prefix-match(?var, "prefix")`.
     // Prefilter ?var >= Id(next("prefix)) || ?var < Id("prefix).
     return OrExpression(
                make<LessThanExpression>(
