@@ -886,6 +886,7 @@ TEST(RegexExpression, canStringOfDatatypeStartWith) {
   EXPECT_FALSE(canStringOfDatatypeStartWith(Datatype::Int, "http://x/"));
   EXPECT_TRUE(canStringOfDatatypeStartWith(Datatype::Int, "12"));
   EXPECT_TRUE(canStringOfDatatypeStartWith(Datatype::EncodedVal, "a"));
+  EXPECT_ANY_THROW(canStringOfDatatypeStartWith(Datatype::Int, ""));
 
   EncodedIriManager manager{{"http://x/entity/Q", "http://y/node/"}};
   // A prefix of the prefix of a pattern, and an extension of it.
