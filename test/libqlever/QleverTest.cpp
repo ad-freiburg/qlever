@@ -335,6 +335,12 @@ TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
                                           ", \"", prefix, "\")"),
                              absl::StrCat(negation, "STRSTARTS(COALESCE(",
                                           argument, "), \"", prefix, "\")"));
+        // The same with a language tag, which only literals with that
+        // language tag are compatible with.
+        filters.emplace_back(absl::StrCat(negation, "STRSTARTS(", argument,
+                                          ", \"", prefix, "\"@en)"),
+                             absl::StrCat(negation, "STRSTARTS(COALESCE(",
+                                          argument, "), \"", prefix, "\"@en)"));
         filters.emplace_back(
             absl::StrCat(negation, "REGEX(", argument, ", \"^", prefix, "\")"),
             absl::StrCat(negation, "REGEX(COALESCE(", argument, "), \"^",
