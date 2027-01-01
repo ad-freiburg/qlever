@@ -687,9 +687,8 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   evalAndEqualityCheck(notSprqlExpr(regexSparql(varX, L("\"^prefix\""))),
                        pr(notExpr(prefixRegex(L("\"prefix\""))), varX));
   // The dedicated `ql:prefix-match` function is prefiltered in the same way as
-  // `STRSTARTS` (note that its argument is a plain prefix, not a regex). Unlike
-  // `STRSTARTS`, it is also prefiltered when negated, as it is defined via the
-  // very same range.
+  // `STRSTARTS` (note that its argument is a plain prefix, not a regex), also
+  // when negated.
   evalAndEqualityCheck(prefixMatchSparql(varX, L("\"prefix\"")),
                        pr(prefixRegex(L("\"prefix\"")), varX));
   evalAndEqualityCheck(notSprqlExpr(prefixMatchSparql(varX, L("\"prefix\""))),

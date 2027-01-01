@@ -179,8 +179,9 @@ class PrefixRegexExpression : public PrefilterExpression {
  private:
   TripleComponent::Literal prefixLiteral_;
   // `isNegated_ = true` implies that we prefilter a negated expression, hence
-  // `!ql:prefix-match()` (a negated `REGEX()` or `STRSTARTS()` is not
-  // prefiltered, see `GuaranteedPrefix::getPrefilterExpressionForMetadata`).
+  // `!ql:prefix-match()`, or a negated `REGEX()` or `STRSTARTS()` (see
+  // `GuaranteedPrefix::getPrefilterExpressionForMetadata` for when these are
+  // prefiltered).
   bool isNegated_;
   // If true, the values only start with a case variant of the prefix (for a
   // `REGEX()` with the `i` flag). The prefix is then shortened via
