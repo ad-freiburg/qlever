@@ -38,9 +38,9 @@ class SimpleStringComparatorImpl {
   using Level = LocaleManagerBase::Level;
 
   // Compare according to the `config` (see `LocaleConfig`). The
-  // `legacyVocabularyOrder_` is ignored: it only affects IRIs, and this class
-  // compares plain strings. Throw `std::runtime_error` if the locale cannot be
-  // constructed.
+  // `legacyVocabularyOrder_` is ignored: it only affects IRIs and literals,
+  // and this class compares plain strings. Throw `std::runtime_error` if the
+  // locale cannot be constructed.
   explicit SimpleStringComparatorImpl(const LocaleConfig& config)
       : locManager_(config) {}
 
@@ -475,7 +475,7 @@ class TripleComponentComparatorImpl {
   // by their content (and no word starts with this character).
   static constexpr char literalWithDatatypeMarker = '#';
 
-  // Return true iff IRIs are compared including their closing `>` (see
+  // Return true iff IRIs and literals are compared in the legacy way (see
   // `legacyVocabularyOrder_`).
   [[nodiscard]] bool usesLegacyVocabularyOrder() const {
     return legacyVocabularyOrder_;
@@ -567,17 +567,18 @@ class TripleComponentComparatorImpl {
       if (!legacyVocabularyOrder_ && ql::starts_with(langtagOrDatatype, "^^")) {
         first = literalWithDatatypeMarker;
       }
-    } else if (isPrefix && !legacyVocabularyOrder_ &&
-               first == literalWithDatatypeMarker) {
+    } else if constexpr (isPrefix) {
       // The prefix of the content of a literal with a datatype (see
       // `literalWithDatatypeMarker`).
-      res.remove_prefix(1);
-    } else if constexpr (!isPrefix) {
+      if (!legacyVocabularyOrder_ && first == literalWithDatatypeMarker) {
+        res.remove_prefix(1);
+      }
+    } else {
+      // Compare IRIs without their closing `>`, such that IRIs are sorted by
+      // their string (as SPARQL requires), e.g. `<a>` before `<a-b>`. With
+      // the `>`, the order would depend on how `>` compares to the next
+      // character (`-` here, see `legacyVocabularyOrder_`).
       if (first == '<' && !legacyVocabularyOrder_ && ql::ends_with(res, '>')) {
-        // Compare IRIs without their closing `>`, such that IRIs are sorted by
-        // their string (as SPARQL requires), e.g. `<a>` before `<a-b>`. With
-        // the `>`, the order would depend on how `>` compares to the next
-        // character (`-` here, see `legacyVocabularyOrder_`).
         res.remove_suffix(1);
       }
     }

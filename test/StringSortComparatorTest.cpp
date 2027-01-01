@@ -16,6 +16,21 @@
 using namespace std::literals;
 using ad_utility::source_location;
 
+namespace {
+// Return true iff `word` is in the range of a prefix search for `prefix`
+// according to the comparator `c` (the bounds are those of
+// `UnicodeVocabulary::prefix_range`).
+constexpr auto inRange = [](const auto& c, std::string_view word,
+                            std::string_view prefix) {
+  using L = LocaleManagerBase::Level;
+  auto lower = c.getSortKeyOfPrefix(prefix, L::PRIMARY);
+  auto upper =
+      c.transformToFirstPossibleBiggerValueOrNullopt(prefix, L::PRIMARY)
+          .value();
+  return !c(word, lower, L::PRIMARY) && c(word, upper, L::PRIMARY);
+};
+}  // namespace
+
 // ______________________________________________________________________________________________
 TEST(StringSortComparatorTest, TripleComponentComparatorQuarternary) {
   TripleComponentComparator comp(LocaleConfig{"en", "US", false});
@@ -390,10 +405,10 @@ TEST(StringSortComparatorNoICU, TripleComponentComparator) {
       comp.isLessInTotalWithExternalFlag("\"beta\"", false, "\"beta\"", true));
 }
 
-// Test that IRIs are compared without their closing `>` by default, so that an
-// IRI comes before the IRIs that it is a prefix of (as SPARQL requires), and
-// that the full IRIs are compared with `legacyVocabularyOrder_` (the order of
-// indexes built before).
+// Test that IRIs are compared without their closing `>` unless the order is
+// the legacy one, so that an IRI comes before the IRIs that it is a prefix of
+// (as SPARQL requires), and that the full IRIs are compared with
+// `legacyVocabularyOrder_` (the order of indexes built before).
 TEST(StringSortComparatorTest, IriOrderWithoutClosingBracket) {
   // Expect that `comp` sorts the words strictly in the order of `expected`.
   auto expectOrder = [](const auto& comp, std::vector<std::string> expected,
@@ -435,8 +450,8 @@ TEST(StringSortComparatorTest, IriOrderWithoutClosingBracket) {
        {"<x/a-b>", "<x/a/b>", "<x/a>", "<x/ab>"});
 
 #ifndef QLEVER_NO_UNICODE
-  // ICU collation (the default): `>` is a symbol, which comes after
-  // punctuation, but before digits and letters.
+  // ICU collation: `>` is a symbol, which comes after punctuation, but before
+  // digits and letters.
   using Icu = TripleComponentComparatorImpl<LocaleManagerICU>;
   test(Icu(LocaleConfig{"en", "US", false, false, false}),
        Icu(LocaleConfig{"en", "US", false, false, true}), numbers,
@@ -454,17 +469,7 @@ TEST(StringSortComparatorTest, IriOrderWithoutClosingBracket) {
 // ends with `>` matches no IRI (with the legacy order, it matches the IRI that
 // it equals).
 TEST(StringSortComparatorTest, IriPrefixKeepsTrailingBracket) {
-  using L = LocaleManagerBase::Level;
   auto test = [](const auto& comp, const auto& legacyComp) {
-    // Return true iff `word` is in the range of `prefix` according to `c`.
-    auto inRange = [](const auto& c, std::string_view word,
-                      std::string_view prefix) {
-      auto lower = c.getSortKeyOfPrefix(prefix, L::PRIMARY);
-      auto upper =
-          c.transformToFirstPossibleBiggerValueOrNullopt(prefix, L::PRIMARY)
-              .value();
-      return !c(word, lower, L::PRIMARY) && c(word, upper, L::PRIMARY);
-    };
     for (std::string_view word : {"<x/a>", "<x/a/b>", "<x/ab>"}) {
       EXPECT_FALSE(inRange(comp, word, "<x/a>")) << word;
       EXPECT_TRUE(inRange(comp, word, "<x/a")) << word;
@@ -517,15 +522,6 @@ TEST(StringSortComparatorTest, IriWithoutClosingBracket) {
 // first quotation mark that is not preceded by a backslash.
 TEST(StringSortComparatorTest, LiteralPrefixWithQuotesAndBackslashes) {
   using L = LocaleManagerBase::Level;
-  // Return true iff `word` is in the range of `prefix` according to `c`.
-  auto inRange = [](const auto& c, std::string_view word,
-                    std::string_view prefix) {
-    auto lower = c.getSortKeyOfPrefix(prefix, L::PRIMARY);
-    auto upper =
-        c.transformToFirstPossibleBiggerValueOrNullopt(prefix, L::PRIMARY)
-            .value();
-    return !c(word, lower, L::PRIMARY) && c(word, upper, L::PRIMARY);
-  };
   // Literals with the contents `x"y`, `x"z`, `x\`, and `x\"y\`.
   std::string quoteY = R"("x"y"@en)";
   std::string quoteZ = R"("x"z")";
@@ -562,15 +558,6 @@ TEST(StringSortComparatorTest, LiteralPrefixWithQuotesAndBackslashes) {
 // With the legacy order, all literals are sorted by their content.
 TEST(StringSortComparatorTest, LiteralsWithDatatypeFormTheirOwnBlock) {
   using L = LocaleManagerBase::Level;
-  // Return true iff `word` is in the range of `prefix` according to `c`.
-  auto inRange = [](const auto& c, std::string_view word,
-                    std::string_view prefix) {
-    auto lower = c.getSortKeyOfPrefix(prefix, L::PRIMARY);
-    auto upper =
-        c.transformToFirstPossibleBiggerValueOrNullopt(prefix, L::PRIMARY)
-            .value();
-    return !c(word, lower, L::PRIMARY) && c(word, upper, L::PRIMARY);
-  };
   std::string plain = R"("abc")";
   std::string withLanguage = R"("abc"@en)";
   std::string withDatatype = R"("abc"^^<http://example.org/type>)";
