@@ -393,9 +393,10 @@ TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
         // NOTE: With the legacy order, a `REGEX` that is just `^prefix` is
         // answered by a range search, which also matches strings that only
         // start with the prefix on the primary level of the collation.
-        if (order == VocabularyOrder::Legacy &&
-            fast.find("REGEX(") != std::string::npos &&
-            !ql::ends_with(fast, "\"i\")")) {
+        bool isJustPrefixRegex = fast.find("REGEX(") != std::string::npos &&
+                                 !absl::EndsWith(fast, ".\")") &&
+                                 !absl::EndsWith(fast, "\"i\")");
+        if (order == VocabularyOrder::Legacy && isJustPrefixRegex) {
           continue;
         }
         // NOTE: With the legacy order, the blocks for a negated `STRSTARTS`

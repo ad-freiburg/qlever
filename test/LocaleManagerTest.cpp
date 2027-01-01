@@ -354,7 +354,6 @@ TEST(LocaleManager, NoICUPrefixSortKey) {
       "b");
 }
 
-// _____________________________________________________________________________
 // Test that `getCaseVariantsOfPrefix` returns all case variants of a string,
 // extends only those for which the callback returns true, and falls back to a
 // shorter prefix if too many would have to be extended.
@@ -421,7 +420,6 @@ TEST(LocaleManagerTest, getCaseVariantsOfPrefix) {
               UnorderedElementsAre("a", "A"));
 }
 
-// _____________________________________________________________________________
 // Test that `getLongestPrefixWithCaseInvariantSortKey` ends before the first
 // code point that has a case variant with a different `PRIMARY` weight.
 TEST(LocaleManagerTest, getLongestPrefixWithCaseInvariantSortKey) {
