@@ -25,6 +25,7 @@
 #include "engine/sparqlExpressions/RegexExpression.h"
 #include "engine/sparqlExpressions/SampleExpression.h"
 #include "util/IndexTestHelpers.h"
+#include "util/UnicodeSupport.h"
 #include "util/VariableToColumnMapTestHelpers.h"
 
 using namespace sparqlExpression;
@@ -649,7 +650,12 @@ TEST(RegexExpression, guaranteedPrefixInsideAggregate) {
 
 // Test that with the legacy order, a regex that is just `^prefix` is evaluated
 // on the collation level of the vocabulary, with and without `STR()`.
+//
+// NOTE:
+// Expect an exact match from a binary without ICU, because it builds every
+// index with the codepoint order.
 TEST(RegexExpression, prefixRegexWithLegacyOrder) {
+  Id matchOnCollationLevel = ad_utility::useICUDefault ? T : F;
   for (bool childAsStr : {false, true}) {
     TestContext ctx;
     auto expression =
@@ -657,7 +663,7 @@ TEST(RegexExpression, prefixRegexWithLegacyOrder) {
     // ?vocab column is `"Beta", "alpha", "älpha"`.
     EXPECT_THAT(expression->evaluate(&ctx.context),
                 ::testing::VariantWith<VectorWithMemoryLimit<Id>>(
-                    ::testing::ElementsAre(F, T, T)));
+                    ::testing::ElementsAre(F, T, matchOnCollationLevel)));
   }
 }
 
