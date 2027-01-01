@@ -532,7 +532,7 @@ class TripleComponentComparatorImpl {
       std::string_view a, [[maybe_unused]] const Level level) const {
     std::string_view res = a;
     char first = a.empty() ? char{0} : a[0];
-    std::string_view langtag;
+    std::string_view langtagOrDatatype;
     if (first == '"') {
       // only remove the first character in case of literals that always start
       // with a quotation mark. For all other types we need this. <TODO> rework
@@ -555,16 +555,16 @@ class TripleComponentComparatorImpl {
         }
       }
       if (endPos != std::string::npos) {
-        // this should also be fine if there is no langtag (endPos == size()
+        // this should also be fine if there is neither (endPos == size()
         // according to cppreference.com
-        langtag = res.substr(endPos + 1);
+        langtagOrDatatype = res.substr(endPos + 1);
         res.remove_suffix(res.size() - endPos);
       } else {
-        langtag = "";
+        langtagOrDatatype = "";
       }
       // Literals with a datatype form a block of their own after all other
       // literals (see `literalWithDatatypeMarker`).
-      if (!legacyVocabularyOrder_ && ql::starts_with(langtag, "^^")) {
+      if (!legacyVocabularyOrder_ && ql::starts_with(langtagOrDatatype, "^^")) {
         first = literalWithDatatypeMarker;
       }
     } else if constexpr (isPrefix) {
@@ -583,10 +583,10 @@ class TripleComponentComparatorImpl {
       }
     }
     if constexpr (std::is_same_v<SplitValType, SplitVal>) {
-      return {first, locManager_.getSortKey(res, level), std::string{langtag},
-              std::string{a}};
+      return {first, locManager_.getSortKey(res, level),
+              std::string{langtagOrDatatype}, std::string{a}};
     } else if constexpr (std::is_same_v<SplitValType, SplitValNonOwning>) {
-      return {first, res, langtag, a};
+      return {first, res, langtagOrDatatype, a};
     } else {
       static_assert(ad_utility::alwaysFalse<SplitValType>);
     }
