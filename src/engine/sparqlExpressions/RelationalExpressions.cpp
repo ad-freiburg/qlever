@@ -241,6 +241,21 @@ ExpressionResult
   auto itA = generatorA.begin();
   auto itB = generatorB.begin();
 
+  // Call `function` with the alternative that `value` holds if `value` is a
+  // `std::variant`, and with `value` itself otherwise.
+  //
+  // NOTE: Unlike `ad_utility::visitWithVariantsAndParameters`, this does not
+  // copy `value`. The `LocalVocabEntryView` of a constant (see `idGenerator`)
+  // caches its position in the vocabulary, so a copy per row would repeat the
+  // lookup in the vocabulary for every row.
+  auto visitIfVariant = [](const auto& value, const auto& function) {
+    if constexpr (ad_utility::isVariant<std::decay_t<decltype(value)>>) {
+      std::visit(function, value);
+    } else {
+      function(value);
+    }
+  };
+
   for (size_t i = 0; i < resultSize; ++i) {
     auto impl = [&](const auto& x, const auto& y) {
       using X = std::decay_t<decltype(x)>;
@@ -252,7 +267,9 @@ ExpressionResult
             sparqlExpression::compareIdsOrStrings<Comp>(x, y, context)));
       }
     };
-    ad_utility::visitWithVariantsAndParameters(impl, *itA, *itB);
+    visitIfVariant(*itA, [&](const auto& x) {
+      visitIfVariant(*itB, [&](const auto& y) { impl(x, y); });
+    });
     ++itA;
     ++itB;
     context->cancellationHandle_->throwIfCancelled();

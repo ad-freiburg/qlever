@@ -7,6 +7,8 @@
 #ifndef QLEVER_SRC_ENGINE_SPARQLEXPRESSIONS_RELATIONALEXPRESSIONHELPERS_H
 #define QLEVER_SRC_ENGINE_SPARQLEXPRESSIONS_RELATIONALEXPRESSIONHELPERS_H
 
+#include <absl/cleanup/cleanup.h>
+
 #include "engine/sparqlExpressions/SparqlExpression.h"
 #include "global/ValueIdComparators.h"
 
@@ -137,6 +139,11 @@ Id makeValueId(const S& value, const EvaluationContext*) {
 // `StoresStringOrId`), and return the result. If the `value` is (or holds) a
 // `LocalVocabEntry`, then that `ValueId` points to a `LocalVocabEntryView` of
 // it, which is only valid during the call.
+//
+// NOTE: If `function` looks up the position of that view in the vocabulary,
+// the position is cached in the `LocalVocabEntry` afterwards. A later call for
+// the same entry (for example, for the next row) then does not repeat the
+// lookup.
 CPP_template(typename S, typename F)(requires StoresStringOrId<S>)
 decltype(auto) withValueId(const S& value, const EvaluationContext* context,
                            const F& function) {
@@ -148,6 +155,8 @@ decltype(auto) withValueId(const S& value, const EvaluationContext* context,
         value);
   } else if constexpr (ad_utility::isSimilar<S, LocalVocabEntry>) {
     LocalVocabEntryView view{value};
+    absl::Cleanup cachePosition{
+        [&value, &view]() { value.adoptCachedPositionInVocab(view); }};
     return function(makeValueId(view, context));
   } else {
     return function(makeValueId(value, context));
