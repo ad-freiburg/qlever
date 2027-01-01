@@ -12,6 +12,7 @@
 #include <boost/program_options.hpp>
 
 #include "./util/GTestHelpers.h"
+#include "index/VocabularyOrder.h"
 #include "index/vocabulary/VocabularyType.h"
 #include "util/EnumWithStringsProgramOptions.h"
 #include "util/HashMap.h"
@@ -67,6 +68,19 @@ TEST(EnumWithStrings, VocabularyTypeEnum) {
 // The WebAssembly/Emscripten build currently doesn't properly link
 // `boost::program_options`.
 #ifndef __wasm__
+// Test the strings of the `VocabularyOrder` and the error message for an
+// invalid one.
+TEST(EnumWithStrings, VocabularyOrder) {
+  using V = ad_utility::VocabularyOrder;
+  EXPECT_EQ(V::Legacy, V::fromString("legacy"));
+  EXPECT_EQ(V::Codepoint, V::fromString("codepoint"));
+  EXPECT_EQ(V::Legacy.toString(), "legacy");
+  EXPECT_EQ(V::Codepoint.toString(), "codepoint");
+  AD_EXPECT_THROW_WITH_MESSAGE(
+      V::fromString("collation"),
+      ::testing::HasSubstr("is not a valid vocabulary order"));
+}
+
 // _____________________________________________________________________________
 TEST(EnumWithStrings, BoostProgramOptions) {
   namespace po = boost::program_options;

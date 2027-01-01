@@ -1936,6 +1936,10 @@ TEST_F(PrefilterExpressionOnMetadataTest, testEqualityOperator) {
   ASSERT_NE(*prefixRegex(L("prefix"), true), *prefixRegex(L("pref"), true));
   ASSERT_NE(*prefixRegex(L("prefix"), false), *prefixRegex(L("prefix"), true));
   ASSERT_NE(*prefixRegex(L("prefix")), *prefixRegex(L("prefix"), false, true));
+  ASSERT_NE(*prefixRegex(L("prefix")),
+            *prefixRegex(L("prefix"), false, false, true));
+  ASSERT_EQ(*prefixRegex(L("prefix"), false, false, true),
+            *prefixRegex(L("prefix"), false, false, true));
   ASSERT_EQ(*prefixRegex(L("prefix"), false, true)->logicalComplement(),
             *prefixRegex(L("prefix"), true, true));
   ASSERT_EQ(*prefixRegex(L(""), false), *prefixRegex(L(""), false));
@@ -2094,6 +2098,11 @@ TEST_F(PrefilterExpressionOnMetadataTest,
       matcher(
           "Prefilter PrefixRegexExpression with prefix \"str\".\nExpression is "
           "negated: false.\nCase-insensitive.\n.\n"));
+  EXPECT_THAT(
+      *prefixRegex(L("str"), false, false, true),
+      matcher(
+          "Prefilter PrefixRegexExpression with prefix \"str\".\nExpression is "
+          "negated: false.\nKeeps split-off literals.\n.\n"));
 }
 
 // Test PrefilterExpression unknown `CompOp comparison` value detection.
