@@ -1368,6 +1368,116 @@ TEST(ParserTest, LanguageFilterPostProcessing) {
     EXPECT_THAT(triples,
                 ::testing::ElementsAre(::testing::AnyOf(variantA, variantB)));
   }
+  // Property paths whose end at the filtered variable is a plain IRI are
+  // rewritten as well (https://github.com/ad-freiburg/qlever/issues/2557).
+  {
+    auto expectRewrittenTo =
+        [](std::string_view triple, const SparqlTriple& expected,
+           ad_utility::source_location loc = AD_CURRENT_SOURCE_LOC()) {
+          auto l = generateLocationTrace(loc);
+          ParsedQuery q = parseQuery(absl::StrCat(
+              "SELECT * { ", triple, " FILTER (LANG(?y) = \"en\")}"));
+          EXPECT_TRUE(q._rootGraphPattern._filters.empty());
+          ASSERT_EQ(q._rootGraphPattern._graphPatterns.size(), 1);
+          EXPECT_THAT(q._rootGraphPattern._graphPatterns[0].getBasic()._triples,
+                      ::testing::ElementsAre(expected));
+        };
+    auto a = PropertyPath::fromIri(iri("<a>"));
+    auto b = PropertyPath::fromIri(iri("<b>"));
+    auto labelEn = makeTaggedPath("<label>", "en");
+    auto altLabelEn = makeTaggedPath("<altLabel>", "en");
+    using PP = PropertyPath;
+
+    // Sequence ending in the variable.
+    expectRewrittenTo(
+        "?x <a>/<b>/<label> ?y .",
+        SparqlTriple{Var{"?x"}, PP::makeSequence({a, b, labelEn}), Var{"?y"}});
+    // Inverse path with the variable as subject.
+    expectRewrittenTo(
+        "?y ^<label> ?x .",
+        SparqlTriple{Var{"?y"}, PP::makeInverse(labelEn), Var{"?x"}});
+    // Sequence starting with an inverse path at the variable.
+    expectRewrittenTo(
+        "?y ^<label>/<a> ?x .",
+        SparqlTriple{Var{"?y"}, PP::makeSequence({PP::makeInverse(labelEn), a}),
+                     Var{"?x"}});
+    // Only the last element of the sequence is relevant.
+    expectRewrittenTo(
+        "?x ^<label>/<a> ?y .",
+        SparqlTriple{
+            Var{"?x"},
+            PP::makeSequence({PP::makeInverse(PP::fromIri(iri("<label>"))),
+                              PP::fromIri(iri("<a>").withLanguageTag("en"))}),
+            Var{"?y"}});
+    // Inverse of a sequence.
+    expectRewrittenTo(
+        "?y ^(<a>/<label>) ?x .",
+        SparqlTriple{Var{"?y"}, PP::makeInverse(PP::makeSequence({a, labelEn})),
+                     Var{"?x"}});
+    // Alternatives where every branch can be rewritten.
+    expectRewrittenTo(
+        "?x <label>|<altLabel> ?y .",
+        SparqlTriple{Var{"?x"}, PP::makeAlternative({labelEn, altLabelEn}),
+                     Var{"?y"}});
+    expectRewrittenTo(
+        "?x <a>/(<label>|<b>/<altLabel>) ?y .",
+        SparqlTriple{
+            Var{"?x"},
+            PP::makeSequence(
+                {a, PP::makeAlternative(
+                        {labelEn, PP::makeSequence({b, altLabelEn})})}),
+            Var{"?y"}});
+    // Alternatives that can never yield a literal at the variable are dropped.
+    expectRewrittenTo("?x <label>|^<b> ?y .",
+                      SparqlTriple{Var{"?x"}, labelEn, Var{"?y"}});
+    expectRewrittenTo("?x <label>|<a>/^<b>|(^<b>)+ ?y .",
+                      SparqlTriple{Var{"?x"}, labelEn, Var{"?y"}});
+    expectRewrittenTo(
+        "?x <label>|^<b>|<altLabel> ?y .",
+        SparqlTriple{Var{"?x"}, PP::makeAlternative({labelEn, altLabelEn}),
+                     Var{"?y"}});
+    expectRewrittenTo(
+        "?y <a>|^<label> ?x .",
+        SparqlTriple{Var{"?y"}, PP::makeInverse(labelEn), Var{"?x"}});
+  }
+  // Property paths that cannot be rewritten fall back to the
+  // `ql:langtag` triple.
+  {
+    auto expectFallback = [](std::string_view triple,
+                             ad_utility::source_location loc =
+                                 AD_CURRENT_SOURCE_LOC()) {
+      auto l = generateLocationTrace(loc);
+      ParsedQuery q = parseQuery(
+          absl::StrCat("SELECT * { ", triple, " FILTER (LANG(?y) = \"en\")}"));
+      EXPECT_TRUE(q._rootGraphPattern._filters.empty());
+      ASSERT_EQ(q._rootGraphPattern._graphPatterns.size(), 1);
+      const auto& triples =
+          q._rootGraphPattern._graphPatterns[0].getBasic()._triples;
+      ASSERT_EQ(triples.size(), 2);
+      EXPECT_EQ(triples[1],
+                (SparqlTriple{
+                    Var{"?y"}, PropertyPath::fromIri(iri(LANGUAGE_PREDICATE)),
+                    ad_utility::triple_component::Iri::fromLangtag("en")}));
+    };
+    // No alternative can yield a literal at the variable.
+    expectFallback("?x ^<label>|<a>/^<b> ?y .");
+    // An alternative cannot be rewritten.
+    expectFallback("?x <label>|<b>* ?y .");
+    expectFallback("?x <label>|(^<b>)* ?y .");
+    expectFallback("?x <label>|ql:someInternalPredicate ?y .");
+    expectFallback("?x <label>|!<b> ?y .");
+    // The variable is the subject of a non-inverted predicate.
+    expectFallback("?y <a>/<label> ?x .");
+    // The variable is at the object end of an inverted predicate.
+    expectFallback("?x <a>/^<label> ?y .");
+    // Paths with a length range and negated paths.
+    expectFallback("?x <label>* ?y .");
+    expectFallback("?x <a>/<label>+ ?y .");
+    expectFallback("?x <label>? ?y .");
+    expectFallback("?x !<label> ?y .");
+    // QLever-internal predicates.
+    expectFallback("?x <a>/ql:someInternalPredicate ?y .");
+  }
   // Test the case when we have no predicate to work with and more than one
   // language.
   {
