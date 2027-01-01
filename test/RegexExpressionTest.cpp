@@ -657,7 +657,7 @@ TEST(RegexExpression, guaranteedPrefixInsideAggregate) {
 TEST(RegexExpression, prefixRegexWithLegacyOrder) {
   Id matchOnCollationLevel = ad_utility::useICUDefault ? T : F;
   for (bool childAsStr : {false, true}) {
-    TestContext ctx;
+    TestContext ctx{true};
     auto expression =
         makeRegexExpression("?vocab", "^al", std::nullopt, childAsStr);
     // ?vocab column is `"Beta", "alpha", "älpha"`.
