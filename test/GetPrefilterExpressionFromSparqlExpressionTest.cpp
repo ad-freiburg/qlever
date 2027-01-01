@@ -609,8 +609,12 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
     ad_utility::testing::TestIndexConfig config;
     config.vocabularyOrder = ad_utility::VocabularyOrder::Legacy;
     auto* legacyQec = ad_utility::testing::getQec(std::move(config));
-    makeEvalAndEqualityCheck(legacyQec->getLocalVocabContext())(
-        regexSparql(varX, L("\"^\"")), pr(prefixRegex(L("\"\"")), varX));
+    // NOTE: A binary without ICU builds every index with the codepoint order.
+    const auto& context = legacyQec->getLocalVocabContext();
+    if (context.hasLegacyVocabularyOrder()) {
+      makeEvalAndEqualityCheck(context)(regexSparql(varX, L("\"^\"")),
+                                        pr(prefixRegex(L("\"\"")), varX));
+    }
   }
   // The prefilter of a `REGEX` that is evaluated as a regex keeps the literals
   // that a split vocabulary keeps apart (their content can match).
