@@ -133,14 +133,15 @@ class SparqlExpressionPimpl {
   // Return the size and cost estimate for this expression if it is used as the
   // expression of a `FILTER` clause given that the input has `inputSize` many
   // elements and the input is sorted by the variable `firstSortedVariable`.
-  // `std::nullopt` for the second argument means, that the input is not sorted
-  // at all.
+  // `std::nullopt` for that argument means, that the input is not sorted at
+  // all. The `context` gives access to the properties of the index that an
+  // estimate may depend on.
   struct Estimates {
     size_t sizeEstimate;
     size_t costEstimate;
   };
   Estimates getEstimatesForFilterExpression(
-      uint64_t inputSizeEstimate,
+      const LocalVocabContext& context, uint64_t inputSizeEstimate,
       const std::optional<Variable>& primarySortKeyVariable);
 
   // For a concise description of this method and its functionality, refer to
