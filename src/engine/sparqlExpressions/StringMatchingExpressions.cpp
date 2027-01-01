@@ -55,12 +55,18 @@ class StrStartsExpression : public StrStartsExpressionBase {
   // `std::nullopt` unless the arguments are `?var` or `STR(?var)` and a
   // constant non-empty simple literal (see `makeStrStartsExpression`).
   std::optional<GuaranteedPrefix> prefix_;
+  // The same for the prefilter, but also for a pattern with a language tag.
+  // For such a pattern, a value outside of the range of the prefix yields
+  // `false` or UNDEF, which is all the same for the blocks to skip.
+  std::optional<GuaranteedPrefix> prefixForPrefilter_;
 
  public:
   StrStartsExpression(Ptr child, Ptr pattern,
-                      std::optional<GuaranteedPrefix> prefix)
+                      std::optional<GuaranteedPrefix> prefix,
+                      std::optional<GuaranteedPrefix> prefixForPrefilter)
       : StrStartsExpressionBase{std::move(child), std::move(pattern)},
-        prefix_{std::move(prefix)} {}
+        prefix_{std::move(prefix)},
+        prefixForPrefilter_{std::move(prefixForPrefilter)} {}
 
   // Evaluate `STRSTARTS` on all values that are not rejected by
   // `GuaranteedPrefix::evaluateOrNullopt`.
@@ -87,10 +93,10 @@ class StrStartsExpression : public StrStartsExpressionBase {
 
   std::vector<PrefilterExprVariablePair> getPrefilterExpressionForMetadata(
       const LocalVocabContext& context, bool isNegated) const override {
-    if (!prefix_.has_value()) {
+    if (!prefixForPrefilter_.has_value()) {
       return {};
     }
-    return prefix_->getPrefilterExpressionForMetadata(
+    return prefixForPrefilter_->getPrefilterExpressionForMetadata(
         isNegated, !context.hasLegacyVocabularyOrder());
   }
 };
@@ -128,16 +134,23 @@ Expr makeStrStartsExpression(Expr child1, Expr child2) {
   // compatible with every string literal, so that a value outside of the range
   // of the prefix yields `false` (see `StrStartsImpl`).
   std::optional<detail::GuaranteedPrefix> prefix;
+  std::optional<detail::GuaranteedPrefix> prefixForPrefilter;
   auto pattern = detail::getLiteralFromLiteralExpression(child2.get());
-  if (pattern.has_value() && !pattern->hasLanguageTag() &&
-      !pattern->hasDatatype()) {
+  if (pattern.has_value() && !pattern->hasDatatype()) {
     // Without `STR()`, an IRI and a literal with a datatype yield UNDEF (not
     // `false`).
-    prefix = detail::GuaranteedPrefix::fromChildOrNullopt(
-        *child1, std::string{pattern->getContent()}, false, false, false);
+    auto makePrefix = [&child1, &pattern]() {
+      return detail::GuaranteedPrefix::fromChildOrNullopt(
+          *child1, std::string{pattern->getContent()}, false, false, false);
+    };
+    prefixForPrefilter = makePrefix();
+    if (!pattern->hasLanguageTag()) {
+      prefix = makePrefix();
+    }
   }
   return std::make_unique<StrStartsExpression>(
-      std::move(child1), std::move(child2), std::move(prefix));
+      std::move(child1), std::move(child2), std::move(prefix),
+      std::move(prefixForPrefilter));
 }
 
 Expr makeStrEndsExpression(Expr child1, Expr child2) {
