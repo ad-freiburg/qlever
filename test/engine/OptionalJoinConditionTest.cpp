@@ -246,10 +246,14 @@ std::vector<std::optional<Variable>> toVariables(const Relation& relation) {
       }));
 }
 
-// A fully materialized `ValuesForTesting` for `relation`.
-std::shared_ptr<QueryExecutionTree> makeTree(const Relation& relation) {
+// A `ValuesForTesting` for `relation`. If its result is requested lazily, it
+// yields all rows as a single block, unless `forceFullyMaterialized` is true.
+std::shared_ptr<QueryExecutionTree> makeTree(
+    const Relation& relation, bool forceFullyMaterialized = false) {
   return ad_utility::makeExecutionTree<ValuesForTesting>(
-      getQec(), toIdTable(relation), toVariables(relation));
+      getQec(), toIdTable(relation), toVariables(relation), false,
+      std::vector<ColumnIndex>{}, makeLocalVocab(), std::nullopt,
+      forceFullyMaterialized);
 }
 
 // Parse a SPARQL expression, e.g. `?y < ?z`.
@@ -324,9 +328,11 @@ TEST(OptionalJoinWithCondition, basicFiltering) {
 namespace {
 
 // A `ValuesForTesting` for `relation` that yields its rows lazily, in blocks of
-// `blockSize` rows. The `relation` has to be sorted by its first column.
+// `blockSize` rows. If `isSorted` is true, the `relation` has to be sorted by
+// its first column. Otherwise, the `OptionalJoin` sorts it with a `Sort`.
 std::shared_ptr<QueryExecutionTree> makeTreeInBlocks(const Relation& relation,
-                                                     size_t blockSize) {
+                                                     size_t blockSize,
+                                                     bool isSorted = true) {
   std::vector<IdTable> blocks;
   for (const auto& block : relation.rows_ | ::ranges::views::chunk(blockSize)) {
     blocks.push_back(
@@ -339,26 +345,43 @@ std::shared_ptr<QueryExecutionTree> makeTreeInBlocks(const Relation& relation,
   }
   return ad_utility::makeExecutionTree<ValuesForTesting>(
       getQec(), std::move(blocks), toVariables(relation), false,
-      std::vector<ColumnIndex>{0});
+      isSorted ? std::vector<ColumnIndex>{0} : std::vector<ColumnIndex>{});
+}
+
+// A fully materialized `ValuesForTesting` for `relation`, which has to be
+// sorted by its first column. The `OptionalJoin` then doesn't add a `Sort`.
+std::shared_ptr<QueryExecutionTree> makeSortedTree(const Relation& relation) {
+  return ad_utility::makeExecutionTree<ValuesForTesting>(
+      getQec(), toIdTable(relation), toVariables(relation), false,
+      std::vector<ColumnIndex>{0}, makeLocalVocab(), std::nullopt, true);
 }
 
 // How the inputs are passed to the `OptionalJoin`.
 enum struct InputMode {
-  // Both inputs are fully materialized.
+  // Both inputs are fully materialized, and the `OptionalJoin` sorts them with
+  // a `Sort`. If the left input is not larger, it uses the
+  // `IndexNestedLoopJoin` instead, which doesn't need the right input sorted.
   Materialized,
+  // Both inputs are fully materialized and already sorted by their first
+  // column, so the `OptionalJoin` uses the zipper join or the galloping join.
+  MaterializedSorted,
   // The inputs are sorted by their first column, and one or both of them are
   // split into blocks of one row that are yielded lazily.
   LazyLeft,
   LazyRight,
   LazyBoth,
 };
-constexpr std::array allInputModes{InputMode::Materialized, InputMode::LazyLeft,
-                                   InputMode::LazyRight, InputMode::LazyBoth};
+constexpr std::array allInputModes{
+    InputMode::Materialized, InputMode::MaterializedSorted, InputMode::LazyLeft,
+    InputMode::LazyRight, InputMode::LazyBoth};
 
 // An `OptionalJoin` of `left` and `right` with `condition`, where the inputs
 // are passed as described by `mode`.
 OptionalJoin makeJoinForMode(const Relation& left, const Relation& right,
                              const std::string& condition, InputMode mode) {
+  if (mode == InputMode::MaterializedSorted) {
+    return makeJoin(makeSortedTree(left), makeSortedTree(right), {condition});
+  }
   bool leftInBlocks =
       mode == InputMode::LazyLeft || mode == InputMode::LazyBoth;
   bool rightInBlocks =
@@ -527,6 +550,136 @@ TEST(OptionalJoinWithCondition, gallopingJoin) {
   expectOptionalJoin(
       left, right, "?y < ?z",
       rows({{1, 10, 15}, {2, 20, U}, {3, 30, U}, {4, 40, 41}, {4, 40, 42}}));
+}
+
+// Test that the condition is also evaluated by the `IndexNestedLoopJoin`, which
+// the `OptionalJoin` uses if the right input is sorted by a `Sort` and the left
+// input is not larger.
+//
+// NOTE: The `IndexNestedLoopJoin` is the only implementation whose result is
+// not sorted.
+TEST(OptionalJoinWithCondition, indexNestedLoopJoin) {
+  Relation left{{"?x", "?y"}, rows({{1, 10}, {2, 20}, {3, 30}, {4, 40}})};
+  Relation right{{"?x", "?z"},
+                 rows({{4, 41}, {1, 5}, {2, 1}, {4, 42}, {1, 15}, {2, 2}})};
+  for (bool requestLaziness : {false, true}) {
+    auto join = makeJoin(left, right, {"?y < ?z"});
+    ASSERT_TRUE(join.resultSortedOn().empty());
+    EXPECT_THAT(
+        computeRows(join, requestLaziness),
+        ::testing::UnorderedElementsAreArray(rows(
+            {{1, 10, 15}, {2, 20, U}, {3, 30, U}, {4, 40, 41}, {4, 40, 42}})));
+  }
+}
+
+// Test that the `IndexNestedLoopJoin` with a lazy right input and a lazy result
+// yields one block for each block of the right input with the pairs for which
+// the condition holds, and then one block with the rows without a match.
+TEST(OptionalJoinWithCondition, indexNestedLoopJoinWithLazyRightInput) {
+  // The right input is not sorted, so the `OptionalJoin` adds a `Sort`, which
+  // the `IndexNestedLoopJoin` skips. Each right row is a block of its own.
+  Relation left{{"?x", "?y"}, rows({{1, 10}, {2, 20}, {3, 30}})};
+  Relation right{{"?x", "?z"}, rows({{2, 25}, {1, 5}, {2, 5}, {1, 15}})};
+  auto join =
+      makeJoin(makeTree(left), makeTreeInBlocks(right, 1, false), {"?y < ?z"});
+  auto result = join.computeResultOnlyForTesting(true);
+  ASSERT_FALSE(result.isFullyMaterialized());
+  std::vector<std::vector<Row>> blocks;
+  for (auto& pair : result.idTables()) {
+    blocks.push_back(toRows(pair.idTable_.asStaticView<0>()));
+  }
+
+  // The condition doesn't hold for the second and the third right row, so
+  // their blocks are empty. The left row with `?x = 3` has no partner.
+  EXPECT_THAT(blocks,
+              ElementsAre(ElementsAre(Row{I(2), I(20), I(25)}), ElementsAre(),
+                          ElementsAre(), ElementsAre(Row{I(1), I(10), I(15)}),
+                          ElementsAre(Row{I(3), I(30), U})));
+}
+
+// Test that the `IndexNestedLoopJoin` finds the match of a left row also if it
+// comes after more than `CHUNK_SIZE` other pairs.
+//
+// NOTE: The join then stops several times to write and filter the pairs found
+// so far. The right input is a single lazy block or fully materialized.
+TEST(OptionalJoinWithCondition, indexNestedLoopJoinSeveralChunks) {
+  // Left: `?x = ?y = k` for `k < 1'000`. Right: `?x = i % 1'000` and
+  // `?z = i / 1'000` for `i < 250'000`, in this order. So each left row has
+  // the partners `?z = 0, ..., 249`, and each right row has one partner, so
+  // the matching stops after every `CHUNK_SIZE` right rows, which gives three
+  // chunks.
+  static_assert(qlever::joinHelpers::CHUNK_SIZE == 100'000);
+  Relation left{{"?x", "?y"}, {}};
+  for (int64_t k = 0; k < 1'000; ++k) {
+    left.rows_.push_back({I(k), I(k)});
+  }
+  Relation right{{"?x", "?z"}, {}};
+  for (int64_t i = 0; i < 250'000; ++i) {
+    right.rows_.push_back({I(i % 1'000), I(i / 1'000)});
+  }
+
+  // With `?z >= ?y`, the left row with `?y = k` has the `250 - k` matches
+  // `?z = k, ..., 249` if `k < 250`. For `k = 249`, the only match is in the
+  // third chunk. The left rows with `k >= 250` have no match and get a row
+  // with UNDEF.
+  for (auto [forceFullyMaterialized, requestLaziness] :
+       ::ranges::views::cartesian_product(std::array{false, true},
+                                          std::array{false, true})) {
+    auto join = makeJoin(makeTree(left),
+                         makeTree(right, forceFullyMaterialized), {"?z >= ?y"});
+    ASSERT_TRUE(join.resultSortedOn().empty());
+    std::vector<size_t> numMatches(1'000, 0);
+    std::vector<size_t> numUndef(1'000, 0);
+    for (const Row& row : computeRows(join, requestLaziness)) {
+      auto k = row.at(1).getInt();
+      if (row.at(2).isUndefined()) {
+        ++numUndef.at(k);
+      } else {
+        EXPECT_GE(row.at(2).getInt(), k);
+        ++numMatches.at(k);
+      }
+    }
+    for (int64_t k = 0; k < 1'000; ++k) {
+      EXPECT_EQ(numMatches.at(k),
+                static_cast<size_t>(std::max<int64_t>(250 - k, 0)))
+          << k;
+      EXPECT_EQ(numUndef.at(k), k < 250 ? 0u : 1u) << k;
+    }
+  }
+}
+
+// Test that each left row gets exactly its match or one row with UNDEF if the
+// `IndexNestedLoopJoin` stops the matching after a right row whose pairs go
+// beyond `CHUNK_SIZE`.
+TEST(OptionalJoinWithCondition, indexNestedLoopJoinRightRowWithManyPartners) {
+  // Left: `?x = 0` and `?y = k` for `k < 999`. Right: `?x = 0` and `?z = 2 * i`
+  // for `i < 1'000`. So each right row has all 999 left rows as partners, and
+  // the matching stops after every 101 right rows, which have 100'899 pairs.
+  static_assert(qlever::joinHelpers::CHUNK_SIZE == 100'000);
+  Relation left{{"?x", "?y"}, {}};
+  for (int64_t k = 0; k < 999; ++k) {
+    left.rows_.push_back({I(0), I(k)});
+  }
+  Relation right{{"?x", "?z"}, {}};
+  for (int64_t i = 0; i < 1'000; ++i) {
+    right.rows_.push_back({I(0), I(2 * i)});
+  }
+
+  // With `?y = ?z`, the left rows with an even `k` have exactly one match, the
+  // others get a row with UNDEF.
+  std::vector<Row> expected;
+  for (int64_t k = 0; k < 999; ++k) {
+    expected.push_back({I(0), I(k), k % 2 == 0 ? I(k) : U});
+  }
+  for (auto [forceFullyMaterialized, requestLaziness] :
+       ::ranges::views::cartesian_product(std::array{false, true},
+                                          std::array{false, true})) {
+    auto join = makeJoin(makeTree(left),
+                         makeTree(right, forceFullyMaterialized), {"?y = ?z"});
+    ASSERT_TRUE(join.resultSortedOn().empty());
+    EXPECT_THAT(computeRows(join, requestLaziness),
+                ::testing::UnorderedElementsAreArray(expected));
+  }
 }
 
 // Test that the result has no join column if `keepJoinColumns` is false and
@@ -952,6 +1105,8 @@ void expectResultMatchesReference(
 // galloping join (see `gallopingJoin`): the zipper join without UNDEF, the
 // `specialOptionalJoin` (UNDEF only in the last join column on the left), and
 // the general zipper join with UNDEF, which can write rows out of order.
+// Without UNDEF and if the left input is not larger, it covers the
+// `IndexNestedLoopJoin`, also with several join columns.
 TEST(OptionalJoinWithCondition, joinColumnsWithUndefRandomInputs) {
   std::mt19937 gen{7};
   struct Config {
@@ -1017,6 +1172,46 @@ TEST(OptionalJoinWithCondition, joinColumnsWithUndefRandomInputs) {
               }
             }
           }
+        }
+      }
+    }
+  }
+}
+
+// Test that the `IndexNestedLoopJoin` gives the same result as
+// `referenceLeftJoin` on random inputs with one join column without UNDEF,
+// both with a materialized right input and with one that is yielded in blocks.
+//
+// NOTE: The right input is not sorted, so the `OptionalJoin` adds a `Sort`,
+// which the `IndexNestedLoopJoin` skips. With the right input in blocks, the
+// condition is evaluated on the pairs of each block on their own.
+TEST(OptionalJoinWithCondition, indexNestedLoopJoinRandomInputs) {
+  std::mt19937 gen{23};
+  struct Config {
+    size_t sizeLeft_;
+    size_t sizeRight_;
+    int64_t maxValue_;
+  };
+  std::vector<Config> configs{{5, 20, 6}, {20, 20, 6}, {10, 40, 2},
+                              {1, 30, 1}, {0, 10, 6},  {30, 300, 20}};
+  for (const auto& condition : testConditions()) {
+    for (const auto& c : configs) {
+      auto left =
+          randomRelation(gen, {"?x", "?y"}, c.sizeLeft_, c.maxValue_, {0, 0.1});
+      auto right = randomRelation(gen, {"?x", "?z"}, c.sizeRight_, c.maxValue_,
+                                  {0, 0.1});
+      for (bool rightInBlocks : {false, true}) {
+        for (bool keepJoinColumns : {true, false}) {
+          auto join = makeJoin(makeTree(left),
+                               rightInBlocks ? makeTreeInBlocks(right, 4, false)
+                                             : makeTree(right),
+                               {condition.sparql_}, keepJoinColumns);
+          ASSERT_TRUE(join.resultSortedOn().empty());
+          expectResultMatchesReference(
+              join, left, right, condition,
+              absl::StrCat(
+                  "right input in blocks ", rightInBlocks ? "true" : "false",
+                  ", keepJoinColumns ", keepJoinColumns ? "true" : "false"));
         }
       }
     }

@@ -16,6 +16,7 @@
 
 // Forward declaration
 class IndexScan;
+class OptionalJoinConditionEvaluator;
 class OptionalJoin : public Operation {
  public:
   // The condition of the left join: the conjunction (see
@@ -51,7 +52,8 @@ class OptionalJoin : public Operation {
   // A pair of a left and a right row is only part of the result if the
   // `condition_` is true for the joined row. A left row without a partner for
   // which this holds is part of the result once, with UNDEF on the right. The
-  // filters of the joins refer to this expression, see `makeConditionFilter`.
+  // joins evaluate this expression with an `OptionalJoinConditionEvaluator`,
+  // which refers to it, see `makeConditionEvaluator`.
   // It contains no `EXISTS`, see `throwIfConditionContainsExists`.
   JoinCondition condition_;
 
@@ -176,10 +178,20 @@ class OptionalJoin : public Operation {
   // subclasses of `OptionalJoinConditionFilter`, depending on whether the join
   // writes the left rows in order. Requires a `condition_`, which has to stay
   // alive longer than the filter. The `extraArgs` are passed to the
-  // constructor of the `Filter` after the columns (the number of join columns
+  // constructor of the `Filter` after the evaluator (the number of join columns
   // for `OptionalJoinConditionFilterSortedByJoinValue`).
   template <typename Filter, typename... ExtraArgs>
   std::unique_ptr<Filter> makeConditionFilter(ExtraArgs... extraArgs) const;
+
+  // Return an evaluator of the `condition_` for the rows that the join
+  // algorithms write, see `columnsOfJoinedRows`. Requires a `condition_`, which
+  // has to stay alive longer than the evaluator.
+  OptionalJoinConditionEvaluator makeConditionEvaluator() const;
+
+  // The variables of the rows that the join algorithms write, in the order of
+  // their columns. This is the order before `permutationResult()` of the
+  // `getJoinColumnMapping()` is applied.
+  VariableToColumnMap columnsOfJoinedRows() const;
 
   std::unique_ptr<Operation> cloneImpl() const override;
 
@@ -192,8 +204,10 @@ class OptionalJoin : public Operation {
   // sorted.
   std::vector<ColumnIndex> leftJoinColumns() const;
 
-  // Nested loop join optimization than can apply when a memory intensive sort
-  // can be avoided this way.
+  // Nested loop join optimization that can apply when a memory intensive sort
+  // can be avoided this way. This also works if a `condition_` has to be
+  // evaluated on the joined rows. See `isIndexNestedLoopJoinSuitable` for when
+  // this optimization is used.
   std::optional<Result> tryIndexNestedLoopJoinIfSuitable(bool requestLaziness);
 
   std::optional<std::shared_ptr<QueryExecutionTree>>

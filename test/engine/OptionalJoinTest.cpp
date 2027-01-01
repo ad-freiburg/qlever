@@ -580,6 +580,71 @@ TEST(OptionalJoin, computeLazyOptionalJoinIndexNestedLoopJoinOptimization) {
   EXPECT_EQ(runtimeInfo.numRows_, 0);
 }
 
+// Test that the `IndexNestedLoopJoin` gives each pair exactly once if the
+// matching stops several times because there are more than `CHUNK_SIZE` pairs,
+// for a right input that is a single block and for one that is fully
+// materialized, and for a materialized and a lazy result.
+TEST(OptionalJoin, indexNestedLoopJoinWithMoreThanChunkSizePairs) {
+  // Left: `?x = 0` and `?y = k` for `k < 999`. Right: `?x = 0` and `?z = i` for
+  // `i < 1'000`. So each right row has all 999 left rows as partners, and the
+  // matching stops after every 101 right rows, which have 100'899 pairs.
+  static_assert(qlever::joinHelpers::CHUNK_SIZE == 100'000);
+  auto* qec = getQec();
+  IdTable left{2, makeAllocator()};
+  for (int64_t k = 0; k < 999; ++k) {
+    left.push_back({IntId(0), IntId(k)});
+  }
+  IdTable right{2, makeAllocator()};
+  for (int64_t i = 0; i < 1'000; ++i) {
+    right.push_back({IntId(0), IntId(i)});
+  }
+
+  for (auto [forceFullyMaterialized, requestLaziness] :
+       ::ranges::views::cartesian_product(std::array{false, true},
+                                          std::array{false, true})) {
+    OptionalJoin optionalJoin{
+        qec,
+        ad_utility::makeExecutionTree<ValuesForTesting>(
+            qec, left.clone(),
+            std::vector<std::optional<Variable>>{Variable{"?x"},
+                                                 Variable{"?y"}},
+            false, std::vector<ColumnIndex>{0}),
+        ad_utility::makeExecutionTree<ValuesForTesting>(
+            qec, right.clone(),
+            std::vector<std::optional<Variable>>{Variable{"?x"},
+                                                 Variable{"?z"}},
+            false, std::vector<ColumnIndex>{}, makeLocalVocab(), std::nullopt,
+            forceFullyMaterialized)};
+    ASSERT_TRUE(optionalJoin.resultSortedOn().empty());
+    auto result = optionalJoin.computeResultOnlyForTesting(requestLaziness);
+    IdTable table =
+        result.isFullyMaterialized()
+            ? result.cloneIdTable()
+            : aggregateTables(result.idTables(), optionalJoin.getResultWidth())
+                  .first;
+
+    // The result has a row for each of the 999'000 pairs and no row with UNDEF.
+    size_t yColumn = optionalJoin.getExternallyVisibleVariableColumns()
+                         .at(Variable{"?y"})
+                         .columnIndex_;
+    size_t zColumn = optionalJoin.getExternallyVisibleVariableColumns()
+                         .at(Variable{"?z"})
+                         .columnIndex_;
+    std::vector<std::array<int64_t, 2>> pairs;
+    for (const auto& row : table) {
+      pairs.push_back({row[yColumn].getInt(), row[zColumn].getInt()});
+    }
+    ql::ranges::sort(pairs);
+    std::vector<std::array<int64_t, 2>> expected;
+    for (int64_t k = 0; k < 999; ++k) {
+      for (int64_t i = 0; i < 1'000; ++i) {
+        expected.push_back({k, i});
+      }
+    }
+    EXPECT_EQ(pairs, expected);
+  }
+}
+
 // _____________________________________________________________________________
 TEST(OptionalJoin, clone) {
   auto qec = ad_utility::testing::getQec();
