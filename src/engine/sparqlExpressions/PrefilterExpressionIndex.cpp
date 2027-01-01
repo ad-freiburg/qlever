@@ -655,10 +655,6 @@ BlockMetadataRanges PrefixRegexExpression::evaluateOnStr(
       continue;
     }
     if (ql::ranges::any_of(variants, [&](const std::string& variant) {
-          // The empty string restricts nothing.
-          if (variant.empty()) {
-            return true;
-          }
           return canStringOfDatatypeStartWith(datatype, variant);
         })) {
       otherDatatypes.push_back(datatype);
