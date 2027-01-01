@@ -193,7 +193,7 @@ TEST(LibQlever, codepointOrder) {
 TEST(LibQlever, prefixCheckOnSortedColumnWithWordFromUpdate) {
   std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
   ad_utility::makeOfstream(filename)
-      << R"(<s> <p> "aba", "abc"^^<t>, <abd>, <c> .)";
+      << R"(<s> <p> "aba", "abc"^^<t>, <abx>, <c> .)";
   absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
   IndexBuilderConfig c;
   c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
@@ -209,7 +209,7 @@ TEST(LibQlever, prefixCheckOnSortedColumnWithWordFromUpdate) {
   EXPECT_EQ(engine.query("SELECT ?o { <s> <p> ?o "
                          "FILTER STRSTARTS(STR(?o), \"ab\") } ORDER BY ?o",
                          tsv),
-            "?o\n<abd>\n<abe>\n\"aba\"\n\"abz\"\n\"abc\"^^<t>\n");
+            "?o\n<abx>\n<abe>\n\"aba\"\n\"abz\"\n\"abc\"^^<t>\n");
   EXPECT_EQ(engine.query("SELECT ?o { <s> <p> ?o "
                          "FILTER REGEX(?o, \"^ab\") } ORDER BY ?o",
                          tsv),
@@ -310,7 +310,7 @@ TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
   std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
   ad_utility::makeOfstream(filename)
       << R"(<s1> <p> "ab", "ab"@en, "Ab", "AB"@en, "abc", "abc"@de, "b", "a" .
-<s2> <p> "ab"^^<t>, "abd"^^<t>, "\u00e4b", "\u00e4b"@en, "ab\"c", "ab\\" .
+<s2> <p> "ab"^^<t>, "abx"^^<t>, "\u00e4b", "\u00e4b"@en, "ab\"c", "ab\\" .
 <s3> <p> <ab>, <abc>, <a>, <a-b>, <b>, 12, 123, true, "12", "12"@en .
 <s4> <p> "aB", "\u212Ab", "\u212A"@en, "\u017Ft", <AB>, <Ab-c>, "T", "TRUE" .
 <s5> <p> <x/1>, <x/12>, <x/123>, <x/13>, <x/2>, <x/a>, <X/1>, "x/1" .
@@ -402,7 +402,7 @@ TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
     };
     EXPECT_EQ(prefixMatch("abc"), (V{"\"abc\"", "\"abc\"@de", "?v"}))
         << order.toString();
-    EXPECT_EQ(prefixMatch("abd"), (V{"\"abd\"^^<t>", "?v"}))
+    EXPECT_EQ(prefixMatch("abx"), (V{"\"abx\"^^<t>", "?v"}))
         << order.toString();
   }
 }
