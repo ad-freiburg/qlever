@@ -100,17 +100,20 @@ struct Context {
   }
 };
 
-// Return the `GuaranteedPrefix` "ab" for `?x` or `STR(?x)`.
+// Return the `GuaranteedPrefix` for `?x` or `STR(?x)`, by default for the
+// prefix "ab" with regard to the case.
 GuaranteedPrefix makePrefix(bool childIsStr, bool irisCanMatchWithoutStr,
-                            bool literalsWithDatatypeCanMatchWithoutStr) {
+                            bool literalsWithDatatypeCanMatchWithoutStr,
+                            bool caseInsensitive = false,
+                            std::string prefixString = "ab") {
   SparqlExpression::Ptr child =
       std::make_unique<VariableExpression>(Variable{"?x"});
   if (childIsStr) {
     child = makeStrExpression(std::move(child));
   }
   auto prefix = GuaranteedPrefix::fromChildOrNullopt(
-      *child, "ab", irisCanMatchWithoutStr,
-      literalsWithDatatypeCanMatchWithoutStr, false);
+      *child, std::move(prefixString), irisCanMatchWithoutStr,
+      literalsWithDatatypeCanMatchWithoutStr, caseInsensitive);
   AD_CORRECTNESS_CHECK(prefix.has_value());
   return std::move(prefix.value());
 }
@@ -227,4 +230,40 @@ TEST(GuaranteedPrefix, entriesThatAreNeitherLiteralNorIri) {
     EXPECT_THAT(c.evaluate(makePrefix(true, false, false), ids, isSorted, true),
                 isVector({T, F, E}));
   }
+}
+
+// Test that without regard to the case, a vocabulary entry is only rejected
+// via its `Id` if it starts with no case variant of the prefix, also for a
+// function that is exactly the prefix check.
+TEST(GuaranteedPrefix, caseInsensitive) {
+  Context c{Context::makeConfig("<s> <p> \"Abd\"^^<dt> . <s> <p> <ABe> .")};
+  std::vector<Id> ids{c.abc_,
+                      c.xyz_,
+                      c.getId_("\"Abd\"^^<dt>"),
+                      c.xyzWithDatatype_,
+                      c.getId_("<ABe>"),
+                      c.xyzIri_};
+  for (bool isExactlyThePrefixCheck : {false, true}) {
+    EXPECT_THAT(c.evaluate(makePrefix(true, false, false, true), ids, false,
+                           isExactlyThePrefixCheck),
+                isVector({E, F, E, F, E, F}));
+  }
+}
+
+// Test that with the legacy order, the ranges of a prefix only contain
+// candidates, also for a function that is exactly the prefix check, and that
+// there is no result if the ranges do not restrict the literals.
+TEST(GuaranteedPrefix, legacyOrder) {
+  auto config = Context::makeConfig();
+  config.vocabularyOrder = ad_utility::VocabularyOrder::Legacy;
+  Context c{std::move(config)};
+  std::vector<Id> ids{c.abc_, c.xyz_};
+  EXPECT_THAT(c.evaluate(makePrefix(true, false, false), ids, false, true),
+              isVector({E, F}));
+  // U+0345 is a case variant of the iota "\xce\xb9" outside of its range (see
+  // `getLongestPrefixWithCaseInvariantSortKey`).
+  EXPECT_FALSE(
+      c.evaluateOrNullopt(makePrefix(true, false, false, true, "\xce\xb9"), ids,
+                          false, false)
+          .has_value());
 }

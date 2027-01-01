@@ -635,10 +635,6 @@ BlockMetadataRanges PrefixRegexExpression::evaluateOnStr(
   for (auto datatype : otherDatatypesWithString) {
     using namespace sparqlExpression::detail;
     if (ql::ranges::any_of(variants, [&](const std::string& variant) {
-          // The empty string restricts nothing.
-          if (variant.empty()) {
-            return true;
-          }
           return canStringOfDatatypeStartWith(datatype, variant) &&
                  (datatype != Datatype::EncodedVal ||
                   canEncodedIriStartWith(index.encodedIriManager(), variant));

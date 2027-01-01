@@ -1761,6 +1761,11 @@ TEST_F(PrefilterExpressionOnMetadataTest, testPrefixRegexThatKeepsAllBlocks) {
     // The negation on `STR(?var)`, which can only drop blocks if the range of
     // the prefix is exact.
     EXPECT_EQ(numKept(true, false, true), isLegacy ? 3 : 2);
+    // The negation without regard to the case, for which the ranges of the
+    // case variants are spread over the whole vocabulary unless it is sorted
+    // by collation.
+    EXPECT_EQ(numKept(true, true, false), isLegacy ? 2 : 3);
+    EXPECT_EQ(numKept(true, true, true), 3);
   }
 }
 
