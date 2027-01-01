@@ -645,7 +645,7 @@ TEST(RegexExpression, guaranteedPrefixInsideAggregate) {
 // without `STR()`.
 TEST(RegexExpression, prefixRegexWithLegacyOrder) {
   for (bool childAsStr : {false, true}) {
-    TestContext ctx;
+    TestContext ctx{true};
     auto expression =
         makeRegexExpression("?vocab", "^al", std::nullopt, childAsStr);
     // ?vocab column is `"Beta", "alpha", "älpha"`.
