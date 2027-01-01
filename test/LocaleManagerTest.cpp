@@ -354,7 +354,6 @@ TEST(LocaleManager, NoICUPrefixSortKey) {
       "b");
 }
 
-// _____________________________________________________________________________
 // Test that `getLongestPrefixWithCaseInvariantSortKey` ends before the first
 // code point that has a case variant with a different `PRIMARY` weight.
 TEST(LocaleManagerTest, getLongestPrefixWithCaseInvariantSortKey) {
