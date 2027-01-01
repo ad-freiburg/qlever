@@ -1440,18 +1440,19 @@ TEST(SparqlExpression, binaryStringOperations) {
   // examples), all other arguments (including IRIs and numbers) yield UNDEF.
   auto xsdString = "^^<http://www.w3.org/2001/XMLSchema#string>";
   checkStrStarts(
-      Ids{T, T, T, T, T, T, T, F, U, U, U, U, U, U, U},
+      Ids{T, T, T, T, T, T, T, F, U, U, U, U, U, U, U, U, U},
       IdOrLocalVocabEntryVec{
           lit("abc"), lit("abc"), lit("abc", xsdString), lit("abc", xsdString),
           lit("abc", "@en"), lit("abc", "@en"), lit("abc", "@en"),
           lit("abc", "@en"), lit("abc", "@fr"), lit("abc"), lit("abc"),
           lit("abc", xsdString), iriref("<abc>"), I(12),
-          lit("abc", "^^<http://example.org/datatype>")},
+          lit("abc", "^^<http://example.org/datatype>"), lit("abc"),
+          lit("abc")},
       IdOrLocalVocabEntryVec{lit("a"), lit("a", xsdString), lit("a"),
                              lit("a", xsdString), lit("a"), lit("a", xsdString),
                              lit("a", "@en"), lit("z", "@en"), lit("a", "@ja"),
                              lit("a", "@ja"), lit("a", "@en"), lit("a", "@en"),
-                             lit("a"), lit("1"), lit("a")});
+                             lit("a"), lit("1"), lit("a"), I(1), U});
   checkStrEnds(Ids{T, F, T, F, T, T, F, F, F},
                S({"", "", "Hällo", "Hällo", "Hällo", "Hällo", "Hällo", "Hällo",
                   "Hällo"}),
