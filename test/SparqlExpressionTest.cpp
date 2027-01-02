@@ -1403,6 +1403,16 @@ TEST(SparqlExpression, uppercaseAndLowercase) {
           lit("One", "^^<http://www.w3.org/2001/XMLSchema#string>"),
           lit("One", "@en"), U, I(12)},
       IdOrLocalVocabEntryVec{lit("ONE"), lit("ONE", "@en"), U, U});
+
+  // Applied to `STR(...)`, the argument is the result of `STR`, which is "1"
+  // for the double `1.0` and "true" for the boolean `"1"^^xsd:boolean`.
+  auto makeUppercaseWithStr = [](auto arg) {
+    return makeUppercaseExpression(makeStrExpression(std::move(arg)));
+  };
+  testUnaryExpression<makeUppercaseWithStr>(
+      Ids{D(1.0), D(2.5), B(true), Id::makeBoolFromZeroOrOne(true), I(12)},
+      IdOrLocalVocabEntryVec{lit("1"), lit("2.5"), lit("TRUE"), lit("TRUE"),
+                             lit("12")});
 }
 
 // _____________________________________________________________________________________

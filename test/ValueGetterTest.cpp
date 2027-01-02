@@ -74,6 +74,33 @@ TEST(LiteralValueGetterWithStrFunction, OperatorWithId) {
       });
 }
 
+// Test that the `LiteralValueGetterWithStrFunction` returns the result of
+// `STR()` also for the values where it differs from the string that is used
+// for the export.
+TEST(LiteralValueGetterWithStrFunction, sameContentAsStringValueGetter) {
+  TestContextWithGivenTTl testContext{ttl};
+  sparqlExpression::detail::LiteralValueGetterWithStrFunction literalGetter;
+  sparqlExpression::detail::StringValueGetter stringGetter;
+  auto check = [&](Id id, const std::string& expected) {
+    EXPECT_EQ(stringGetter(id, &testContext.context), expected);
+    checkLiteralContentAndDatatypeForId(testContext, id, expected, std::nullopt,
+                                        literalGetter);
+  };
+
+  // A double without a fractional part has no trailing `.0`.
+  check(Id::makeFromDouble(1.0), "1");
+  check(Id::makeFromDouble(-2.0), "-2");
+  check(Id::makeFromDouble(1.5), "1.5");
+
+  // A boolean is `true` or `false`, also if it was written as `1` or `0`.
+  check(Id::makeFromBool(true), "true");
+  check(Id::makeBoolFromZeroOrOne(true), "true");
+  check(Id::makeBoolFromZeroOrOne(false), "false");
+
+  // Other values are not affected.
+  check(Id::makeFromInt(42), "42");
+}
+
 // _____________________________________________________________________________
 TEST(LiteralValueGetterWithStrFunction, OperatorWithLiteralOrIri) {
   using Iri = ad_utility::triple_component::Iri;
