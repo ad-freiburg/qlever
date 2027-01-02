@@ -122,6 +122,10 @@ class LocalVocabContext {
   // have this interface at hand.
   virtual std::pair<VocabIndex, VocabIndex> getRangeOfIrisInVocabulary()
       const = 0;
+
+  // Return true iff the vocabulary has the legacy order (see
+  // `qlever::vocabularyOrderSetting`).
+  virtual bool hasLegacyVocabularyOrder() const = 0;
 };
 
 #endif  // QLEVER_SRC_INDEX_LOCALVOCABCONTEXT_H
