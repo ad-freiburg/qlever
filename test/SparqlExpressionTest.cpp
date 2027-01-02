@@ -1445,6 +1445,24 @@ TEST(SparqlExpression, binaryStringOperations) {
       S({"", "", "Hällo", "Hällo", "Hällo", "Hällo", "Hällo", "Hällo",
          "Hällo"}),
       S({"", "x", "", "Hallo", "Häl", "Hällo", "Hällox", "ll", "lo"}));
+  // `STRSTARTS` requires argument-compatible string literals (see section
+  // 17.4.3.1.2 of the SPARQL 1.1 standard, the first seven cases are its
+  // examples), all other arguments (including IRIs and numbers) yield UNDEF.
+  auto xsdString = "^^<http://www.w3.org/2001/XMLSchema#string>";
+  checkStrStarts(
+      Ids{T, T, T, T, T, T, T, F, U, U, U, U, U, U, U, U, U},
+      IdOrLocalVocabEntryVec{
+          lit("abc"), lit("abc"), lit("abc", xsdString), lit("abc", xsdString),
+          lit("abc", "@en"), lit("abc", "@en"), lit("abc", "@en"),
+          lit("abc", "@en"), lit("abc", "@fr"), lit("abc"), lit("abc"),
+          lit("abc", xsdString), iriref("<abc>"), I(12),
+          lit("abc", "^^<http://example.org/datatype>"), lit("abc"),
+          lit("abc")},
+      IdOrLocalVocabEntryVec{lit("a"), lit("a", xsdString), lit("a"),
+                             lit("a", xsdString), lit("a"), lit("a", xsdString),
+                             lit("a", "@en"), lit("z", "@en"), lit("a", "@ja"),
+                             lit("a", "@ja"), lit("a", "@en"), lit("a", "@en"),
+                             lit("a"), lit("1"), lit("a"), I(1), U});
   checkStrEnds(Ids{T, F, T, F, T, T, F, F, F},
                S({"", "", "Hällo", "Hällo", "Hällo", "Hällo", "Hällo", "Hällo",
                   "Hällo"}),
@@ -2153,6 +2171,7 @@ TEST(SparqlExpression, sameTermExpression) {
 // Test that a `FILTER` with `sameTerm` gets the size estimate of one with `=`,
 // and the cost of reading all rows and writing the kept ones.
 TEST(SparqlExpression, sameTermEstimatesForFilterExpression) {
+  const auto& context = ad_utility::testing::getQec()->getLocalVocabContext();
   using Estimates = SparqlExpression::Estimates;
   auto hasEstimate = [](size_t sizeEstimate, size_t costEstimate) {
     using namespace ::testing;
@@ -2164,10 +2183,12 @@ TEST(SparqlExpression, sameTermEstimatesForFilterExpression) {
       std::make_unique<IdExpression>(I(1)));
 
   // The estimates do not depend on whether the input is sorted by `?x`.
-  EXPECT_THAT(sameTerm->getEstimatesForFilterExpression(10000, std::nullopt),
-              hasEstimate(10, 10010));
-  EXPECT_THAT(sameTerm->getEstimatesForFilterExpression(10000, Variable{"?x"}),
-              hasEstimate(10, 10010));
+  EXPECT_THAT(
+      sameTerm->getEstimatesForFilterExpression(context, 10000, std::nullopt),
+      hasEstimate(10, 10010));
+  EXPECT_THAT(
+      sameTerm->getEstimatesForFilterExpression(context, 10000, Variable{"?x"}),
+      hasEstimate(10, 10010));
 }
 
 // ____________________________________________________________________________

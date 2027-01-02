@@ -157,9 +157,9 @@ TEST(OrderByComparator, compare) {
       {I(ValueId::maxInt)},
       {D(inf)},
       {D(NaN)},
+      {getId("\"Beta\"")},
       {getId("\"alpha\"")},
       {local(alx)},
-      {getId("\"Beta\"")},
       {DateId(DateYearOrDuration::parseXsdDate, "2000-01-01")},
       // RDF 1.2 triple terms come last, ordered by their ID.
       {Id::makeFromTripleTermIndex(TripleTermIndex::make(3))},

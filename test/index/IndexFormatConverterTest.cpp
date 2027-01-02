@@ -680,6 +680,7 @@ class MultiBlockIndexFormatConverterTest : public ::testing::Test {
     Index::NumNormalAndInternal numTriples;
     {
       ad_utility::testing::TestIndexConfig config{std::move(turtleInput)};
+      config.vocabularyOrder = ad_utility::VocabularyOrder::Legacy;
       config.loadAllPermutations = allPermutations;
       config.usePatterns = allPermutations;
       Index oldIndex =
@@ -818,8 +819,10 @@ TEST_F(MultiBlockIndexFormatConverterTest, convertEmptyIndex) {
   // `IndexFormatConverter.cpp`), and there is no first and last triple that it
   // could compare (see `verifyConvertedPermutation` there).
   {
-    Index oldIndex = ad_utility::testing::makeTestIndex(
-        oldBasename_, ad_utility::testing::TestIndexConfig{""});
+    ad_utility::testing::TestIndexConfig config{""};
+    config.vocabularyOrder = ad_utility::VocabularyOrder::Legacy;
+    Index oldIndex =
+        ad_utility::testing::makeTestIndex(oldBasename_, std::move(config));
     for (auto permutationEnum : Permutation::ALL) {
       EXPECT_TRUE(oldIndex.getImpl()
                       .getPermutation(permutationEnum)
@@ -908,8 +911,9 @@ TEST_F(MultiBlockIndexFormatConverterTest, indexWithoutRowsPerBlock) {
 <http://example.org/big> <http://example.org/p> <http://example.org/o2> .
 <http://example.org/small> <http://example.org/p> <http://example.org/o1> .
 )";
-  ad_utility::testing::makeTestIndex(
-      oldBasename_, ad_utility::testing::TestIndexConfig{turtle});
+  ad_utility::testing::TestIndexConfig config{turtle};
+  config.vocabularyOrder = ad_utility::VocabularyOrder::Legacy;
+  ad_utility::testing::makeTestIndex(oldBasename_, std::move(config));
   pretendThatTheIndexIsInThePreviousFormat();
   {
     std::string filename = absl::StrCat(oldBasename_, CONFIGURATION_FILE);

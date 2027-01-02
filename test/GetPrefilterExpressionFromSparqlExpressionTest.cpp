@@ -596,27 +596,105 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   const auto varY = Variable{"?y"};
   evalAndEqualityCheck(strStartsSprql(varX, L("\"de\"")),
                        pr(prefixRegex(L("\"de\"")), varX));
+  // A language tag of the pattern does not change the blocks to skip.
+  evalAndEqualityCheck(strStartsSprql(varX, L("\"de\"@en")),
+                       pr(prefixRegex(L("\"de\"")), varX));
   evalAndEqualityCheck(strStartsSprql(L("\"\""), varX));
   evalAndEqualityCheck(strStartsSprql(L("\"someRefStr\""), varX));
-  evalAndEqualityCheck(notSprqlExpr(strStartsSprql(varX, L("\"de\""))),
-                       pr(notExpr(prefixRegex(L("\"de\""))), varX));
+  // The prefilter of a `REGEX` that is evaluated as a regex keeps the literals
+  // that a split vocabulary keeps apart (their content can match).
+  auto regexPrefix = [](const auto& prefix, bool caseInsensitive = false) {
+    return prefixRegex(prefix, false, caseInsensitive, true);
+  };
   evalAndEqualityCheck(regexSparql(varX, L("\"^prefix\"")),
-                       pr(prefixRegex(L("\"prefix\"")), varX));
-  // It is currently not possible to prefilter expressions involving STR(?var),
-  // since we not only have to match "Bob", but also "Bob"@en, "Bob"^^<iri>, and
-  // so on. The current prefilter expressions do not consider this matching
-  // logic.
-  evalAndEqualityCheck(strStartsSprql(strSprql(varX), L("\"Bob\"")));
-  evalAndEqualityCheck(regexSparql(strSprql(varX), L("\"^Bob\"")));
+                       pr(regexPrefix(L("\"prefix\"")), varX));
+  // A prefix regex followed by other regex syntax still prefilters on the
+  // guaranteed literal prefix (here `prefix`).
+  evalAndEqualityCheck(regexSparql(varX, L("\"^prefix[0-9]\"")),
+                       pr(regexPrefix(L("\"prefix\"")), varX));
+  // A regex that is not anchored at the start, or that has a top-level
+  // alternation, cannot be prefiltered.
+  evalAndEqualityCheck(regexSparql(varX, L("\"prefix\"")));
+  evalAndEqualityCheck(regexSparql(varX, L("\"^prefix|other\"")));
+  // Constant flags are taken into account for the prefiltering. Flags that
+  // don't affect the meaning of the prefix are simply ignored...
+  evalAndEqualityCheck(regexSparqlWithFlags(varX, L("\"^prefix\""), L("\"\"")),
+                       pr(regexPrefix(L("\"prefix\"")), varX));
+  evalAndEqualityCheck(
+      regexSparqlWithFlags(varX, L("\"^prefix\""), L("\"sU\"")),
+      pr(regexPrefix(L("\"prefix\"")), varX));
+  // ... whereas the `m` flag makes `^` match after every newline, so that a
+  // prefilter would be unsound...
+  evalAndEqualityCheck(
+      regexSparqlWithFlags(varX, L("\"^prefix\""), L("\"m\"")));
+  evalAndEqualityCheck(
+      regexSparqlWithFlags(varX, L("\"^prefix\""), L("\"im\"")));
+  // ... and the `i` flag is dropped before the prefix is derived (see
+  // `getConstantRegexForPrefiltering`), so the prefix is the one of the regex
+  // as written, including its case. The prefilter is marked as case-insensitive
+  // and uses the ranges of the case variants of the prefix (see
+  // `getPrefixCandidateRanges`).
+  evalAndEqualityCheck(regexSparqlWithFlags(varX, L("\"^PreFix\""), L("\"i\"")),
+                       pr(regexPrefix(L("\"PreFix\""), true), varX));
+  evalAndEqualityCheck(
+      regexSparqlWithFlags(varX, L("\"^prefix[0-9]\""), L("\"iU\"")),
+      pr(regexPrefix(L("\"prefix\""), true), varX));
+  // Flags that are not known at query planning time also disable the
+  // prefiltering (invalid constant flags are rejected at construction time, see
+  // `RegexExpression, invalidConstruction`).
+  evalAndEqualityCheck(regexSparqlWithFlags(varX, L("\"^prefix\""), varY));
+  // An expression on `STR(?var)` yields a prefilter that is marked
+  // accordingly, since it not only has to match "Bob", but also "Bob"@en,
+  // "Bob"^^<iri>, <Bob>, and so on (see `PrefixRegexExpression`).
+  evalAndEqualityCheck(
+      strStartsSprql(strSprql(varX), L("\"Bob\"")),
+      pr(prefixRegex(L("\"Bob\""), false, false, true, true), varX));
+  evalAndEqualityCheck(
+      regexSparql(strSprql(varX), L("\"^Bob\"")),
+      pr(prefixRegex(L("\"Bob\""), false, false, true, true), varX));
   evalAndEqualityCheck(strStartsSprql(strSprql(L("\"\"")), L("\"Bob\"")));
-  evalAndEqualityCheck(notSprqlExpr(regexSparql(varX, L("\"^prefix\""))),
-                       pr(notExpr(prefixRegex(L("\"prefix\""))), varX));
-  // The `ql:prefix-match` function is prefiltered in the same way (its
-  // argument is a plain prefix, not a regex), but not on `STR(?var)`.
+  // A negated `REGEX` with more than a prefix is not prefiltered at all. The
+  // values in the range of the prefix that do not match the rest of the regex
+  // satisfy the negated expression, so their blocks must not be dropped.
+  evalAndEqualityCheck(notSprqlExpr(regexSparql(varX, L("\"^prefix[0-9]\""))));
+  // With the codepoint order of the vocabulary (as here), the range of a
+  // prefix contains exactly the values that start with it, so a negated
+  // `STRSTARTS` and a negated `REGEX` that is just `^prefix` are prefiltered.
+  auto negatedStrStarts = [&]() {
+    return notSprqlExpr(strStartsSprql(varX, L("\"de\"")));
+  };
+  auto negatedPrefixRegex = [&]() {
+    return notSprqlExpr(regexSparql(varX, L("\"^prefix\"")));
+  };
+  evalAndEqualityCheck(negatedStrStarts(),
+                       pr(notExpr(prefixRegex(L("\"de\""))), varX));
+  evalAndEqualityCheck(negatedPrefixRegex(),
+                       pr(notExpr(regexPrefix(L("\"prefix\""))), varX));
+  // With the legacy order of the vocabulary, the range of a prefix also
+  // contains values that do not start with it (e.g. "ÄBC" for the prefix
+  // "abc"), so neither of the two is prefiltered.
+  //
+  // NOTE:
+  // Skip this for a binary without ICU, because it builds every index with
+  // the codepoint order.
+  ad_utility::testing::TestIndexConfig legacyConfig;
+  legacyConfig.vocabularyOrder = ad_utility::VocabularyOrder::Legacy;
+  const auto& legacyContext =
+      ad_utility::testing::getQec(std::move(legacyConfig))
+          ->getLocalVocabContext();
+  if (legacyContext.hasLegacyVocabularyOrder()) {
+    auto legacyCheck = makeEvalAndEqualityCheck(legacyContext);
+    legacyCheck(negatedStrStarts());
+    legacyCheck(negatedPrefixRegex());
+  }
+  // The dedicated `ql:prefix-match` function is prefiltered in the same way as
+  // `STRSTARTS` (note that its argument is a plain prefix, not a regex), also
+  // when negated.
   evalAndEqualityCheck(prefixMatchSparql(varX, L("\"prefix\"")),
                        pr(prefixRegex(L("\"prefix\"")), varX));
   evalAndEqualityCheck(notSprqlExpr(prefixMatchSparql(varX, L("\"prefix\""))),
                        pr(notExpr(prefixRegex(L("\"prefix\""))), varX));
+  // The `ql:prefix-match` on `STR(?var)` is not prefiltered.
   evalAndEqualityCheck(prefixMatchSparql(strSprql(varX), L("\"Bob\"")));
   evalAndEqualityCheck(strStartsSprql(varX, IntId(33)));
   evalAndEqualityCheck(strStartsSprql(DoubleId(0.001), varY));

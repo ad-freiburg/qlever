@@ -5,6 +5,8 @@
 // UFR = University of Freiburg, Chair of Algorithms and Data Structures
 
 #include <absl/cleanup/cleanup.h>
+#include <absl/strings/str_replace.h>
+#include <absl/strings/str_split.h>
 #include <gmock/gmock.h>
 
 #include <memory>
@@ -22,6 +24,7 @@
 #include "global/FileSuffixConstants.h"
 #include "global/RuntimeParameters.h"
 #include "index/DeltaTriples.h"
+#include "index/IndexFormatVersion.h"
 #include "index/IndexImpl.h"
 #include "libqlever/Qlever.h"
 #include "libqlever/blobDiff/TurtleDelta.h"
@@ -29,6 +32,7 @@
 #include "util/BlankNodeManager.h"
 #include "util/FilesystemHelpers.h"
 #include "util/GlobalExecutor.h"
+#include "util/UnicodeSupport.h"
 
 using namespace qlever;
 using namespace testing;
@@ -141,6 +145,319 @@ TEST(LibQlever, buildIndexAndRunQuery) {
   ec.loadTextIndex_ = true;
   Qlever engine{ec};
 #endif
+}
+
+// Test that queries on an index built with the default vocabulary order sort
+// and filter strings by their Unicode codepoints.
+TEST(LibQlever, codepointOrder) {
+  // Four literals with the codepoint order "B" < "Z" < "a" < "b" (with the ICU
+  // collation, the order would be "a" < "b" < "B" < "Z").
+  std::string filename = "libQleverCodepointOrder.ttl";
+  {
+    auto ofs = ad_utility::makeOfstream(filename);
+    ofs << R"(<s> <p> "a", "b", "B", "Z" . <s> <q> "b1", "b2"^^<t>, <b3> .)";
+  }
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
+  IndexBuilderConfig c;
+  c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
+  c.baseName_ = "LibQlever.codepointOrder";
+  Qlever::buildIndex(c);
+  EngineConfig ec{c};
+  Qlever engine{ec};
+  auto tsv = ad_utility::MediaType::tsv;
+
+  // `ORDER BY` and `<` follow the codepoint order.
+  EXPECT_EQ(engine.query("SELECT ?o { <s> <p> ?o } ORDER BY ?o", tsv),
+            "?o\n\"B\"\n\"Z\"\n\"a\"\n\"b\"\n");
+  EXPECT_EQ(engine.query(R"(SELECT ?o { <s> <p> ?o FILTER(?o < "a") })", tsv),
+            "?o\n\"B\"\n\"Z\"\n");
+
+  // A prefix filter matches exactly (with the ICU collation, it would also
+  // match "B").
+  EXPECT_EQ(
+      engine.query(R"(SELECT ?o { <s> <p> ?o FILTER REGEX(?o, "^b") })", tsv),
+      "?o\n\"b\"\n");
+
+  // A prefix filter on `STR(?o)` also finds the literals with a datatype (which
+  // form a block of their own in the vocabulary) and the IRIs.
+  EXPECT_EQ(
+      engine.query("SELECT ?o { <s> <q> ?o FILTER REGEX(STR(?o), \"^b\") } "
+                   "ORDER BY STR(?o)",
+                   tsv),
+      "?o\n\"b1\"\n\"b2\"^^<t>\n<b3>\n");
+}
+
+// Test that a prefix check on a sorted column of a codepoint-ordered index
+// finds each word from an update exactly once, also if it lies between the
+// literals without a datatype and those with a datatype that start with the
+// prefix.
+TEST(LibQlever, prefixCheckOnSortedColumnWithWordFromUpdate) {
+  std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
+  ad_utility::makeOfstream(filename)
+      << R"(<s> <p> "aba", "abc"^^<t>, <ab1>, <c> .)";
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
+  IndexBuilderConfig c;
+  c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
+  c.baseName_ = std::string{gtestCurrentTestName()};
+  c.vocabularyOrder_ = ad_utility::VocabularyOrder::Codepoint;
+  Qlever::buildIndex(c);
+  EngineConfig ec{c};
+  ec.persistUpdates_ = false;
+  Qlever engine{ec};
+  ad_utility::testing::applyUpdateToEngine(
+      engine, R"(INSERT DATA { <s> <p> "abz", "ac", <abe>, <ac> })");
+  auto tsv = ad_utility::MediaType::tsv;
+  EXPECT_EQ(engine.query("SELECT ?o { <s> <p> ?o "
+                         "FILTER STRSTARTS(STR(?o), \"ab\") } ORDER BY ?o",
+                         tsv),
+            "?o\n<ab1>\n<abe>\n\"aba\"\n\"abz\"\n\"abc\"^^<t>\n");
+  EXPECT_EQ(engine.query("SELECT ?o { <s> <p> ?o "
+                         "FILTER REGEX(?o, \"^ab\") } ORDER BY ?o",
+                         tsv),
+            "?o\n\"aba\"\n\"abz\"\n\"abc\"^^<t>\n");
+}
+
+// Test that with the legacy order of the vocabulary, `STRSTARTS` without `STR`
+// is UNDEF (and not `false`) for a literal with a datatype also when the
+// literal is not in the range of the prefix, so that its negation does not
+// hold for it and a `BIND` yields no value.
+TEST(LibQlever, strStartsIsUndefForLiteralsWithDatatypeWithLegacyOrder) {
+  std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
+  ad_utility::makeOfstream(filename)
+      << R"(<s> <p> "ab", "b", "ab"^^<t>, "b"^^<t>, "b"@en, <ab>, <b> .)";
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
+  IndexBuilderConfig c;
+  c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
+  c.baseName_ = gtestCurrentTestName();
+  c.vocabularyOrder_ = ad_utility::VocabularyOrder::Legacy;
+  Qlever::buildIndex(c);
+  EngineConfig ec{c};
+  Qlever engine{ec};
+  auto tsv = ad_utility::MediaType::tsv;
+  EXPECT_EQ(engine.query("SELECT ?o { <s> <p> ?o FILTER(!STRSTARTS(?o, \"a\")) "
+                         "} ORDER BY ?o",
+                         tsv),
+            "?o\n\"b\"\n\"b\"@en\n");
+  EXPECT_EQ(engine.query("SELECT ?o ?x { <s> <p> ?o BIND(STRSTARTS(?o, \"a\") "
+                         "AS ?x) } ORDER BY ?o",
+                         tsv),
+            "?o\t?x\n<ab>\t\n<b>\t\n\"ab\"\ttrue\n\"ab\"^^<t>\t\n\"b\"\tfalse\n"
+            "\"b\"@en\tfalse\n\"b\"^^<t>\t\n");
+}
+
+// Test that a `REGEX` with a prefix finds the literals with a datatype for
+// both orders of the vocabulary, with blocks so tiny that the filter can skip
+// blocks (with the codepoint order, these literals are in a block of their
+// own).
+TEST(LibQlever, prefixRegexFindsLiteralsWithDatatype) {
+  std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
+  {
+    auto file = ad_utility::makeOfstream(filename);
+    for (size_t i = 0; i < 8; ++i) {
+      file << "<s" << i << "> <p> \"ab" << i << "\", \"ab" << i
+           << "\"^^<t>, \"xy" << i << "\", \"xy" << i << "\"^^<t> .\n";
+    }
+  }
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
+  using ad_utility::VocabularyOrder;
+  for (const auto& order :
+       {VocabularyOrder::Legacy, VocabularyOrder::Codepoint}) {
+    IndexBuilderConfig c;
+    c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
+    c.baseName_ = absl::StrCat(gtestCurrentTestName(), order.toString());
+    c.vocabularyOrder_ = order;
+    c.indexRowsPerBlock_ = 2;
+    Qlever::buildIndex(c);
+    EngineConfig ec{c};
+    Qlever engine{ec};
+    EXPECT_EQ(engine.query("SELECT (COUNT(*) AS ?c) { ?s <p> ?o "
+                           "FILTER(REGEX(?o, \"^ab\")) }",
+                           ad_utility::MediaType::tsv),
+              "?c\n16\n")
+        << order.toString();
+  }
+}
+
+// Test that an index sorts IRIs including their closing `>` (as older versions
+// of QLever do) unless it is built with the codepoint order.
+TEST(LibQlever, iriOrderDependsOnCodepointOrder) {
+  std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
+  ad_utility::makeOfstream(filename) << "<s> <p> <x/a>, <x/a-b> .";
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
+  auto tsv = ad_utility::MediaType::tsv;
+  auto query = "SELECT ?o { <s> <p> ?o } ORDER BY ?o";
+  for (bool codepointOrder : {false, true}) {
+    IndexBuilderConfig c;
+    c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
+    c.baseName_ = absl::StrCat(gtestCurrentTestName(), codepointOrder);
+    c.vocabularyOrder_ = codepointOrder ? ad_utility::VocabularyOrder::Codepoint
+                                        : ad_utility::VocabularyOrder::Legacy;
+    Qlever::buildIndex(c);
+    EngineConfig ec{c};
+    Qlever engine{ec};
+    // `-` comes before `>` (with the codepoint order and the ICU collation),
+    // but the string `x/a` comes before `x/a-b`.
+    EXPECT_EQ(engine.query(query, tsv),
+              codepointOrder ? "?o\n<x/a>\n<x/a-b>\n" : "?o\n<x/a-b>\n<x/a>\n");
+  }
+}
+
+// Test that prefix filters give the same results as their evaluation row by
+// row, for all vocabulary orders, on a sorted and on an unsorted column, and
+// for literals of all kinds, IRIs (also such that are encoded in the `Id`),
+// numbers, and blank nodes. The blocks of the index are tiny, so that the
+// filters can skip blocks.
+TEST(LibQlever, prefixFiltersForAllVocabularyOrders) {
+  std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
+  ad_utility::makeOfstream(filename)
+      << R"(<s1> <p> "ab", "ab"@en, "Ab", "AB"@en, "abc", "abc"@de, "b", "a" .
+<s2> <p> "ab"^^<t>, "abx"^^<t>, "\u00e4b", "\u00e4b"@en, "ab\"c", "ab\\" .
+<s3> <p> <ab>, <abc>, <a>, <a-b>, <b>, 12, 123, true, "12", "12"@en .
+<s4> <p> "aB", "\u212Ab", "\u212A"@en, "\u017Ft", <AB>, <Ab-c>, "T", "TRUE" .
+<s5> <p> <x/1>, <x/12>, <x/123>, <x/13>, <x/2>, <x/a>, <X/1>, "x/1" .
+<s6> <p> _:x, _:y, "ac"@en, "Ac", "B", "ac", 1.5, <A> .
+<ab> <q> "x" . <abc> <q> "y" . <b> <q> "z" . <a> <q> "u" . <AB> <q> "v" .
+<x/1> <q> "e" . <x/12> <q> "f" . <x/2> <q> "g" .)";
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
+  auto tsv = ad_utility::MediaType::tsv;
+  // The rows of the result of a query, sorted.
+  auto rows = [&tsv](Qlever& engine, const std::string& query) {
+    std::vector<std::string> result =
+        absl::StrSplit(engine.query(query, tsv), '\n', absl::SkipEmpty());
+    ql::ranges::sort(result);
+    return result;
+  };
+  // For each filter, the form that the prefix evaluation recognizes and a
+  // form that it does not recognize (and which is hence evaluated row by row).
+  std::vector<std::pair<std::string, std::string>> filters;
+  for (std::string_view prefix :
+       {"a", "ab", "abc", "A", "b", "1", "12", "t", "k", "st", "tr", "x/",
+        "x/1", "x/12", "X/1", "x/3", "x/a"}) {
+    for (std::string_view argument : {"?v", "STR(?v)"}) {
+      for (std::string_view negation : {"", "!"}) {
+        filters.emplace_back(absl::StrCat(negation, "STRSTARTS(", argument,
+                                          ", \"", prefix, "\")"),
+                             absl::StrCat(negation, "STRSTARTS(COALESCE(",
+                                          argument, "), \"", prefix, "\")"));
+        // The same with a language tag, which only literals with that
+        // language tag are compatible with.
+        filters.emplace_back(absl::StrCat(negation, "STRSTARTS(", argument,
+                                          ", \"", prefix, "\"@en)"),
+                             absl::StrCat(negation, "STRSTARTS(COALESCE(",
+                                          argument, "), \"", prefix, "\"@en)"));
+        filters.emplace_back(
+            absl::StrCat(negation, "REGEX(", argument, ", \"^", prefix, "\")"),
+            absl::StrCat(negation, "REGEX(COALESCE(", argument, "), \"^",
+                         prefix, "\")"));
+        // A regex with a prefix that is not just `^prefix`, and a
+        // case-insensitive `^prefix`.
+        for (std::string_view rest : {".\")", "\", \"i\")"}) {
+          filters.emplace_back(
+              absl::StrCat(negation, "REGEX(", argument, ", \"^", prefix, rest),
+              absl::StrCat(negation, "REGEX(COALESCE(", argument, "), \"^",
+                           prefix, rest));
+        }
+      }
+    }
+  }
+  // The object of a scan (sorted), the same after a join (not sorted), and
+  // the subject of a scan.
+  std::vector<std::string> patterns{
+      "SELECT ?v { ?s <p> ?v FILTER(%s) }",
+      "SELECT ?v { ?s <p> ?v . ?s <p> ?w FILTER(%s) }",
+      "SELECT ?v { ?v <q> ?o FILTER(%s) }"};
+
+  using ad_utility::VocabularyOrder;
+  std::vector<VocabularyOrder> orders{VocabularyOrder::Legacy,
+                                      VocabularyOrder::Codepoint};
+  if constexpr (ad_utility::useICUDefault) {
+    orders.push_back(VocabularyOrder::CollationForLanguageTags);
+  }
+  for (const auto& order : orders) {
+    IndexBuilderConfig c;
+    c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
+    c.baseName_ = absl::StrCat(gtestCurrentTestName(), order.toString());
+    c.vocabularyOrder_ = order;
+    c.prefixesForIdEncodedIris_ = {"x/"};
+    c.indexRowsPerBlock_ = 2;
+    Qlever::buildIndex(c);
+    EngineConfig ec{c};
+    Qlever engine{ec};
+    EXPECT_EQ(qlever::getCriticalSetting(
+                  nlohmann::json::parse(ad_utility::makeIfstream(
+                      c.baseName_ + CONFIGURATION_FILE)),
+                  qlever::vocabularyOrderSetting),
+              order.toString());
+    for (const auto& pattern : patterns) {
+      for (const auto& [fast, reference] : filters) {
+        EXPECT_EQ(
+            rows(engine, absl::StrReplaceAll(pattern, {{"%s", fast}})),
+            rows(engine, absl::StrReplaceAll(pattern, {{"%s", reference}})))
+            << order.toString() << ": " << pattern << " with " << fast;
+      }
+    }
+    // The range search of `ql:prefix-match` finds the literals of all kinds
+    // (they form up to three blocks of the vocabulary).
+    using V = std::vector<std::string>;
+    auto prefixMatch = [&](std::string_view prefix) {
+      return rows(engine,
+                  absl::StrCat("SELECT ?v { ?s <p> ?v FILTER ql:prefix-match("
+                               "?v, \"",
+                               prefix, "\") }"));
+    };
+    EXPECT_EQ(prefixMatch("abc"), (V{"\"abc\"", "\"abc\"@de", "?v"}))
+        << order.toString();
+    EXPECT_EQ(prefixMatch("abx"), (V{"\"abx\"^^<t>", "?v"}))
+        << order.toString();
+  }
+}
+
+// Test that a `REGEX` with a prefix also finds the literals that a split
+// vocabulary keeps apart (here the WKT literals of a geo-split vocabulary),
+// with blocks so tiny that the filter can skip blocks.
+TEST(LibQlever, prefixRegexOnSplitOffLiterals) {
+  std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
+  {
+    auto file = ad_utility::makeOfstream(filename);
+    file << "@prefix geo: <http://www.opengis.net/ont/geosparql#> .\n";
+    for (size_t i = 0; i < 8; ++i) {
+      file << "<s" << i << "> <p> \"LINESTRING(" << i
+           << " 1, 2 2)\"^^geo:wktLiteral, "
+           << "\"POLYGON((" << i << " 0, 1 1, 0 1, " << i
+           << " 0))\"^^geo:wktLiteral, \"LINESTRING" << i << "\", \"abc" << i
+           << "\" .\n";
+    }
+  }
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
+  auto tsv = ad_utility::MediaType::tsv;
+  using ad_utility::VocabularyOrder;
+  for (const auto& order :
+       {VocabularyOrder::Legacy, VocabularyOrder::Codepoint}) {
+    IndexBuilderConfig c;
+    c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
+    c.baseName_ = absl::StrCat(gtestCurrentTestName(), order.toString());
+    c.vocabularyOrder_ = order;
+    c.vocabType_ = ad_utility::VocabularyType{
+        ad_utility::VocabularyType::Enum::OnDiskCompressedGeoSplit};
+    c.indexRowsPerBlock_ = 2;
+    Qlever::buildIndex(c);
+    EngineConfig ec{c};
+    Qlever engine{ec};
+    auto count = [&](std::string_view filter) {
+      return engine.query(
+          absl::StrCat("SELECT (COUNT(*) AS ?c) { ?s <p> ?o FILTER(", filter,
+                       ") }"),
+          tsv);
+    };
+    EXPECT_EQ(count("REGEX(?o, \"^LINESTRING.\")"), "?c\n16\n")
+        << order.toString();
+    EXPECT_EQ(count("REGEX(?o, \"^POLYGON.*0\")"), "?c\n8\n")
+        << order.toString();
+    EXPECT_EQ(count("REGEX(?o, \"^polygon\", \"i\")"), "?c\n8\n")
+        << order.toString();
+    EXPECT_EQ(count("!REGEX(?o, \"^LINESTRING.\")"), "?c\n16\n")
+        << order.toString();
+  }
 }
 
 // _____________________________________________________________________________

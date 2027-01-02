@@ -14,15 +14,19 @@
 
 #include <gtest/gtest_prod.h>
 
+#include <mutex>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "engine/sparqlExpressions/SparqlExpression.h"
 
 namespace sparqlExpression {
-// Class implementing the `ql:prefix-match` function. It does not evaluate a
-// regex, but performs a range search on the sorted vocabulary (which is
-// case-insensitive and works on the primary collation level). It is also used
-// for a `REGEX` whose regex is a simple prefix regex like `^prefix` (see
+// Class implementing the fast, but inaccurate `ql:prefix-match` function. It
+// does not evaluate an actual regex, but performs a range search on the sorted
+// vocabulary (which is case-insensitive and works on the primary collation
+// level). This is only used for the dedicated `ql:prefix-match` function; the
+// standard `REGEX` function always evaluates the real regex (see
 // `makeRegexExpression`).
 class PrefixMatchExpression : public SparqlExpression {
  private:
@@ -33,12 +37,17 @@ class PrefixMatchExpression : public SparqlExpression {
   Variable variable_;
   // If the variable is wrapped inside a `STR()` function, this is set to true.
   bool childIsStrExpression_ = false;
+  // The ranges of `Id`s of the vocabulary entries that match the prefix (one
+  // for the literals, one for the literals with a datatype unless the
+  // vocabulary has the legacy order, and, with `STR()`, one for the IRIs),
+  // computed on the first evaluation.
+  mutable std::vector<std::pair<Id, Id>> lowerAndUpperIds_;
+  mutable std::once_flag rangesComputed_;
 
  public:
   // The `child` must be a `VariableExpression` (optionally wrapped in `STR()`).
   PrefixMatchExpression(Ptr child, std::string prefix, Variable variable);
-  PrefixMatchExpression(PrefixMatchExpression&&) = default;
-  PrefixMatchExpression& operator=(PrefixMatchExpression&&) = default;
+  // Neither copyable nor movable (because of the `std::once_flag`).
   PrefixMatchExpression(const PrefixMatchExpression&) = delete;
   PrefixMatchExpression& operator=(const PrefixMatchExpression&) = delete;
 
@@ -54,7 +63,7 @@ class PrefixMatchExpression : public SparqlExpression {
 
   // ___________________________________________________________________________
   Estimates getEstimatesForFilterExpression(
-      uint64_t inputSize,
+      const LocalVocabContext&, uint64_t inputSize,
       const std::optional<Variable>& firstSortedVariable) const override;
 
   [[nodiscard]] bool isDeterministic() const override {

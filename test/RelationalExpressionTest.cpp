@@ -752,15 +752,16 @@ TEST(RelationalExpression, VariableAndConstant) {
   testWithExplicitResult<GT>(Variable{"?numeric"}, DoubleId(1.2),
                              {false, false, true});
 
-  // ?vocab column is `"Beta", "alpha", "älpha"
+  // ?vocab column is `"Beta", "alpha", "älpha", which is also the order of
+  // the three words by codepoints.
   testWithExplicitResult<LE>(Variable{"?vocab"},
                              IdOrLocalVocabEntry{lve("\"älpha\"")},
-                             {false, true, true});
+                             {true, true, true});
   testWithExplicitResult<GT>(Variable{"?vocab"},
                              IdOrLocalVocabEntry{lve("\"alpha\"")},
-                             {true, false, true});
+                             {false, false, true});
   testWithExplicitResult<LT>(IdOrLocalVocabEntry{lve("\"atm\"")},
-                             Variable{"?vocab"}, {true, false, false});
+                             Variable{"?vocab"}, {false, false, true});
 
   // ?mixed column is `1, -0.1, <x>`
   auto U = Id::makeUndefined();
@@ -864,7 +865,7 @@ TEST(RelationalExpression, VariableAndConstantBinarySearch) {
   // ?ints column is `0, 1,  -1`
   // ?doubles column is `0.1 , 2.8`,-0.1
   // ?numeric column is 1, 3.4, -0.1
-  // ?vocab column is  "alpha", "älpha", "Beta"
+  // ?vocab column is  "Beta", "alpha", "älpha"
   // ?mixed column is `1, -0.1, A`
 
   auto ints = Variable{"?ints"};
@@ -891,13 +892,13 @@ TEST(RelationalExpression, VariableAndConstantBinarySearch) {
   testSortedVariableAndConstant<NE>(numeric, 3.4, {{{0, 1}, {2, 3}}, 3});
 
   testSortedVariableAndConstant<GT>(
-      vocab, IdOrLocalVocabEntry{lve("\"alpha\"")}, {{{1, 3}}, 3});
+      vocab, IdOrLocalVocabEntry{lve("\"alpha\"")}, {{{2, 3}}, 3});
   testSortedVariableAndConstant<GE>(
-      vocab, IdOrLocalVocabEntry{lve("\"alpha\"")}, {{{0, 3}}, 3});
+      vocab, IdOrLocalVocabEntry{lve("\"alpha\"")}, {{{1, 3}}, 3});
   testSortedVariableAndConstant<LE>(vocab, IdOrLocalVocabEntry{lve("\"ball\"")},
                                     {{{0, 2}}, 3});
   testSortedVariableAndConstant<NE>(
-      vocab, IdOrLocalVocabEntry{lve("\"älpha\"")}, {{{0, 1}, {2, 3}}, 3});
+      vocab, IdOrLocalVocabEntry{lve("\"alpha\"")}, {{{0, 1}, {2, 3}}, 3});
 
   // Vocab entries and numeric values are not compatible, so every comparison
   // returns UNDEF.
@@ -1074,6 +1075,7 @@ TEST(RelationalExpression, NotInEmptyList) {
 }
 
 TEST(RelationalExpression, InExpressionFilterEstimates) {
+  const auto& context = ad_utility::testing::getQec()->getLocalVocabContext();
   auto makeInt = [](int i) {
     return std::make_unique<sparqlExpression::IdExpression>(
         ValueId::makeFromInt(i));
@@ -1089,10 +1091,12 @@ TEST(RelationalExpression, InExpressionFilterEstimates) {
   auto first = makeVar("?x");
   using namespace ::testing;
   auto expression = InExpression(std::move(first), std::move(children));
-  auto x = expression.getEstimatesForFilterExpression(200'000, Variable{"?x"});
+  auto x = expression.getEstimatesForFilterExpression(context, 200'000,
+                                                      Variable{"?x"});
   EXPECT_EQ(x.costEstimate, 400);
   EXPECT_EQ(x.sizeEstimate, 400);
-  x = expression.getEstimatesForFilterExpression(200'000, Variable{"?y"});
+  x = expression.getEstimatesForFilterExpression(context, 200'000,
+                                                 Variable{"?y"});
   EXPECT_EQ(x.costEstimate, 200'400);
   EXPECT_EQ(x.sizeEstimate, 400);
 }
@@ -1102,6 +1106,7 @@ template <typename T>
 constexpr ql::type_identity<T> TI{};
 }
 TEST(RelationalExpression, FilterEstimates) {
+  const auto& context = ad_utility::testing::getQec()->getLocalVocabContext();
   auto makeInt = [](int i) {
     return std::make_unique<sparqlExpression::IdExpression>(
         ValueId::makeFromInt(i));
@@ -1124,12 +1129,13 @@ TEST(RelationalExpression, FilterEstimates) {
     auto expression =
         T{std::array<SparqlExpression::Ptr, 2>{std::move(first), makeInt(30)}};
     // This case can be solved via binary search.
-    auto x =
-        expression.getEstimatesForFilterExpression(200'000, Variable{"?x"});
+    auto x = expression.getEstimatesForFilterExpression(context, 200'000,
+                                                        Variable{"?x"});
     EXPECT_EQ(x.costEstimate, expectedSize);
     EXPECT_EQ(x.sizeEstimate, expectedSize);
     // This case cannot be solved via binary search.
-    x = expression.getEstimatesForFilterExpression(200'000, Variable{"?y"});
+    x = expression.getEstimatesForFilterExpression(context, 200'000,
+                                                   Variable{"?y"});
     EXPECT_EQ(x.costEstimate, 200'000 + expectedSize);
     EXPECT_EQ(x.sizeEstimate, expectedSize);
   };
@@ -1327,13 +1333,14 @@ TEST(InExpression, getLanguageFilterExpression) {
 
 // _____________________________________________________________________________
 TEST(InExpression, getEstimatesForFilterExpression) {
+  const auto& context = ad_utility::testing::getQec()->getLocalVocabContext();
   using namespace ::testing;
   {
     // Regression test for https://github.com/ad-freiburg/qlever/issues/2701
     // it checks if no division by zero is done.
     InExpression ie{std::make_unique<VariableExpression>(Variable{"?x"}), {}};
     auto [sizeEstimate, costEstimate] =
-        ie.getEstimatesForFilterExpression(1337, std::nullopt);
+        ie.getEstimatesForFilterExpression(context, 1337, std::nullopt);
 
     EXPECT_EQ(sizeEstimate, 0);
     EXPECT_EQ(costEstimate, 0);
@@ -1349,7 +1356,7 @@ TEST(InExpression, getEstimatesForFilterExpression) {
     InExpression ie{std::make_unique<VariableExpression>(Variable{"?x"}),
                     std::move(children)};
     auto [sizeEstimate, costEstimate] =
-        ie.getEstimatesForFilterExpression(1337, std::nullopt);
+        ie.getEstimatesForFilterExpression(context, 1337, std::nullopt);
 
     EXPECT_EQ(sizeEstimate, 1337);
     EXPECT_EQ(costEstimate, 2674);

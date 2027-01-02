@@ -1674,20 +1674,30 @@ TEST_F(DeltaTriplesTest, addFromSnapshotDiff) {
         VocabIndex::make(id.getVocabIndex().get() + offset));
   };
 
+  // NOTE: The vocabulary of the test index is sorted by codepoints, so the new
+  // word `<D>` comes before all words that start with a lowercase letter, and
+  // the triple with the subject `<C>` comes first.
   Id newX = add(x, 3);
+  Id newAnon = add(anon, 1);
   Id newGraph = add(graph, 1);
   Id newNext = add(getId("<next>"), 3);
 
   ASSERT_EQ(insertedTriples.size(), 3);
-  EXPECT_THAT(insertedTriples.at(0).ids(),
+  EXPECT_THAT(
+      insertedTriples.at(0).ids(),
+      ::testing::ElementsAre(getId("<C>"), newNext,
+                             AD_PROPERTY(ValueId, getDatatype,
+                                         ::testing::Eq(Datatype::VocabIndex)),
+                             newGraph));
+  EXPECT_THAT(insertedTriples.at(1).ids(),
               ::testing::ElementsAre(
-                  anon, newX,
+                  newAnon, newX,
                   AD_PROPERTY(ValueId, getDatatype,
                               ::testing::Eq(Datatype::LocalVocabIndex)),
                   newGraph));
-  EXPECT_THAT(insertedTriples.at(1).ids(),
+  EXPECT_THAT(insertedTriples.at(2).ids(),
               ::testing::ElementsAre(
-                  anon, newX,
+                  newAnon, newX,
                   ::testing::ResultOf(
                       [](Id id) {
                         return id.getDatatype() == Datatype::BlankNodeIndex
@@ -1696,12 +1706,6 @@ TEST_F(DeltaTriplesTest, addFromSnapshotDiff) {
                       },
                       ::testing::Gt(2)),
                   newGraph));
-  EXPECT_THAT(
-      insertedTriples.at(2).ids(),
-      ::testing::ElementsAre(getId("<C>"), newNext,
-                             AD_PROPERTY(ValueId, getDatatype,
-                                         ::testing::Eq(Datatype::VocabIndex)),
-                             newGraph));
 }
 
 // _____________________________________________________________________________

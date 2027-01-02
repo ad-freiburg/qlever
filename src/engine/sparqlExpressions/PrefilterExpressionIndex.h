@@ -172,20 +172,47 @@ class PrefilterExpression {
 };
 
 // `PrefixRegexExpression` implements the prefilter procedure for the SPARQL
-// expressions `REGEX()` and `STRSTARTS()`.
+// expressions `REGEX()`, `STRSTARTS()`, and `ql:prefix-match()`.
 // For more details refer to the commentary within the declaration and
 // definitions of `PrefixRegexExpression`.
 class PrefixRegexExpression : public PrefilterExpression {
  private:
   TripleComponent::Literal prefixLiteral_;
   // `isNegated_ = true` implies that we prefilter a negated expression, hence
-  // `!REGEX()` or `!STRSTARTS()`.
+  // `!ql:prefix-match()`, or a negated `REGEX()` or `STRSTARTS()` (see
+  // `GuaranteedPrefix::getPrefilterExpressionForMetadata` for when these are
+  // prefiltered).
   bool isNegated_;
+  // If true, the values only start with a case variant of the prefix (for a
+  // `REGEX()` with the `i` flag). The blocks of all case variants of the
+  // prefix are then kept if words are compared by codepoints (see
+  // `getCaseVariantsOfPrefix`), and otherwise the prefix is shortened via
+  // `getLongestPrefixWithCaseInvariantSortKey`.
+  bool caseInsensitive_;
+  // If true, all blocks with literals that a split vocabulary keeps apart
+  // (for example, the WKT literals of a geo-split vocabulary) are kept. This
+  // is needed for a `REGEX()`, which also matches the content of literals
+  // with a datatype. The ranges of the prefix do not cover these literals.
+  bool keepSplitOffLiterals_;
+  // If true, the expression is applied to `STR(?var)` instead of to `?var`.
+  // Then not only literals without a datatype can match, but all values with
+  // a string representation (IRIs, numbers, ...). For the negation, blocks
+  // are only skipped if the vocabulary is sorted such that the range of a
+  // prefix contains exactly the words that start with it (see
+  // `qlever::vocabularyOrderSetting`).
+  bool appliedToStr_;
 
  public:
   explicit PrefixRegexExpression(const TripleComponent::Literal& prefixLiteral,
-                                 bool isNegated = false)
-      : prefixLiteral_(prefixLiteral), isNegated_(isNegated) {}
+                                 bool isNegated = false,
+                                 bool caseInsensitive = false,
+                                 bool keepSplitOffLiterals = false,
+                                 bool appliedToStr = false)
+      : prefixLiteral_(prefixLiteral),
+        isNegated_(isNegated),
+        caseInsensitive_(caseInsensitive),
+        keepSplitOffLiterals_(keepSplitOffLiterals),
+        appliedToStr_(appliedToStr) {}
 
   std::unique_ptr<PrefilterExpression> logicalComplement() const override;
   bool operator==(const PrefilterExpression& other) const override;
@@ -197,6 +224,25 @@ class PrefixRegexExpression : public PrefilterExpression {
                                    const ValueIdSubrange& idRange,
                                    BlockMetadataSpan blockRange,
                                    bool getTotalComplement) const override;
+
+  // The implementation of `evaluateImpl` without the blocks that are kept
+  // because of `keepSplitOffLiterals_`.
+  BlockMetadataRanges evaluateOnPrefixRanges(const IndexImpl& index,
+                                             const ValueIdSubrange& idRange,
+                                             BlockMetadataSpan blockRange,
+                                             bool getTotalComplement) const;
+
+  // The implementation of `evaluateImpl` for an expression on `STR(?var)`
+  // with the given `prefix`. Keep the blocks that can contain a word from one
+  // of the ranges of the prefix (among the literals and among the IRIs), and
+  // all blocks with values of which the string cannot be judged by their
+  // `Id`. The ranges contain all words that start with the prefix (with an
+  // order by collation also others, which only costs time).
+  static BlockMetadataRanges evaluateOnStr(const IndexImpl& index,
+                                           std::string_view prefix,
+                                           bool caseInsensitive,
+                                           const ValueIdSubrange& idRange,
+                                           BlockMetadataSpan blockRange);
 };
 
 // Helper struct for a compact class implementation regarding the logical
@@ -370,6 +416,9 @@ class RelationalExpression : public PrefilterExpression {
   // If `getTotalComplement` is set to `true`, this method returns
   // the total complement over all datatype `ValueId`s from the
   // provided `CompressedBlockMetadata` values.
+  // Declare `PrefixRegexExpression` as a friend because its `evaluateImpl`
+  // requires access to the `evaluateImpl` declared here.
+  friend class PrefixRegexExpression;
   BlockMetadataRanges evaluateImpl(const IndexImpl& index,
                                    const ValueIdSubrange& idRange,
                                    BlockMetadataSpan blockRange,
