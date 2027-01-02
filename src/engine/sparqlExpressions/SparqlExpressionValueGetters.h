@@ -181,9 +181,9 @@ struct StringValueGetter : Mixin<StringValueGetter> {
 };
 
 // This class can be used as the `ValueGetter` argument of Expression
-// templates. It implicitly applies the STR() function. In particular,
-// all datatypes are removed, language tags are preserved,
-// see `ql::exportIds::idToLiteral` for details.
+// templates. It implicitly applies the `STR()` function: the content of the
+// result is that of the `StringValueGetter`, and all datatypes and language
+// tags are removed.
 struct LiteralValueGetterWithStrFunction
     : Mixin<LiteralValueGetterWithStrFunction> {
   using Value = std::optional<ad_utility::triple_component::Literal>;
