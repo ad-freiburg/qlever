@@ -667,10 +667,6 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   evalAndEqualityCheck(
       regexSparql(strSprql(varX), L("\"^Bob\"")),
       pr(prefixRegex(L("\"Bob\""), false, false, true, true), varX));
-  // With the legacy order of the vocabulary (as here), there is no prefilter
-  // if the range search and the regex have different prefixes (here `a{2}` and
-  // `aa`).
-  evalAndEqualityCheck(regexSparql(strSprql(varX), L("\"^a{2}\"")));
   evalAndEqualityCheck(strStartsSprql(strSprql(L("\"\"")), L("\"Bob\"")));
   // A negated `REGEX` with more than a prefix is not prefiltered at all. The
   // values in the range of the prefix that do not match the rest of the regex
@@ -700,6 +696,10 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   legacyCheck(negatedStrStarts(), pr(notExpr(prefixRegex(L("\"de\""))), varX));
   legacyCheck(negatedPrefixRegex(),
               pr(notExpr(prefixRegex(L("\"prefix\""))), varX));
+  // With the legacy order of the vocabulary, there is also no prefilter on
+  // `STR()` if the range search and the regex have different prefixes (here
+  // `a{2}` and `aa`).
+  legacyCheck(regexSparql(strSprql(varX), L("\"^a{2}\"")));
   // The dedicated `ql:prefix-match` function is prefiltered in the same way as
   // `STRSTARTS` (note that its argument is a plain prefix, not a regex), also
   // when negated.
