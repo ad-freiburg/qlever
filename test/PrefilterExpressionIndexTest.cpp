@@ -1078,6 +1078,19 @@ TEST_F(PrefilterExpressionOnMetadataTest, testPrefixRegexExpression) {
   makeTestPrefixRegex(prefixRegex(L("Wolfs"), false),
                       {b9RegexTest, b10RegexTest});
 
+  // Case-insensitive: the prefix is shortened to the part whose case variants
+  // lie in the same ranges (see `getLongestPrefixWithCaseInvariantSortKey`).
+  // For "en_US", this is all of "Ham", but nothing of a prefix that starts
+  // with "ι" (U+0345 is a case variant of it), which then keeps all blocks
+  // (unlike the empty prefix above, also the ones without literals).
+  makeTestPrefixRegex(prefixRegex(L("Ham"), false, true),
+                      {b4RegexTest, b5RegexTest, b6RegexTest, b7RegexTest});
+  makeTestPrefixRegex(
+      prefixRegex(L("\xce\xb9Ham"), false, true),
+      {bRegexTest, b0RegexTest, b1RegexTest, b2RegexTest, b3RegexTest,
+       b4RegexTest, b5RegexTest, b6RegexTest, b7RegexTest, b8RegexTest,
+       b9RegexTest, b10RegexTest, b11RegexTest});
+
   // test `mirrored_ = false` and `isNegated_ = true`
   makeTestPrefixRegex(
       prefixRegex(L("H"), true),
@@ -1111,6 +1124,26 @@ TEST_F(PrefilterExpressionOnMetadataTest, testPrefixRegexExpression) {
                       {bRegexTest, b0RegexTest, b1RegexTest, b2RegexTest,
                        b3RegexTest, b4RegexTest, b5RegexTest, b6RegexTest,
                        b7RegexTest, b8RegexTest, b9RegexTest, b10RegexTest});
+}
+
+// Test that a prefix in a different case selects the same blocks: the range of
+// the prefix is computed on the PRIMARY level of the collation, where strings
+// that differ only in case are equal. `REGEX` relies on this when it drops the
+// `i` flag before deriving the prefix (see `getConstantRegexForPrefiltering`).
+TEST_F(PrefilterExpressionOnMetadataTest, prefixRegexPrefixRangesIgnoreCase) {
+  // The vocabulary of the test index contains "Berlin", "Düsseldorf",
+  // "Hamburg (Altona)", "Stuttgart" and similar values.
+  for (const auto& [prefix, sameIgnoringCase] :
+       std::vector<std::pair<std::string, std::string>>{
+           {"Ber", "ber"},
+           {"Ber", "BER"},
+           {"Hamburg Alt", "hamburg alt"},
+           {"Düssel", "düssel"}}) {
+    ASSERT_EQ(toVec(prefixRegex(L(prefix), false)
+                        ->evaluate(indexImpl, blocksRegexTest, 2)),
+              toVec(prefixRegex(L(sameIgnoringCase), false)
+                        ->evaluate(indexImpl, blocksRegexTest, 2)));
+  }
 }
 
 // Test IsDatatype Expressions
@@ -1695,6 +1728,116 @@ TEST_F(PrefilterExpressionOnMetadataTest, testPrefixRegexWithContractions) {
 }
 
 //______________________________________________________________________________
+// Test that the prefilter of a prefix check on `STR(?var)` keeps exactly the
+// blocks with IRIs encoded in the `Id` that start with the prefix (see
+// `getEncodedIriPrefixRanges`).
+TEST_F(PrefilterExpressionOnMetadataTest, testPrefixRegexOnStrWithEncodedIris) {
+  ad_utility::testing::TestIndexConfig config{
+      "<http://ex/1> <http://ex/0> \"a\" ."};
+  config.encodedPrefixesWithoutAngleBrackets =
+      std::vector<std::string>{"http://ex/"};
+  auto* qec = ad_utility::testing::getQec(std::move(config));
+  const auto& manager = qec->getIndex().encodedIriManager();
+  // The numbers of the IRIs, in the order of their `Id`s.
+  std::vector<std::string> numbers{"1",   "10", "12", "120",
+                                   "129", "13", "2",  "21"};
+  std::vector<Id> ids;
+  for (const auto& number : numbers) {
+    ids.push_back(
+        manager.encode(absl::StrCat("<http://ex/", number, ">")).value());
+  }
+  ASSERT_TRUE(ql::ranges::is_sorted(ids));
+
+  // Return the numbers of the first IRIs of the `blocks` that the prefilter
+  // for the `prefix` keeps.
+  auto kept = [&](const std::vector<CompressedBlockMetadata>& blocks,
+                  std::string_view prefix, bool caseInsensitive = false) {
+    std::vector<std::string> result;
+    for (const auto& block :
+         toVec(prefixRegex(L(prefix), false, caseInsensitive, false, true)
+                   ->evaluate(qec->getIndex().getImpl(), blocks, 2))) {
+      auto it = ql::ranges::find(blocks, block);
+      result.push_back(numbers.at(
+          ql::ranges::find(ids, it->firstTriple_.col2Id_) - ids.begin()));
+    }
+    return result;
+  };
+  using ::testing::ElementsAre;
+  using ::testing::ElementsAreArray;
+
+  // One block per IRI.
+  std::vector<CompressedBlockMetadata> single;
+  for (Id id : ids) {
+    single.push_back(makeBlock(id, id));
+  }
+  EXPECT_THAT(kept(single, "http://ex/12"), ElementsAre("12", "120", "129"));
+  EXPECT_THAT(kept(single, "http://ex/1"),
+              ElementsAre("1", "10", "12", "120", "129", "13"));
+  EXPECT_THAT(kept(single, "http://ex/2"), ElementsAre("2", "21"));
+  EXPECT_THAT(kept(single, "http://ex/"), ElementsAreArray(numbers));
+  EXPECT_THAT(kept(single, "http://e"), ElementsAreArray(numbers));
+  EXPECT_THAT(kept(single, "http://ex/3"), ElementsAre());
+  EXPECT_THAT(kept(single, "http://ex/1a"), ElementsAre());
+  EXPECT_THAT(kept(single, "http://other/1"), ElementsAre());
+  EXPECT_THAT(kept(single, "HTTP://EX/12", true),
+              ElementsAre("12", "120", "129"));
+
+  // Blocks with several IRIs: "1" to "10", "12" to "129", "13" to "2", and
+  // "21". The IRIs that start with `http://ex/120` lie strictly between the
+  // first and the last IRI of the second block.
+  std::vector<CompressedBlockMetadata> multi{
+      makeBlock(ids[0], ids[1]), makeBlock(ids[2], ids[4]),
+      makeBlock(ids[5], ids[6]), makeBlock(ids[7], ids[7])};
+  EXPECT_THAT(kept(multi, "http://ex/120"), ElementsAre("12"));
+  EXPECT_THAT(kept(multi, "http://ex/12"), ElementsAre("12"));
+  EXPECT_THAT(kept(multi, "http://ex/1"), ElementsAre("1", "12", "13"));
+  EXPECT_THAT(kept(multi, "http://ex/2"), ElementsAre("13", "21"));
+  EXPECT_THAT(kept(multi, "http://ex/11"), ElementsAre());
+}
+
+//______________________________________________________________________________
+// Test that the prefilter of a prefix check keeps all blocks if the check does
+// not restrict the values by their `Id`s.
+TEST_F(PrefilterExpressionOnMetadataTest, testPrefixRegexThatKeepsAllBlocks) {
+  using ad_utility::VocabularyOrder;
+  for (auto order : {VocabularyOrder::Legacy, VocabularyOrder::Codepoint}) {
+    ad_utility::testing::TestIndexConfig config{
+        "<s> <p> \"abc\" . <s> <p> \"mno\" . <s> <p> \"xyz\" ."};
+    config.vocabularyOrder = order;
+    auto* qec = ad_utility::testing::getQec(std::move(config));
+    auto getId = ad_utility::testing::makeGetId(qec->getIndex());
+    Id abc = getId("\"abc\"");
+    Id mno = getId("\"mno\"");
+    Id xyz = getId("\"xyz\"");
+    std::vector<CompressedBlockMetadata> blocks{
+        makeBlock(abc, abc), makeBlock(mno, mno), makeBlock(xyz, xyz)};
+    auto numKept = [&](bool isNegated, bool caseInsensitive, bool appliedToStr,
+                       std::string_view prefix = "ab") {
+      return toVec(prefixRegex(L(prefix), isNegated, caseInsensitive, false,
+                               appliedToStr)
+                       ->evaluate(qec->getIndex().getImpl(), blocks, 2))
+          .size();
+    };
+    bool isLegacy = order == VocabularyOrder::Legacy;
+    // The check itself only keeps the block of "abc", and its negation only
+    // drops it.
+    EXPECT_EQ(numKept(false, false, false), 1);
+    EXPECT_EQ(numKept(false, false, true), 1);
+    EXPECT_EQ(numKept(true, false, false), 2);
+    // An empty prefix on `STR(?var)`.
+    EXPECT_EQ(numKept(false, false, true, ""), 3);
+    // The negation on `STR(?var)`, which can only drop blocks if the range of
+    // the prefix is exact.
+    EXPECT_EQ(numKept(true, false, true), isLegacy ? 3 : 2);
+    // The negation without regard to the case, for which the ranges of the
+    // case variants are spread over the whole vocabulary unless it is sorted
+    // by collation.
+    EXPECT_EQ(numKept(true, true, false), isLegacy ? 2 : 3);
+    EXPECT_EQ(numKept(true, true, true), 3);
+  }
+}
+
+//______________________________________________________________________________
 // Check for correctness given only one CompressedBlockMetadata value is
 // provided.
 TEST_F(PrefilterExpressionOnMetadataTest, testWithFewBlockMetadataValues) {
@@ -1776,6 +1919,7 @@ TEST_F(PrefilterExpressionOnMetadataTest, testMethodClonePrefilterExpression) {
   makeTestClone(prefixRegex(L("prefixPreeefix")));
   makeTestClone(prefixRegex(L("prefixPreeefix"), true));
   makeTestClone(prefixRegex(L("prefixPreeefix"), false));
+  makeTestClone(prefixRegex(L("prefixPreeefix"), false, true));
 }
 
 //______________________________________________________________________________
@@ -1825,6 +1969,17 @@ TEST_F(PrefilterExpressionOnMetadataTest, testEqualityOperator) {
   // PrefixRegex PrefilterExpression
   ASSERT_NE(*prefixRegex(L("prefix"), true), *prefixRegex(L("pref"), true));
   ASSERT_NE(*prefixRegex(L("prefix"), false), *prefixRegex(L("prefix"), true));
+  ASSERT_NE(*prefixRegex(L("prefix")), *prefixRegex(L("prefix"), false, true));
+  ASSERT_NE(*prefixRegex(L("prefix")),
+            *prefixRegex(L("prefix"), false, false, true));
+  ASSERT_EQ(*prefixRegex(L("prefix"), false, false, true),
+            *prefixRegex(L("prefix"), false, false, true));
+  ASSERT_NE(*prefixRegex(L("prefix")),
+            *prefixRegex(L("prefix"), false, false, false, true));
+  ASSERT_EQ(*prefixRegex(L("prefix"), false, false, false, true),
+            *prefixRegex(L("prefix"), false, false, false, true));
+  ASSERT_EQ(*prefixRegex(L("prefix"), false, true)->logicalComplement(),
+            *prefixRegex(L("prefix"), true, true));
   ASSERT_EQ(*prefixRegex(L(""), false), *prefixRegex(L(""), false));
   ASSERT_EQ(*prefixRegex(L(""), true), *prefixRegex(L(""), true));
   ASSERT_EQ(*notExpr(prefixRegex(L(""))), *notExpr(prefixRegex(L(""))));
@@ -1976,6 +2131,21 @@ TEST_F(PrefilterExpressionOnMetadataTest,
       matcher(
           "Prefilter PrefixRegexExpression with prefix \"\".\nExpression is "
           "negated: true.\n.\n"));
+  EXPECT_THAT(
+      *prefixRegex(L("str"), false, true),
+      matcher(
+          "Prefilter PrefixRegexExpression with prefix \"str\".\nExpression is "
+          "negated: false.\nCase-insensitive.\n.\n"));
+  EXPECT_THAT(
+      *prefixRegex(L("str"), false, false, true),
+      matcher(
+          "Prefilter PrefixRegexExpression with prefix \"str\".\nExpression is "
+          "negated: false.\nKeeps split-off literals.\n.\n"));
+  EXPECT_THAT(
+      *prefixRegex(L("str"), false, false, false, true),
+      matcher(
+          "Prefilter PrefixRegexExpression with prefix \"str\".\nExpression is "
+          "negated: false.\nApplied to STR().\n.\n"));
 }
 
 // Test PrefilterExpression unknown `CompOp comparison` value detection.

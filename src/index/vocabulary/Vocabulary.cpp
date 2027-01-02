@@ -7,6 +7,8 @@
 
 #include "index/vocabulary/Vocabulary.h"
 
+#include <absl/strings/str_cat.h>
+
 #include <iostream>
 
 #include "backports/StartsWithAndEndsWith.h"
@@ -55,6 +57,20 @@ void Vocabulary<S, C, I>::computePrefixRanges() {
   // it does not harm to do it for all vocabularies.
   prefixRangesIris_ = prefixRanges("<");
   prefixRangesLiterals_ = prefixRanges("\"");
+  // The literals with a datatype and those with a language tag can form
+  // blocks of their own right after the other literals (see
+  // `literalWithDatatypeMarker` and `literalWithLanguageTagMarker`). A block
+  // that the order of this vocabulary does not have is empty.
+  if constexpr (std::is_same_v<C, TripleComponentComparator>) {
+    auto plain = prefixRangesLiterals_.ranges()[0];
+    auto withDatatype = prefixRangesOfLiteralsWithDatatype("").ranges()[0];
+    auto withLanguageTag =
+        prefixRangesOfLiteralsWithLanguageTag("").ranges()[0];
+    AD_CORRECTNESS_CHECK(plain.second == withDatatype.first);
+    AD_CORRECTNESS_CHECK(withDatatype.second == withLanguageTag.first);
+    prefixRangesLiterals_ =
+        PrefixRanges{{std::pair{plain.first, withLanguageTag.second}}};
+  }
 }
 
 // _____________________________________________________________________________
@@ -263,18 +279,16 @@ bool Vocabulary<S, C, I>::isGeoInfoAvailable() const {
 
 // _____________________________________________________________________________
 template <typename S, typename ComparatorType, typename I>
-void Vocabulary<S, ComparatorType, I>::setLocale(const std::string& language,
-                                                 const std::string& country,
-                                                 bool ignorePunctuation) {
+void Vocabulary<S, ComparatorType, I>::setLocale(const LocaleConfig& config) {
   // A `TripleComponentComparator` keeps the geo cell grid of the comparator
   // it replaces (see `TripleComponentComparator::setGeoCellGrid`).
   auto& comparator = vocabulary_.getComparator();
   if constexpr (std::is_same_v<ComparatorType, TripleComponentComparator>) {
     auto geoCellGrid = comparator.getGeoCellGrid();
-    comparator = ComparatorType(language, country, ignorePunctuation);
+    comparator = ComparatorType(config);
     comparator.setGeoCellGrid(std::move(geoCellGrid));
   } else {
-    comparator = ComparatorType(language, country, ignorePunctuation);
+    comparator = ComparatorType(config);
   }
 }
 
@@ -303,6 +317,38 @@ auto Vocabulary<S, C, I>::prefixRanges(std::string_view prefix) const
       I::make(rangeInternal.first.value_or(size())),
       I::make(rangeInternal.second.value_or(size()))};
   return PrefixRanges{{indexRangeInternal}};
+}
+
+// ___________________________________________________________________________
+template <typename S, typename C, typename I>
+auto Vocabulary<S, C, I>::prefixRangesOfLiteralsWithDatatype(
+    std::string_view contentPrefix) const -> Vocabulary<S, C, I>::PrefixRanges {
+  if constexpr (std::is_same_v<C, TripleComponentComparator>) {
+    return prefixRanges(absl::StrCat(
+        std::string_view{&C::literalWithDatatypeMarker, 1}, contentPrefix));
+  } else {
+    // A vocabulary of plain words has no literals.
+    return PrefixRanges{{std::pair{I::make(size()), I::make(size())}}};
+  }
+}
+
+// ___________________________________________________________________________
+template <typename S, typename C, typename I>
+auto Vocabulary<S, C, I>::prefixRangesOfLiteralsWithLanguageTag(
+    std::string_view contentPrefix) const -> Vocabulary<S, C, I>::PrefixRanges {
+  if constexpr (std::is_same_v<C, TripleComponentComparator>) {
+    if (getCaseComparator().usesCollationForLanguageTags()) {
+      return prefixRanges(
+          absl::StrCat(std::string_view{&C::literalWithLanguageTagMarker, 1},
+                       contentPrefix));
+    }
+    // An empty range right after the literals with a datatype.
+    auto end = prefixRangesOfLiteralsWithDatatype("").ranges()[0].second;
+    return PrefixRanges{{std::pair{end, end}}};
+  } else {
+    // A vocabulary of plain words has no literals.
+    return PrefixRanges{{std::pair{I::make(size()), I::make(size())}}};
+  }
 }
 
 // _____________________________________________________________________________

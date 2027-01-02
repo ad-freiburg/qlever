@@ -129,7 +129,7 @@ class SameTerm : public SameTermBase {
   // planner applies a `FILTER` with `sameTerm` as early as one with `=`. The
   // cost is that of reading all rows and writing the kept ones.
   Estimates getEstimatesForFilterExpression(
-      uint64_t inputSizeEstimate,
+      const LocalVocabContext&, uint64_t inputSizeEstimate,
       const std::optional<Variable>&) const override {
     static constexpr uint64_t reductionFactor = 1000;
     uint64_t sizeEstimate = inputSizeEstimate / reductionFactor;
