@@ -12,20 +12,21 @@
 #ifndef QLEVER_SRC_INDEX_VOCABULARY_LOCALEMANAGER_H
 #define QLEVER_SRC_INDEX_VOCABULARY_LOCALEMANAGER_H
 
+#include <absl/functional/function_ref.h>
+
 #ifndef QLEVER_NO_UNICODE
 #include <unicode/coll.h>
 #include <unicode/locid.h>
-#include <unicode/normalizer2.h>
 #include <unicode/uchar.h>
 #include <unicode/ucol.h>
 #include <unicode/uniset.h>
 #include <unicode/unistr.h>
-#include <unicode/unorm2.h>
 #include <unicode/usetiter.h>
 #include <unicode/utf8.h>
 #include <unicode/utypes.h>
 #endif  // QLEVER_NO_UNICODE
 
+#include <absl/strings/ascii.h>
 #include <absl/strings/str_cat.h>
 
 #include <algorithm>
@@ -134,15 +135,129 @@ class LocaleManagerBase {
       return SortKey{std::move(result)};
     }
   };
+
+  // Compare `a` and `b` by their Unicode codepoints. This is the order of the
+  // `LocaleManagerNoICU` and of a `LocaleManagerICU` that was constructed with
+  // `codepointOrder == true`. It has no collation levels (all levels compare
+  // all codepoints).
+  //
+  // NOTE: For valid UTF-8, the order of the bytes (compared as unsigned
+  // values, which `std::string_view::compare` does) is the order of the
+  // Unicode codepoints.
+  static int compareByCodepoints(std::string_view a, std::string_view b) {
+    return std::clamp(a.compare(b), -1, 1);
+  }
+
+  // The `SortKey` for the codepoint order: every byte is its own weight.
+  static SortKey getCodepointSortKey(std::string_view s) {
+    return SortKey{
+        U8String{reinterpret_cast<const uint8_t*>(s.data()), s.size()}};
+  }
+
+  // The `getPrefixSortKey` (see `LocaleManagerICU`) for the codepoint order:
+  // every byte is its own weight, so the prefix consists of the first
+  // `prefixLength` bytes of `s` (or of all of `s` if it is shorter).
+  //
+  // NOTE: Keep this in bytes (and not in codepoints). It is what a QLever
+  // binary without ICU always did, and the blocks of a text index depend on
+  // it.
+  static std::pair<size_t, SortKey> getCodepointPrefixSortKey(
+      std::string_view s, size_t prefixLength) {
+    size_t numBytes = std::min(prefixLength, s.size());
+    return {numBytes, getCodepointSortKey(s.substr(0, numBytes))};
+  }
+
+ protected:
+  // The implementation of `getCaseVariantsOfPrefix` of the subclasses, which
+  // differ in how they compute the case variants of the first code point of a
+  // string (`variantsOfNextCodepoint`, the code point itself included, empty
+  // if the case variants are not known).
+  static std::vector<std::string> getCaseVariantsOfPrefixImpl(
+      std::string_view s,
+      absl::FunctionRef<std::vector<std::string>(std::string_view)>
+          variantsOfNextCodepoint,
+      absl::FunctionRef<bool(std::string_view)> canBeExtended,
+      size_t maxNumExtended) {
+    // The case variants of `s.substr(0, pos)` that are still extended, and
+    // the case variants of shorter prefixes that are not.
+    std::vector<std::string> extended{""};
+    std::vector<std::string> result;
+    size_t pos = 0;
+    while (pos < s.size() && !extended.empty()) {
+      auto variants = variantsOfNextCodepoint(s.substr(pos));
+      if (variants.empty() ||
+          extended.size() * variants.size() > maxNumExtended) {
+        break;
+      }
+      // Advance by the code point of `s` (its case variants can have other
+      // lengths in UTF-8).
+      size_t length = 1;
+      while (pos + length < s.size() &&
+             (static_cast<unsigned char>(s[pos + length]) & 0xC0) == 0x80) {
+        ++length;
+      }
+      pos += length;
+      std::vector<std::string> next;
+      for (const auto& prefix : extended) {
+        for (const auto& variant : variants) {
+          auto candidate = absl::StrCat(prefix, variant);
+          if (pos < s.size() && !canBeExtended(candidate)) {
+            result.push_back(std::move(candidate));
+          } else {
+            next.push_back(std::move(candidate));
+          }
+        }
+      }
+      extended = std::move(next);
+    }
+    result.insert(result.end(), std::make_move_iterator(extended.begin()),
+                  std::make_move_iterator(extended.end()));
+    return result;
+  }
+};
+
+// The settings that determine how the words of a vocabulary are compared and
+// sorted.
+struct LocaleConfig {
+  // The language of the locale, e.g. "en" or "de".
+  std::string language_{LOCALE_DEFAULT_LANG};
+  // The country of the locale, e.g. "US" or "CA".
+  std::string country_{LOCALE_DEFAULT_COUNTRY};
+  // If true, spaces, punctuation etc. are only considered if the strings are
+  // otherwise equal.
+  bool ignorePunctuation_ = LOCALE_DEFAULT_IGNORE_PUNCTUATION;
+  // If true, the strings are compared by their Unicode codepoints instead of
+  // according to the locale (see `LocaleManagerICU`).
+  bool codepointOrder_ = false;
+  // If true, IRIs and literals are compared in the legacy way (see
+  // `TripleComponentComparatorImpl::legacyVocabularyOrder_`). This is the order
+  // of all indexes built before there was a choice, with the ICU collation as
+  // well as with the codepoint order. Only the `TripleComponentComparatorImpl`
+  // uses this.
+  bool legacyVocabularyOrder_ = true;
+  // If true, only the literals with a language tag are compared according to
+  // the locale, and they form a block of their own. All other words are
+  // compared by their Unicode codepoints (see
+  // `TripleComponentComparatorImpl::collationForLanguageTags_`). This needs
+  // ICU and excludes `codepointOrder_` and `legacyVocabularyOrder_`. Only the
+  // `TripleComponentComparatorImpl` uses this.
+  bool collationForLanguageTags_ = false;
 };
 
 #ifndef QLEVER_NO_UNICODE
 
 // This class wraps all calls to the ICU library that are required by QLever
 // when comparing strings according to a Locale.
+//
+// If constructed with `codepointOrder == true`, the strings are not compared
+// according to the locale, but by their Unicode codepoints, exactly like in the
+// `LocaleManagerNoICU` (see there). The conversion to lowercase still uses
+// ICU.
 class LocaleManagerICU : public LocaleManagerBase {
  private:
   icu::Locale icuLocale_;  // the held locale
+  // If true, compare by codepoints instead of using the `collators_`.
+  bool codepointOrder_ = false;
   /* One collator for each collation Level to make this class threadsafe.
    * Needed because setting the collation level and comparing strings are 2
    * different steps in icu. */
@@ -150,10 +265,6 @@ class LocaleManagerICU : public LocaleManagerBase {
       collators_;
   UColAttributeValue ignorePunctuationStatus_ =
       UCOL_NON_IGNORABLE;  // how to sort punctuation etc.
-
-  // Actually locale-independent, but useful to place here since it wraps ICU.
-  // Initialized by the `setupCollators()` method.
-  const icu::Normalizer2* normalizer_ = nullptr;
 
   // The contractions of the collation together with each of their proper
   // prefixes whose `PRIMARY` sort key is not a prefix of the `PRIMARY` sort key
@@ -182,25 +293,20 @@ class LocaleManagerICU : public LocaleManagerBase {
 
  public:
   // Default constructor. Use the settings from "../global/Constants.h"
-  LocaleManagerICU()
-      : LocaleManagerICU(std::string{LOCALE_DEFAULT_LANG},
-                         std::string{LOCALE_DEFAULT_COUNTRY},
-                         LOCALE_DEFAULT_IGNORE_PUNCTUATION) {}
+  LocaleManagerICU() : LocaleManagerICU(LocaleConfig{}) {}
 
-  // `lang` is the language of the locale, e.g. "en" or "de". `country` is the
-  // country of the locale, e.g. "US" or "CA". If
-  // `ignorePunctuationAtFirstLevel` is true then spaces/punctuation etc. will
-  // only be considered for comparisons if strings match otherwise. Throws
-  // `std::runtime_error` if the locale cannot be constructed from `lang` and
-  // `country`. \todo(joka921): make the exact punctuation level configurable.
-  LocaleManagerICU(const std::string& lang, const std::string& country,
-                   bool ignorePunctuationAtFirstLevel)
-      : icuLocale_(lang.c_str(), country.c_str()),
+  // Throw `std::runtime_error` if the locale cannot be constructed from the
+  // language and country of the `config` (`legacyVocabularyOrder_` is ignored).
+  // \todo(joka921): make the exact punctuation level configurable.
+  explicit LocaleManagerICU(const LocaleConfig& config)
+      : icuLocale_(config.language_.c_str(), config.country_.c_str()),
+        codepointOrder_(config.codepointOrder_),
         ignorePunctuationStatus_(
-            ignorePunctuationAtFirstLevel ? UCOL_SHIFTED : UCOL_NON_IGNORABLE) {
+            config.ignorePunctuation_ ? UCOL_SHIFTED : UCOL_NON_IGNORABLE) {
     if (icuLocale_.isBogus()) {
-      throw std::runtime_error("Could not create locale with language " + lang +
-                               " and Country " + country);
+      throw std::runtime_error("Could not create locale with language " +
+                               config.language_ + " and Country " +
+                               config.country_);
     }
     setupCollators();
     setIgnorePunctuationOnFirstLevels(ignorePunctuationStatus_);
@@ -210,6 +316,7 @@ class LocaleManagerICU : public LocaleManagerBase {
   LocaleManagerICU(const LocaleManagerICU& rhs)
       : LocaleManagerBase(),
         icuLocale_(rhs.icuLocale_),
+        codepointOrder_(rhs.codepointOrder_),
         ignorePunctuationStatus_(rhs.ignorePunctuationStatus_),
         partialContractions_(rhs.partialContractions_) {
     setupCollators();
@@ -220,6 +327,7 @@ class LocaleManagerICU : public LocaleManagerBase {
   LocaleManagerICU& operator=(const LocaleManagerICU& other) {
     if (this == &other) return *this;
     icuLocale_ = other.icuLocale_;
+    codepointOrder_ = other.codepointOrder_;
     ignorePunctuationStatus_ = other.ignorePunctuationStatus_;
     partialContractions_ = other.partialContractions_;
     setupCollators();
@@ -228,19 +336,26 @@ class LocaleManagerICU : public LocaleManagerBase {
   }
 
   // Move operations and destructor. Moving simply transfers the owned
-  // collators (unique pointers), the movable `icu::Locale`, and the non-owning
-  // `normalizer_`. All of these move without throwing, so a defaulted move is
-  // genuinely `noexcept`. The moved-from object is left with null collators,
-  // which is a valid but unspecified state that must not be used afterwards.
+  // collators (unique pointers) and the movable `icu::Locale`. All of these
+  // move without throwing, so a defaulted move is genuinely `noexcept`. The
+  // moved-from object is left with null collators, which is a valid but
+  // unspecified state that must not be used afterwards.
   LocaleManagerICU(LocaleManagerICU&&) noexcept = default;
   LocaleManagerICU& operator=(LocaleManagerICU&&) noexcept = default;
   ~LocaleManagerICU() = default;
+
+  // Return true iff strings are compared by their codepoints (see the class
+  // comment).
+  [[nodiscard]] bool usesCodepointOrder() const { return codepointOrder_; }
 
   // Compare two UTF-8 encoded string_views according to the held Locale.
   // Compare according to the collation Level `level`. Return <0 iff a<b, >0 iff
   // a>b, 0 iff a==b.
   [[nodiscard]] int compare(std::string_view a, std::string_view b,
                             const Level level) const {
+    if (codepointOrder_) {
+      return compareByCodepoints(a, b);
+    }
     UErrorCode err = U_ZERO_ERROR;
     auto idx = static_cast<uint8_t>(level);
     auto res = compToInd(
@@ -267,6 +382,9 @@ class LocaleManagerICU : public LocaleManagerBase {
   // SortKey. Return a `SortKey` s.t. compare(s, t, level) ==
   // compare(getSortKey(s, level), getSortKey(t, level)).
   SortKey getSortKey(std::string_view s, const Level level) const {
+    if (codepointOrder_) {
+      return getCodepointSortKey(s);
+    }
     auto utf16 = icu::UnicodeString::fromUTF8(toStringPiece(s));
     const auto& col = *collators_[static_cast<uint8_t>(level)];
     std::vector<uint8_t> sortKeyBuffer;
@@ -318,6 +436,9 @@ class LocaleManagerICU : public LocaleManagerBase {
   // {totalNumberOfContributingCodepoints, completeSortKey} is returned.
   [[nodiscard]] std::pair<size_t, SortKey> getPrefixSortKey(
       std::string_view s, size_t prefixLength) const {
+    if (codepointOrder_) {
+      return getCodepointPrefixSortKey(s, prefixLength);
+    }
     size_t numContributingCodepoints = 0;
     SortKey sortKey;
     size_t prefixLengthSoFar = 1;
@@ -402,6 +523,10 @@ class LocaleManagerICU : public LocaleManagerBase {
   //    `getPartialContractions`) takes several milliseconds and dominates.
   [[nodiscard]] std::vector<std::string> getPrefixesCoveringExtensions(
       std::string_view s) const {
+    if (codepointOrder_) {
+      // Every byte is its own sort weight, as for the `LocaleManagerNoICU`.
+      return {std::string{s}};
+    }
     const auto* bytes = reinterpret_cast<const uint8_t*>(s.data());
     // Remove the trailing combining marks (see above).
     auto end = static_cast<int32_t>(s.size());
@@ -437,18 +562,100 @@ class LocaleManagerICU : public LocaleManagerBase {
     return result;
   }
 
-  // Normalize a Utf8 string to a canonical representation.
-  // Maps e.g. single codepoint é and e + accent aigu to single codepoint é by
-  // applying the UNICODE NFC (Normalization form C) This is independent from
-  // the locale. `input` must be UTF-8 encoded; return the NFC canonical form in
-  // UTF-8 encoding.
-  [[nodiscard]] std::string normalizeUtf8(std::string_view input) const {
-    std::string res;
-    icu::StringByteSink<std::string> sink(&res);
-    UErrorCode err = U_ZERO_ERROR;
-    normalizer_->normalizeUTF8(0, toStringPiece(input), sink, nullptr, err);
-    raise(err);
-    return res;
+  // Return the longest prefix `p` of the UTF-8 string `s` such that each case
+  // variant of each code point of `p` has the same `PRIMARY` weight as the code
+  // point itself (in the context of the code points before it). Every word
+  // that starts with a case variant of `p` (as matched by the `i` flag of a
+  // regex) then lies in the prefix ranges of `p` (see
+  // `getPrefixesCoveringExtensions`).
+  //
+  // NOTE 1: This does not hold for all code points of all locales (e.g. in
+  // "tr", "I" is the upper case of "ı", not of "i", and U+0345 is a case
+  // variant of "ι", but has a different weight). The case variants are computed
+  // via `USET_CASE_INSENSITIVE`, which contains all simple case variants (the
+  // ones that RE2 matches), and possibly more.
+  //
+  // NOTE 2: With the codepoint order, `compare` is byte-wise, so the result
+  // ends before the first code point that has a case variant. Use
+  // `getCaseVariantsOfPrefix` there instead.
+  [[nodiscard]] std::string_view getLongestPrefixWithCaseInvariantSortKey(
+      std::string_view s) const {
+    const auto* bytes = reinterpret_cast<const uint8_t*>(s.data());
+    auto length = static_cast<int32_t>(s.size());
+    int32_t end = 0;
+    while (end < length) {
+      int32_t begin = end;
+      UChar32 codepoint;
+      U8_NEXT(bytes, end, length, codepoint);
+      if (codepoint < 0) {
+        return s.substr(0, begin);
+      }
+      icu::UnicodeSet variants{codepoint, codepoint};
+      variants.closeOver(USET_CASE_INSENSITIVE);
+      for (icu::UnicodeSetIterator it{variants}; it.next();) {
+        // RE2 only matches single code points as case variants.
+        if (it.isString()) {
+          continue;
+        }
+        std::string withVariant{s.substr(0, begin)};
+        icu::UnicodeString(it.getCodepoint()).toUTF8String(withVariant);
+        if (compare(withVariant, s.substr(0, end), Level::PRIMARY) != 0) {
+          return s.substr(0, begin);
+        }
+      }
+    }
+    return s;
+  }
+
+  // Return case variants of prefixes of the UTF-8 string `s` (strings that a
+  // prefix of `s` matches when the case is ignored, as by the `i` flag of a
+  // regex), such that every word that starts with a case variant of `s` starts
+  // with exactly one of them. For example, for "ab" return "ab", "aB", "Ab",
+  // "AB". This also holds when words are compared by codepoints, where the
+  // case variants of a prefix are spread over the whole vocabulary.
+  //
+  // The number of case variants doubles with each letter, but few of them
+  // occur in a vocabulary. A case variant is therefore only extended by the
+  // next code point of `s` if `canBeExtended` returns true for it (if no word
+  // starts with it, also none starts with one of its extensions).
+  //
+  // NOTE 1: If more than `maxNumExtended` case variants would have to be
+  // extended at once, the result consists of case variants of a proper prefix
+  // of `s`. If already the first code point of `s` has more case variants (or
+  // is invalid), the result is the empty string alone, which restricts
+  // nothing.
+  //
+  // NOTE 2: The case variants of a code point are computed via
+  // `USET_CASE_INSENSITIVE`, which contains all simple case variants (the ones
+  // that RE2 matches, e.g. also U+212A for "k"), and possibly more. This
+  // requires that the Unicode version of ICU is not older than that of RE2.
+  [[nodiscard]] static std::vector<std::string> getCaseVariantsOfPrefix(
+      std::string_view s,
+      absl::FunctionRef<bool(std::string_view)> canBeExtended,
+      size_t maxNumExtended = 64) {
+    auto variantsOfNextCodepoint =
+        [](std::string_view suffix) -> std::vector<std::string> {
+      const auto* bytes = reinterpret_cast<const uint8_t*>(suffix.data());
+      int32_t end = 0;
+      UChar32 codepoint;
+      U8_NEXT(bytes, end, static_cast<int32_t>(suffix.size()), codepoint);
+      if (codepoint < 0) {
+        return {};
+      }
+      icu::UnicodeSet set{codepoint, codepoint};
+      set.closeOver(USET_CASE_INSENSITIVE);
+      std::vector<std::string> variants;
+      for (icu::UnicodeSetIterator it{set}; it.next();) {
+        // RE2 only matches single code points as case variants.
+        if (!it.isString()) {
+          icu::UnicodeString(it.getCodepoint())
+              .toUTF8String(variants.emplace_back());
+        }
+      }
+      return variants;
+    };
+    return LocaleManagerBase::getCaseVariantsOfPrefixImpl(
+        s, variantsOfNextCodepoint, canBeExtended, maxNumExtended);
   }
 
  private:
@@ -542,12 +749,6 @@ class LocaleManagerICU : public LocaleManagerBase {
     // equivalent.
     collators_[static_cast<uint8_t>(Level::TOTAL)]->setStrength(
         icu::Collator::IDENTICAL);
-
-    // also setup the normalizer
-    UErrorCode err = U_ZERO_ERROR;
-    normalizer_ =
-        icu::Normalizer2::getInstance(nullptr, "nfc", UNORM2_COMPOSE, err);
-    raise(err);
   }
 
   // ______________________________________________________________________________
@@ -588,20 +789,26 @@ class LocaleManagerICU : public LocaleManagerBase {
 
 #endif  // QLEVER_NO_UNICODE
 
-// A `LocaleManager` that completely ignores the locale, and only compares
-// strings byte-wise (no UTF handling). Can be used if ICU is not available and
-// correct unicode handling is not important.
+// A `LocaleManager` that completely ignores the locale, and compares strings
+// by their Unicode codepoints (which for UTF-8 is the same as comparing them
+// byte-wise). This is the only order that is available without ICU. The
+// `LocaleManagerICU` has the same order if it is constructed with
+// `codepointOrder == true`.
 class LocaleManagerNoICU : public LocaleManagerBase {
  public:
   LocaleManagerNoICU() = default;
 
-  LocaleManagerNoICU(const std::string& /*lang*/,
-                     const std::string& /*country*/,
-                     bool /*ignorePunctuationAtFirstLevel*/) {}
+  // The `config` is ignored, in particular this class always uses the
+  // codepoint order. This constructor only exists for a uniform interface with
+  // the `LocaleManagerICU`.
+  explicit LocaleManagerNoICU(const LocaleConfig& /*config*/) {}
+
+  // This class always compares by codepoints.
+  [[nodiscard]] static constexpr bool usesCodepointOrder() { return true; }
 
   [[nodiscard]] int compare(std::string_view a, std::string_view b,
                             const Level /*level*/) const {
-    return std::clamp(a.compare(b), -1, 1);
+    return compareByCodepoints(a, b);
   }
 
   static int compare(const SortKey& a, const SortKey& b,
@@ -611,17 +818,12 @@ class LocaleManagerNoICU : public LocaleManagerBase {
 
   [[nodiscard]] SortKey getSortKey(std::string_view s,
                                    const Level /*level*/) const {
-    return SortKey{::ranges::to<U8String>(s | ql::views::transform([](char c) {
-                                            return static_cast<uint8_t>(c);
-                                          }))};
+    return getCodepointSortKey(s);
   }
 
   [[nodiscard]] std::pair<size_t, SortKey> getPrefixSortKey(
       std::string_view s, size_t prefixLength) const {
-    // Every byte is its own sort weight (see `getSortKey`), so the prefix sort
-    // key is just the first `min(prefixLength, s.size())` bytes.
-    size_t numBytes = std::min(prefixLength, s.size());
-    return {numBytes, getSortKey(s.substr(0, numBytes), Level::PRIMARY)};
+    return getCodepointPrefixSortKey(s, prefixLength);
   }
 
   // Lowercase `s`. As a preparatory step this still reuses the ICU-based
@@ -631,9 +833,46 @@ class LocaleManagerNoICU : public LocaleManagerBase {
     return ad_utility::utf8ToLower(s);
   }
 
-  // As this class does no unicode handling, normalization is a no-op.
-  [[nodiscard]] std::string normalizeUtf8(std::string_view input) const {
-    return std::string(input);
+  // Every byte is its own sort weight (see `getSortKey`), so a byte that has a
+  // case variant must not be part of the result (see
+  // `LocaleManagerICU::getLongestPrefixWithCaseInvariantSortKey`). Without ICU,
+  // only the ASCII bytes other than letters are known to have none.
+  [[nodiscard]] std::string_view getLongestPrefixWithCaseInvariantSortKey(
+      std::string_view s) const {
+    auto end = ql::ranges::find_if(s, [](char c) {
+      return static_cast<unsigned char>(c) >= 0x80 || absl::ascii_isalpha(c);
+    });
+    return s.substr(0, static_cast<size_t>(end - s.begin()));
+  }
+
+  // See `LocaleManagerICU::getCaseVariantsOfPrefix`. Without ICU, only the
+  // case variants of the ASCII characters are known (those of "k" and "s"
+  // include U+212A and U+017F), so the prefix ends before the first other one.
+  [[nodiscard]] static std::vector<std::string> getCaseVariantsOfPrefix(
+      std::string_view s,
+      absl::FunctionRef<bool(std::string_view)> canBeExtended,
+      size_t maxNumExtended = 64) {
+    auto variantsOfNextCodepoint =
+        [](std::string_view suffix) -> std::vector<std::string> {
+      char c = suffix[0];
+      if (static_cast<unsigned char>(c) >= 0x80) {
+        return {};
+      }
+      if (!absl::ascii_isalpha(c)) {
+        return {std::string(1, c)};
+      }
+      char lower = absl::ascii_tolower(c);
+      std::vector<std::string> variants{std::string(1, lower),
+                                        std::string(1, absl::ascii_toupper(c))};
+      if (lower == 'k') {
+        variants.emplace_back("\xE2\x84\xAA");
+      } else if (lower == 's') {
+        variants.emplace_back("\xC5\xBF");
+      }
+      return variants;
+    };
+    return LocaleManagerBase::getCaseVariantsOfPrefixImpl(
+        s, variantsOfNextCodepoint, canBeExtended, maxNumExtended);
   }
 
   // Every byte is its own sort weight (see `getSortKey`), so the prefix range
@@ -647,10 +886,13 @@ class LocaleManagerNoICU : public LocaleManagerBase {
 
 // Select the ICU or the NoICU locale manager depending on whether the
 // `QLEVER_NO_UNICODE` macro is defined. The macro is defined by the CMake
-// option of the same name. Because the two variants produce different sort
-// orders, an index records which variant it was built with
-// (`has-icu-support` in the index metadata), and loading an index with a
-// mismatching binary fails (see `IndexImpl::applyConfiguration`).
+// option of the same name.
+//
+// NOTE: An index records whether its vocabulary is sorted by ICU collation or
+// by codepoints (`has-icu-support` in the index metadata, which is `false` for
+// the codepoint order). A binary with ICU can load both kinds of index (it
+// then uses the `LocaleManagerICU` with the matching `codepointOrder`), a
+// binary without ICU only the latter (see `IndexImpl::applyConfiguration`).
 #ifdef QLEVER_NO_UNICODE
 using LocaleManager = LocaleManagerNoICU;
 #else
