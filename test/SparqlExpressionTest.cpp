@@ -2153,6 +2153,7 @@ TEST(SparqlExpression, sameTermExpression) {
 // Test that a `FILTER` with `sameTerm` gets the size estimate of one with `=`,
 // and the cost of reading all rows and writing the kept ones.
 TEST(SparqlExpression, sameTermEstimatesForFilterExpression) {
+  const auto& context = ad_utility::testing::getQec()->getLocalVocabContext();
   using Estimates = SparqlExpression::Estimates;
   auto hasEstimate = [](size_t sizeEstimate, size_t costEstimate) {
     using namespace ::testing;
@@ -2164,10 +2165,12 @@ TEST(SparqlExpression, sameTermEstimatesForFilterExpression) {
       std::make_unique<IdExpression>(I(1)));
 
   // The estimates do not depend on whether the input is sorted by `?x`.
-  EXPECT_THAT(sameTerm->getEstimatesForFilterExpression(10000, std::nullopt),
-              hasEstimate(10, 10010));
-  EXPECT_THAT(sameTerm->getEstimatesForFilterExpression(10000, Variable{"?x"}),
-              hasEstimate(10, 10010));
+  EXPECT_THAT(
+      sameTerm->getEstimatesForFilterExpression(context, 10000, std::nullopt),
+      hasEstimate(10, 10010));
+  EXPECT_THAT(
+      sameTerm->getEstimatesForFilterExpression(context, 10000, Variable{"?x"}),
+      hasEstimate(10, 10010));
 }
 
 // ____________________________________________________________________________
