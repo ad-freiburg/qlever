@@ -239,8 +239,10 @@ TEST(RegexExpression, prefixRegexRunsRealRegex) {
   // prefiltering, see `getLiteralPrefixOfRegex`) is evaluated as a real regex.
   test("?vocab", "^al[abcp]", {F, T, F});
   test("?vocab", "^[aä]lpha", {F, T, T});
-  // The same holds if the anchor is inside of a group.
+  // The same holds if the anchor is inside of a group, also of one that does
+  // not capture (that regex has a literal prefix, but does not start with `^`).
   test("?vocab", "(^al)", {F, T, F});
+  test("?vocab", "(?:^al)", {F, T, F});
   // An escaped letter is a character class, an escaped backslash is a
   // backslash.
   test("?vocab", "^alph\\\\w", {F, T, F});
