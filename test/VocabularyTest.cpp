@@ -178,7 +178,7 @@ TEST(VocabularyTest, getIdForWordTest) {
 
   // with case-insensitive ordering
   TextVocabulary voc;
-  voc.setLocale("en", "US", false);
+  voc.setLocale(LocaleConfig{"en", "US", false});
   ad_utility::HashSet<string> s2{"a", "A", "Ba", "car"};
   auto filename = "vocTest2.dat";
   voc.createFromSet(s2, filename);
@@ -244,6 +244,23 @@ TEST(VocabularyTest, getIdRangeForFullTextPrefixEmptyVocabulary) {
   EXPECT_FALSE(v.getIdRangeForFullTextPrefix("word*").has_value());
 }
 
+// Test that a vocabulary of plain words (which has no literals) has an empty
+// range of literals with a datatype, at its end.
+TEST(VocabularyTest, prefixRangesOfLiteralsWithDatatypeForPlainWords) {
+  TextVocabulary v;
+  ad_utility::HashSet<std::string> words{"#ab", "ab", "abc"};
+  auto filename = "vocTestPlainWordsDatatype.dat";
+  v.createFromSet(words, filename);
+
+  for (std::string_view prefix : {"", "ab"}) {
+    auto [begin, end] =
+        v.prefixRangesOfLiteralsWithDatatype(prefix).ranges()[0];
+    EXPECT_EQ(begin.get(), 3u) << prefix;
+    EXPECT_EQ(end.get(), 3u) << prefix;
+  }
+  ad_utility::deleteFile(filename);
+}
+
 // _____________________________________________________________________________
 TEST(VocabularyTest, createFromSetTest) {
   ad_utility::HashSet<string> s;
@@ -265,7 +282,7 @@ TEST(VocabularyTest, createFromSetTest) {
 
 // _____________________________________________________________________________
 TEST(VocabularyTest, IncompleteLiterals) {
-  TripleComponentComparator comp("en", "US", false);
+  TripleComponentComparator comp(LocaleConfig{"en", "US", false});
 
   ASSERT_TRUE(comp("\"fieldofwork", "\"GOLD\"@en"));
 }
@@ -273,7 +290,7 @@ TEST(VocabularyTest, IncompleteLiterals) {
 // _____________________________________________________________________________
 TEST(Vocabulary, PrefixFilter) {
   RdfsVocabulary vocabulary;
-  vocabulary.setLocale("en", "US", true);
+  vocabulary.setLocale(LocaleConfig{"en", "US", true});
   ad_utility::HashSet<string> words;
 
   words.insert("\"exa\"");
@@ -309,7 +326,7 @@ TEST(Vocabulary, PrefixFilterSortKeyEndsWithMaxByte) {
 // sort key matches all words.
 TEST(VocabularyTest, getIdRangeForFullTextPrefixSortKeyEndsWithMaxByte) {
   TextVocabulary v;
-  v.setLocale("en", "US", true);
+  v.setLocale(LocaleConfig{"en", "US", true});
   ad_utility::HashSet<string> words{"abc", "ቻ", "ቻይና", "ቻድ", "ቼ"};
   auto filename = gtestCurrentTestName();
   absl::Cleanup cleanup{[filename]() { ad_utility::deleteFile(filename); }};

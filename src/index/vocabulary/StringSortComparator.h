@@ -14,6 +14,7 @@
 #include <string_view>
 #include <utility>
 
+#include "backports/StartsWithAndEndsWith.h"
 #include "index/vocabulary/LocaleManager.h"
 #include "rdfTypes/GeoCellGrid.h"
 #include "rdfTypes/GeometryInfo.h"
@@ -28,28 +29,20 @@
  * defined below.
  *
  * The actual comparison logic is handled via the `LocaleManagerT` (see
- * `index/vocabulary/LocaleManager.h`), which performs proper Unicode collation
- * when built with ICU, or a plain bytewise comparison otherwise.
+ * `index/vocabulary/LocaleManager.h`), which compares either according to the
+ * ICU collation of the locale or by Unicode codepoints.
  */
 template <typename LocaleManagerT>
 class SimpleStringComparatorImpl {
  public:
   using Level = LocaleManagerBase::Level;
 
-  /**
-   * @param lang The language of the locale, e.g. "en" or "de"
-   * @param country The country of the locale, e.g. "US" or "CA"
-   * @param ignorePunctuationAtFirstLevel If true then spaces/punctuation etc.
-   * will only be considered for comparisons if strings match otherwise Throws
-   * std::runtime_error if the locale cannot be constructed from lang and
-   * country args
-   *
-   * \todo(joka921): make the exact punctuation level configurable.
-   */
-  SimpleStringComparatorImpl(const std::string& lang,
-                             const std::string& country,
-                             bool ignorePunctuationAtFirstLevel)
-      : locManager_(lang, country, ignorePunctuationAtFirstLevel) {}
+  // Compare according to the `config` (see `LocaleConfig`). The
+  // `legacyVocabularyOrder_` is ignored: it only affects IRIs and literals,
+  // and this class compares plain strings. Throw `std::runtime_error` if the
+  // locale cannot be constructed.
+  explicit SimpleStringComparatorImpl(const LocaleConfig& config)
+      : locManager_(config) {}
 
   /// Construct according to the default locale specified in
   /// ../global/Constants.h
@@ -132,6 +125,20 @@ class SimpleStringComparatorImpl {
         .upperBoundOfExtensionsOrNullopt();
   }
 
+  // Return the PRIMARY level `SortKey` of the prefix `s`, the lower bound of a
+  // prefix search (`transformToFirstPossibleBiggerValueOrNullopt` is the upper
+  // bound).
+  [[nodiscard]] LocaleManagerBase::SortKey getSortKeyOfPrefix(
+      std::string_view s, const Level level) const {
+    AD_CONTRACT_CHECK(level == Level::PRIMARY);
+    return locManager_.getSortKey(s, Level::PRIMARY);
+  }
+
+  // Return true iff the lower bound of a prefix search is the same for the
+  // prefix as such and for its `getSortKeyOfPrefix`. Plain strings have no
+  // closing character that a prefix lacks, so this is always the case here.
+  [[nodiscard]] static constexpr bool comparesPrefixLikeWord() { return true; }
+
   /// Obtain access to the held `LocaleManagerT`
   [[nodiscard]] const LocaleManagerT& getLocaleManager() const {
     return locManager_;
@@ -149,28 +156,19 @@ class SimpleStringComparatorImpl {
  * and then by the language tag.
  *
  * The actual comparison logic is handled via the `LocaleManagerT` (see
- * `index/vocabulary/LocaleManager.h`), which performs proper Unicode collation
- * when built with ICU, or a plain bytewise comparison otherwise.
+ * `index/vocabulary/LocaleManager.h`), which compares either according to the
+ * ICU collation of the locale or by Unicode codepoints.
  */
 template <typename LocaleManagerT>
 class TripleComponentComparatorImpl {
  public:
   using Level = LocaleManagerBase::Level;
 
-  /**
-   * @param lang The language of the locale, e.g. "en" or "de"
-   * @param country The country of the locale, e.g. "US" or "CA"
-   * @param ignorePunctuationAtFirstLevel If true then spaces/punctuation etc.
-   * will only be considered for comparisons if strings match otherwise Throws
-   * std::runtime_error if the locale cannot be constructed from lang and
-   * country args
-   *
-   * \todo(joka921): make the exact punctuation level configurable.
-   */
-  TripleComponentComparatorImpl(const std::string& lang,
-                                const std::string& country,
-                                bool ignorePunctuationAtFirstLevel)
-      : locManager_(lang, country, ignorePunctuationAtFirstLevel) {}
+  // Compare according to the `config` (see `LocaleConfig`). Throw
+  // `std::runtime_error` if the locale cannot be constructed.
+  explicit TripleComponentComparatorImpl(const LocaleConfig& config)
+      : locManager_(config),
+        legacyVocabularyOrder_(config.legacyVocabularyOrder_) {}
 
   /// Construct according to the default locale in "../global/Constants.h"
   TripleComponentComparatorImpl() = default;
@@ -430,16 +428,18 @@ class TripleComponentComparatorImpl {
   [[nodiscard]] std::optional<SplitVal>
   transformToFirstPossibleBiggerValueOrNullopt(std::string_view s,
                                                const Level level) const {
-    AD_CONTRACT_CHECK(level == Level::PRIMARY);
-    auto transformed = extractAndTransformComparable(s, Level::PRIMARY);
+    // `s` is a prefix, so a trailing `>` must be kept (see
+    // `getSortKeyOfPrefix`). `extractAndTransformComparable` would drop it,
+    // and then e.g. the prefix `<a>` would also match `<a/b>`.
+    auto transformed = getSortKeyOfPrefix(s, level);
     if (auto upperBound =
             transformed.transformedVal_.upperBoundOfExtensionsOrNullopt()) {
       transformed.transformedVal_ = std::move(upperBound.value());
       return transformed;
     }
     // Every string of the same datatype is an extension, so the bound is the
-    // first string of the next datatype. The `firstOriginalChar_` is either "
-    // or < or @.
+    // first string of the next datatype. The `firstOriginalChar_` is either ",
+    // `literalWithDatatypeMarker`, < or @.
     AD_CONTRACT_CHECK(
         static_cast<unsigned char>(transformed.firstOriginalChar_) <
         std::numeric_limits<unsigned char>::max());
@@ -448,17 +448,49 @@ class TripleComponentComparatorImpl {
     return transformed;
   }
 
+  // Return the `SplitVal` (which holds the sort key) of the prefix `s` on the
+  // PRIMARY level, the lower bound of a prefix search
+  // (`transformToFirstPossibleBiggerValueOrNullopt` is the upper bound). Unlike
+  // for a full word, a trailing `>` of an IRI prefix is kept: it is part of the
+  // prefix, not the closing bracket of an IRI.
+  [[nodiscard]] SplitVal getSortKeyOfPrefix(std::string_view s,
+                                            const Level level) const {
+    AD_CONTRACT_CHECK(level == Level::PRIMARY);
+    return extractComparable<SplitVal, true>(s, Level::PRIMARY);
+  }
+
+  // Literals with a datatype (like `"abc"^^<http://example.org/type>`) are
+  // compared as if they started with this character instead of the quotation
+  // mark. They hence come after all literals without a datatype (with or
+  // without a language tag) and before all IRIs. The prefix of the content of
+  // such literals is written with this character as well: the range of `#ab`
+  // contains exactly the literals with a datatype whose content starts with
+  // `ab`, and the range of `"ab` exactly the other literals whose content
+  // starts with `ab`.
+  //
+  // NOTE: A function like `STRSTARTS` is an error for a literal with a
+  // datatype (other than `xsd:string`, which is never stored), but not inside
+  // of `STR()`. With a block of their own, both cases are a constant number of
+  // ranges. With the legacy order, these literals are sorted among the others
+  // by their content (and no word starts with this character).
+  static constexpr char literalWithDatatypeMarker = '#';
+
+  // Return true iff IRIs and literals are compared in the legacy way (see
+  // `legacyVocabularyOrder_`).
+  [[nodiscard]] bool usesLegacyVocabularyOrder() const {
+    return legacyVocabularyOrder_;
+  }
+
+  // Return true iff the lower bound of a prefix search is the same for the
+  // prefix as such and for its `getSortKeyOfPrefix`. With the legacy order,
+  // a prefix has always been compared like a full word.
+  [[nodiscard]] bool comparesPrefixLikeWord() const {
+    return legacyVocabularyOrder_;
+  }
+
   /// obtain const access to the held `LocaleManagerT`
   [[nodiscard]] const LocaleManagerT& getLocaleManager() const {
     return locManager_;
-  }
-
-  /**
-   * @brief trivialy wraps `LocaleManagerT::normalizeUtf8`, see there for
-   * documentation
-   */
-  [[nodiscard]] std::string normalizeUtf8(std::string_view sv) const {
-    return locManager_.normalizeUtf8(sv);
   }
 
   /// handle to the default collation level
@@ -475,38 +507,86 @@ class TripleComponentComparatorImpl {
   // They serve prefix searches, which never concern WKT literals.
   std::optional<ad_utility::GeoCellGrid> geoCellGrid_ = std::nullopt;
 
+  // If false, the range of a prefix contains exactly the words that start with
+  // it (given a locale manager that compares by codepoints): IRIs are compared
+  // without their closing `>`, so that an IRI comes before all IRIs that it is
+  // a prefix of (SPARQL orders IRIs by their string, see section 15.1 of the
+  // SPARQL 1.1 standard), the content of a literal ends at its last quotation
+  // mark, and literals with a datatype form a block of their own (see
+  // `literalWithDatatypeMarker`).
+  //
+  // If true, the words are compared like in all indexes with the legacy value
+  // of `qlever::vocabularyOrderSetting`: the full IRI is compared (so that e.g.
+  // `<a-b>` comes before `<a>`), and all literals are sorted by their content,
+  // which ends at the first quotation mark that is not preceded by a backslash.
+  bool legacyVocabularyOrder_ = true;
+
   /* Split a string into its components to prepare collation.
    * SplitValType = SplitVal will transform the inner string according to the
    * locale SplitValTye = SplitValNonOwning will leave the inner string as is.
+   * If `isPrefix` is true, `a` is the prefix of a word (see
+   * `getSortKeyOfPrefix`).
    */
-  template <class SplitValType>
+  template <class SplitValType, bool isPrefix = false>
   [[nodiscard]] SplitValType extractComparable(
       std::string_view a, [[maybe_unused]] const Level level) const {
     std::string_view res = a;
-    const char first = a.empty() ? char{0} : a[0];
-    std::string_view langtag;
+    char first = a.empty() ? char{0} : a[0];
+    std::string_view langtagOrDatatype;
     if (first == '"') {
       // only remove the first character in case of literals that always start
       // with a quotation mark. For all other types we need this. <TODO> rework
       // the vocabulary's data type to remove ALL of those hacks
       res.remove_prefix(1);
-      // In the case of prefix filters we might also have
-      // Literals that do not have the closing quotation mark
-      auto endPos = ad_utility::findLiteralEnd(res, "\"");
+      // Find the closing quotation mark. The content of a literal is stored
+      // unescaped, so it is the last quotation mark of the word, and the
+      // prefix of a literal (see `isPrefix`) has none.
+      //
+      // NOTE: The legacy order searches for the first quotation mark that is
+      // not preceded by a backslash, also in a prefix. This cuts a prefix that
+      // contains a quotation mark, and it sorts a literal like `"a\"` (the
+      // content is `a\`) as if its content were `a\"`.
+      auto endPos = legacyVocabularyOrder_
+                        ? ad_utility::findLiteralEnd(res, "\"")
+                        : res.rfind('"');
+      if constexpr (isPrefix) {
+        if (!legacyVocabularyOrder_) {
+          endPos = std::string::npos;
+        }
+      }
       if (endPos != std::string::npos) {
-        // this should also be fine if there is no langtag (endPos == size()
+        // this should also be fine if there is neither (endPos == size()
         // according to cppreference.com
-        langtag = res.substr(endPos + 1);
+        langtagOrDatatype = res.substr(endPos + 1);
         res.remove_suffix(res.size() - endPos);
       } else {
-        langtag = "";
+        langtagOrDatatype = "";
+      }
+      // Literals with a datatype form a block of their own after all other
+      // literals (see `literalWithDatatypeMarker`).
+      if (!legacyVocabularyOrder_ && ql::starts_with(langtagOrDatatype, "^^")) {
+        first = literalWithDatatypeMarker;
+      }
+    } else if constexpr (isPrefix) {
+      // The prefix of the content of a literal with a datatype (see
+      // `literalWithDatatypeMarker`).
+      if (!legacyVocabularyOrder_ && first == literalWithDatatypeMarker) {
+        res.remove_prefix(1);
+      }
+    } else {
+      // Compare IRIs without their closing `>`, such that IRIs are sorted by
+      // their string (as SPARQL requires), e.g. `<a>` before `<a-b>`. With
+      // the `>`, the order would depend on how `>` compares to the next
+      // character (`-` here, see `legacyVocabularyOrder_`).
+      if (first == '<' && !legacyVocabularyOrder_ && ql::ends_with(res, '>')) {
+        res.remove_suffix(1);
       }
     }
     if constexpr (std::is_same_v<SplitValType, SplitVal>) {
-      return {first, locManager_.getSortKey(res, level), std::string{langtag},
-              std::string{a}};
+      return {first, locManager_.getSortKey(res, level),
+              std::string{langtagOrDatatype}, std::string{a}};
     } else if constexpr (std::is_same_v<SplitValType, SplitValNonOwning>) {
-      return {first, res, langtag, a};
+      return {first, res, langtagOrDatatype, a};
     } else {
       static_assert(ad_utility::alwaysFalse<SplitValType>);
     }

@@ -362,6 +362,19 @@ int main(int argc, char** argv) {
       ad_utility::VocabularyType::getListOfValuesForIndexBuilding());
   add("vocabulary-type", po::value(&config.vocabType_), msg.c_str());
 
+  add("vocabulary-order", po::value(&config.vocabularyOrder_),
+      "The order of the IRIs and literals in the vocabulary: `legacy` (the "
+      "default) or `codepoint`. The order affects ORDER BY, the comparisons "
+      "`<` and `>` on strings, and prefix filters like `REGEX(?x, \"^abc\")`. "
+      "With `legacy`, these follow the ICU collation of the locale from the "
+      "settings file: `a` < `A` < `b` < `B`, and prefix filters ignore case "
+      "and accents. With `codepoint`, these follow the SPARQL standard: `A` < "
+      "`B` < `a` < `b`, and prefix filters match exactly. The order "
+      "`codepoint` is also faster to compute and does not depend on the "
+      "version of ICU. The index records the order, and the server uses the "
+      "same order. A QLever binary built without ICU (`QLEVER_NO_UNICODE`) "
+      "always compares by codepoints.");
+
   add("geo-point-encoding", po::value(&config.geoPointEncoding_),
       "How geo points are encoded in the IDs of the index: `z-order` (the "
       "default), or `lat-major`, which is how they were encoded before "

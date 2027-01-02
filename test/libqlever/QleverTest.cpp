@@ -29,6 +29,7 @@
 #include "util/BlankNodeManager.h"
 #include "util/FilesystemHelpers.h"
 #include "util/GlobalExecutor.h"
+#include "util/UnicodeSupport.h"
 
 using namespace qlever;
 using namespace testing;
@@ -141,6 +142,104 @@ TEST(LibQlever, buildIndexAndRunQuery) {
   ec.loadTextIndex_ = true;
   Qlever engine{ec};
 #endif
+}
+
+// Test that queries on an index built with the codepoint order sort and filter
+// strings by their Unicode codepoints.
+TEST(LibQlever, codepointOrder) {
+  // Four literals with the codepoint order "B" < "Z" < "a" < "b" (with the ICU
+  // collation, the order would be "a" < "b" < "B" < "Z").
+  std::string filename = "libQleverCodepointOrder.ttl";
+  {
+    auto ofs = ad_utility::makeOfstream(filename);
+    ofs << R"(<s> <p> "a", "b", "B", "Z" . <s> <q> "b1", "b2"^^<t>, <b3> .)";
+  }
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
+  IndexBuilderConfig c;
+  c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
+  c.baseName_ = "LibQlever.codepointOrder";
+  c.vocabularyOrder_ = ad_utility::VocabularyOrder::Codepoint;
+  Qlever::buildIndex(c);
+  EngineConfig ec{c};
+  Qlever engine{ec};
+  auto tsv = ad_utility::MediaType::tsv;
+
+  // `ORDER BY` and `<` follow the codepoint order.
+  EXPECT_EQ(engine.query("SELECT ?o { <s> <p> ?o } ORDER BY ?o", tsv),
+            "?o\n\"B\"\n\"Z\"\n\"a\"\n\"b\"\n");
+  EXPECT_EQ(engine.query(R"(SELECT ?o { <s> <p> ?o FILTER(?o < "a") })", tsv),
+            "?o\n\"B\"\n\"Z\"\n");
+
+  // A prefix filter matches exactly (with the ICU collation, it would also
+  // match "B").
+  EXPECT_EQ(
+      engine.query(R"(SELECT ?o { <s> <p> ?o FILTER REGEX(?o, "^b") })", tsv),
+      "?o\n\"b\"\n");
+
+  // A prefix filter on `STR(?o)` also finds the literals with a datatype (which
+  // form a block of their own in the vocabulary) and the IRIs.
+  EXPECT_EQ(
+      engine.query("SELECT ?o { <s> <q> ?o FILTER REGEX(STR(?o), \"^b\") } "
+                   "ORDER BY STR(?o)",
+                   tsv),
+      "?o\n\"b1\"\n\"b2\"^^<t>\n<b3>\n");
+}
+
+// Test that a `REGEX` with a prefix finds the literals with a datatype for
+// both orders of the vocabulary, with blocks so tiny that the filter can skip
+// blocks (with the codepoint order, these literals are in a block of their
+// own).
+TEST(LibQlever, prefixRegexFindsLiteralsWithDatatype) {
+  std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
+  {
+    auto file = ad_utility::makeOfstream(filename);
+    for (size_t i = 0; i < 8; ++i) {
+      file << "<s" << i << "> <p> \"ab" << i << "\", \"ab" << i
+           << "\"^^<t>, \"xy" << i << "\", \"xy" << i << "\"^^<t> .\n";
+    }
+  }
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
+  using ad_utility::VocabularyOrder;
+  for (const auto& order :
+       {VocabularyOrder::Legacy, VocabularyOrder::Codepoint}) {
+    IndexBuilderConfig c;
+    c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
+    c.baseName_ = absl::StrCat(gtestCurrentTestName(), order.toString());
+    c.vocabularyOrder_ = order;
+    c.indexRowsPerBlock_ = 2;
+    Qlever::buildIndex(c);
+    EngineConfig ec{c};
+    Qlever engine{ec};
+    EXPECT_EQ(engine.query("SELECT (COUNT(*) AS ?c) { ?s <p> ?o "
+                           "FILTER(REGEX(?o, \"^ab\")) }",
+                           ad_utility::MediaType::tsv),
+              "?c\n16\n")
+        << order.toString();
+  }
+}
+
+// Test that an index sorts IRIs including their closing `>` (as older versions
+// of QLever do) unless it is built with the codepoint order.
+TEST(LibQlever, iriOrderDependsOnCodepointOrder) {
+  std::string filename = absl::StrCat(gtestCurrentTestName(), ".ttl");
+  ad_utility::makeOfstream(filename) << "<s> <p> <x/a>, <x/a-b> .";
+  absl::Cleanup cleanup = [&filename] { ad_utility::deleteFile(filename); };
+  auto tsv = ad_utility::MediaType::tsv;
+  auto query = "SELECT ?o { <s> <p> ?o } ORDER BY ?o";
+  for (bool codepointOrder : {false, true}) {
+    IndexBuilderConfig c;
+    c.inputFiles_.push_back({filename, Filetype::Turtle, std::nullopt});
+    c.baseName_ = absl::StrCat(gtestCurrentTestName(), codepointOrder);
+    c.vocabularyOrder_ = codepointOrder ? ad_utility::VocabularyOrder::Codepoint
+                                        : ad_utility::VocabularyOrder::Legacy;
+    Qlever::buildIndex(c);
+    EngineConfig ec{c};
+    Qlever engine{ec};
+    // `-` comes before `>` (with the codepoint order and the ICU collation),
+    // but the string `x/a` comes before `x/a-b`.
+    EXPECT_EQ(engine.query(query, tsv),
+              codepointOrder ? "?o\n<x/a>\n<x/a-b>\n" : "?o\n<x/a-b>\n<x/a>\n");
+  }
 }
 
 // _____________________________________________________________________________
