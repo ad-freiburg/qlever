@@ -53,6 +53,12 @@ ql::span<SparqlExpression::Ptr> PrefixMatchExpression::childrenImpl() {
 // _____________________________________________________________________________
 ExpressionResult PrefixMatchExpression::evaluate(
     EvaluationContext* context) const {
+  return evaluateForChild(*child_, context);
+}
+
+// _____________________________________________________________________________
+ExpressionResult PrefixMatchExpression::evaluateForChild(
+    const SparqlExpression& child, EvaluationContext* context) const {
   auto optColumn = context->getColumnIndexForVariable(variable_);
   if (!optColumn.has_value()) {
     return Id::makeUndefined();
@@ -68,22 +74,29 @@ ExpressionResult PrefixMatchExpression::evaluate(
   //
   // TODO<joka921> prefix filters currently never find numbers or other
   // datatypes that are encoded directly inside the IDs.
-  std::vector<std::string> actualPrefixes;
-  actualPrefixes.push_back("\"" + prefix_);
-  if (childIsStrExpression_) {
-    actualPrefixes.push_back("<" + prefix_);
-  }
-
-  // Compute the (one or two) ranges.
-  std::vector<std::pair<Id, Id>> lowerAndUpperIds;
-  lowerAndUpperIds.reserve(actualPrefixes.size());
-  for (const auto& prefix : actualPrefixes) {
-    const auto& ranges = context->_qec.getIndex().prefixRanges(prefix);
-    for (const auto& [begin, end] : ranges.ranges()) {
-      lowerAndUpperIds.emplace_back(Id::makeFromVocabIndex(begin),
-                                    Id::makeFromVocabIndex(end));
+  //
+  // NOTE: The ranges only depend on the index, so compute them only once (an
+  // expression is evaluated once per block of a lazy input, and each
+  // computation needs several binary searches in the vocabulary).
+  std::call_once(rangesComputed_, [this, context]() {
+    auto addRanges = [this](const auto& prefixRanges) {
+      for (const auto& [begin, end] : prefixRanges.ranges()) {
+        lowerAndUpperIds_.emplace_back(Id::makeFromVocabIndex(begin),
+                                       Id::makeFromVocabIndex(end));
+      }
+    };
+    const auto& vocab = context->_qec.getIndex().getVocab();
+    addRanges(vocab.prefixRanges("\"" + prefix_));
+    // Unless the vocabulary has the legacy order, the literals with a datatype
+    // are in a block of their own.
+    if (!vocab.getCaseComparator().usesLegacyVocabularyOrder()) {
+      addRanges(vocab.prefixRangesOfLiteralsWithDatatype(prefix_));
     }
-  }
+    if (childIsStrExpression_) {
+      addRanges(vocab.prefixRanges("<" + prefix_));
+    }
+  });
+  const auto& lowerAndUpperIds = lowerAndUpperIds_;
   checkCancellation(context);
 
   // Helper that checks whether a single `Id` lies in (at least) one of the
@@ -132,7 +145,7 @@ ExpressionResult PrefixMatchExpression::evaluate(
             AD_FAIL();
           }
         },
-        child_->evaluate(context));
+        child.evaluate(context));
   }
 
   // In this function, the expression is a simple variable. If the input is

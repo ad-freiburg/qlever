@@ -14,16 +14,19 @@
 
 #include <gtest/gtest_prod.h>
 
+#include <mutex>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "engine/sparqlExpressions/SparqlExpression.h"
 
 namespace sparqlExpression {
-// Class implementing the `ql:prefix-match` function. It does not evaluate a
-// regex, but performs a range search on the sorted vocabulary (which is
-// case-insensitive and works on the primary collation level). It is also used
-// for a `REGEX` whose regex is a simple prefix regex like `^prefix` (see
-// `makeRegexExpression`).
+// Class implementing the fast, but inaccurate `ql:prefix-match` function. It
+// does not evaluate an actual regex, but performs a range search on the sorted
+// vocabulary (which is case-insensitive and works on the primary collation
+// level). With the legacy order of the vocabulary, it is also used for a
+// `REGEX` whose regex is just `^prefix` (see `makeRegexExpression`).
 class PrefixMatchExpression : public SparqlExpression {
  private:
   Ptr child_;
@@ -33,12 +36,17 @@ class PrefixMatchExpression : public SparqlExpression {
   Variable variable_;
   // If the variable is wrapped inside a `STR()` function, this is set to true.
   bool childIsStrExpression_ = false;
+  // The ranges of `Id`s of the vocabulary entries that match the prefix (one
+  // for the literals, one for the literals with a datatype unless the
+  // vocabulary has the legacy order, and, with `STR()`, one for the IRIs),
+  // computed on the first evaluation.
+  mutable std::vector<std::pair<Id, Id>> lowerAndUpperIds_;
+  mutable std::once_flag rangesComputed_;
 
  public:
   // The `child` must be a `VariableExpression` (optionally wrapped in `STR()`).
   PrefixMatchExpression(Ptr child, std::string prefix, Variable variable);
-  PrefixMatchExpression(PrefixMatchExpression&&) = default;
-  PrefixMatchExpression& operator=(PrefixMatchExpression&&) = default;
+  // Neither copyable nor movable (because of the `std::once_flag`).
   PrefixMatchExpression(const PrefixMatchExpression&) = delete;
   PrefixMatchExpression& operator=(const PrefixMatchExpression&) = delete;
 
@@ -47,6 +55,13 @@ class PrefixMatchExpression : public SparqlExpression {
 
   // ___________________________________________________________________________
   ExpressionResult evaluate(EvaluationContext* context) const override;
+
+  // The same as `evaluate`, but with the given `child` instead of `child_`.
+  // This is for an expression that uses this class for its own child (see
+  // `RegexExpression::legacyPrefixMatch_`). The `child` must be (or have
+  // replaced) the expression of the variable, without `STR()`.
+  ExpressionResult evaluateForChild(const SparqlExpression& child,
+                                    EvaluationContext* context) const;
 
   // ___________________________________________________________________________
   [[nodiscard]] std::string getCacheKey(
