@@ -14,6 +14,7 @@
 
 #include <absl/functional/bind_front.h>
 
+#include "engine/sparqlExpressions/GuaranteedPrefix.h"
 #include "global/ValueIdComparators.h"
 #include "index/IndexImpl.h"
 #include "util/ConstexprMap.h"
@@ -493,7 +494,9 @@ ValueId PrefilterExpression::getValueIdFromIdOrLocalVocabEntry(
 //______________________________________________________________________________
 std::unique_ptr<PrefilterExpression> PrefixRegexExpression::logicalComplement()
     const {
-  return make<PrefixRegexExpression>(prefixLiteral_, !isNegated_);
+  return make<PrefixRegexExpression>(prefixLiteral_, !isNegated_,
+                                     caseInsensitive_, keepSplitOffLiterals_,
+                                     appliedToStr_);
 }
 
 //______________________________________________________________________________
@@ -504,6 +507,9 @@ bool PrefixRegexExpression::operator==(const PrefilterExpression& other) const {
     return false;
   }
   return isNegated_ == otherPrefixRegex->isNegated_ &&
+         caseInsensitive_ == otherPrefixRegex->caseInsensitive_ &&
+         keepSplitOffLiterals_ == otherPrefixRegex->keepSplitOffLiterals_ &&
+         appliedToStr_ == otherPrefixRegex->appliedToStr_ &&
          prefixLiteral_ == otherPrefixRegex->prefixLiteral_;
 }
 
@@ -518,7 +524,10 @@ std::string PrefixRegexExpression::asString(
   return absl::StrCat(
       "Prefilter PrefixRegexExpression with prefix ",
       prefixLiteral_.toStringRepresentation(),
-      ".\nExpression is negated: ", isNegated_ ? "true.\n" : "false.\n");
+      ".\nExpression is negated: ", isNegated_ ? "true.\n" : "false.\n",
+      caseInsensitive_ ? "Case-insensitive.\n" : "",
+      keepSplitOffLiterals_ ? "Keeps split-off literals.\n" : "",
+      appliedToStr_ ? "Applied to STR().\n" : "");
 }
 
 // Return the prefilter `?var > Id(prev("prefix)) && ?var < Id(next("prefix))`
@@ -541,8 +550,125 @@ static std::unique_ptr<PrefilterExpression> makePrefixRangeExpression(
   return make<AndExpression>(std::move(lowerRefExpr), std::move(upperRefExpr));
 }
 
+// Defined below.
+static BlockMetadataRanges getRangesForDatatypes(
+    const ValueIdSubrange& idRange, BlockMetadataSpan blockRange,
+    const bool isNegated, ql::span<const Datatype> datatypes);
+
+// All datatypes except `Undefined` and those of the entries of the vocabulary
+// and the local vocab.
+//
+// NOTE: If you add a datatype, add it here, otherwise a prefix filter on
+// `STR(?var)` skips the blocks with its values.
+static constexpr std::array otherDatatypesWithString{
+    Datatype::Bool,
+    Datatype::Int,
+    Datatype::Double,
+    Datatype::SecondaryVocabIndex,
+    Datatype::TextRecordIndex,
+    Datatype::Date,
+    Datatype::GeoPoint,
+    Datatype::WordVocabIndex,
+    Datatype::BlankNodeIndex,
+    Datatype::EncodedVal,
+    Datatype::TripleTermIndex};
+static_assert(otherDatatypesWithString.size() + 3 ==
+              qlever::enumSize<Datatype>);
+
+//______________________________________________________________________________
+BlockMetadataRanges PrefixRegexExpression::evaluateOnStr(
+    const IndexImpl& index, std::string_view prefix, bool caseInsensitive,
+    const ValueIdSubrange& idRange, BlockMetadataSpan blockRange) {
+  const auto& vocab = index.getVocab();
+  using detail::logicalOps::getUnionOfBlockRanges;
+  BlockMetadataRanges result;
+  auto addBlocksOf = [&](const PrefilterExpression& expression) {
+    result = getUnionOfBlockRanges(
+        result, expression.evaluateImpl(index, idRange, blockRange, false));
+  };
+
+  // The ranges of the prefix, which together contain all words that start
+  // with it. With an order by collation, a range also contains other words,
+  // and several prefixes are needed to cover all words because of
+  // contractions (see `getPrefixesCoveringExtensions`). The lower bound of a
+  // range is the `Id` of the previous word because of the local vocab entries
+  // between that word and the first word of the range (which can start with
+  // the prefix). A range that extends to the end of the vocabulary has no
+  // upper bound for the same reason.
+  bool rangesAreExact = vocab.getLocaleManager().usesCodepointOrder() &&
+                        !vocab.getCaseComparator().usesLegacyVocabularyOrder();
+  std::vector<std::pair<VocabIndex, VocabIndex>> ranges;
+  auto addRange = [&ranges](const auto& prefixRanges) {
+    ranges.push_back(prefixRanges.ranges().front());
+  };
+  if (rangesAreExact) {
+    addRange(vocab.prefixRanges(absl::StrCat("\"", prefix)));
+    addRange(vocab.prefixRangesOfLiteralsWithDatatype(prefix));
+    addRange(vocab.prefixRanges(absl::StrCat("<", prefix)));
+  } else {
+    // NOTE: With the legacy order, all literals are in the first range.
+    for (const auto& coveringPrefix :
+         vocab.getLocaleManager().getPrefixesCoveringExtensions(prefix)) {
+      addRange(vocab.prefixRanges(absl::StrCat("\"", coveringPrefix)));
+      addRange(vocab.prefixRanges(absl::StrCat("<", coveringPrefix)));
+    }
+  }
+  for (auto [lower, upper] : ranges) {
+    auto lowerExpr =
+        lower.get() == 0
+            ? make<GreaterEqualExpression>(Id::makeFromVocabIndex(lower))
+            : make<GreaterThanExpression>(
+                  Id::makeFromVocabIndex(lower.decremented()));
+    if (upper.get() == vocab.size()) {
+      addBlocksOf(*lowerExpr);
+    } else {
+      addBlocksOf(AndExpression{
+          std::move(lowerExpr),
+          make<LessThanExpression>(Id::makeFromVocabIndex(upper))});
+    }
+  }
+
+  // The words after the IRIs (for example, the WKT literals that a split
+  // vocabulary keeps apart) are not in one of the ranges above.
+  addBlocksOf(GreaterEqualExpression{
+      Id::makeFromVocabIndex(vocab.getRangeOfIris().second)});
+
+  // Values of all other datatypes can also have a string that starts with the
+  // prefix, for example, the number 123 for the prefix "12". Some datatypes
+  // can be excluded by the first character of the prefix, and the IRIs that
+  // are encoded in the `Id` by the prefixes of their patterns (both only if
+  // the case matters).
+  std::vector<Datatype> otherDatatypes;
+  for (auto datatype : otherDatatypesWithString) {
+    using namespace sparqlExpression::detail;
+    if (caseInsensitive ||
+        (canStringOfDatatypeStartWith(datatype, prefix) &&
+         (datatype != Datatype::EncodedVal ||
+          canEncodedIriStartWith(index.encodedIriManager(), prefix)))) {
+      otherDatatypes.push_back(datatype);
+    }
+  }
+  return getUnionOfBlockRanges(
+      result,
+      getRangesForDatatypes(idRange, blockRange, false, otherDatatypes));
+}
+
 //______________________________________________________________________________
 BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
+    const IndexImpl& index, const ValueIdSubrange& idRange,
+    BlockMetadataSpan blockRange, bool getTotalComplement) const {
+  auto result =
+      evaluateOnPrefixRanges(index, idRange, blockRange, getTotalComplement);
+  if (!keepSplitOffLiterals_) {
+    return result;
+  }
+  return detail::logicalOps::getUnionOfBlockRanges(
+      result, GreaterThanExpression(lastIdBeforeSplitOffLiterals())
+                  .evaluateImpl(index, idRange, blockRange, false));
+}
+
+//______________________________________________________________________________
+BlockMetadataRanges PrefixRegexExpression::evaluateOnPrefixRanges(
     const IndexImpl& index, const ValueIdSubrange& idRange,
     BlockMetadataSpan blockRange, bool getTotalComplement) const {
   static_assert(Datatype::LocalVocabIndex > Datatype::VocabIndex);
@@ -556,13 +682,56 @@ BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
   };
   const auto& beginIdIri =
       getValueIdFromIdOrLocalVocabEntry(smallestIri(index), localVocab);
+  std::string_view prefix = prefixLiteral_.getContent();
+  if (caseInsensitive_) {
+    prefix = vocab.getLocaleManager().getLongestPrefixWithCaseInvariantSortKey(
+        prefix);
+    // An empty prefix restricts nothing, so all blocks are kept.
+    if (prefix.empty()) {
+      return {BlockMetadataRange{blockRange.begin(), blockRange.end()}};
+    }
+  }
+
+  // On `STR(?var)`, the blocks of the negation that can be skipped are those
+  // with only literals from the exact range of the prefix (the string of each
+  // of them starts with the prefix). All other values are kept, in particular
+  // the IRIs. With an order by codepoints, the case-invariant prefix from above
+  // is not valid.
+  if (appliedToStr_) {
+    bool rangesAreExact =
+        vocab.getLocaleManager().usesCodepointOrder() &&
+        !vocab.getCaseComparator().usesLegacyVocabularyOrder();
+    BlockMetadataRanges allBlocks{
+        BlockMetadataRange{blockRange.begin(), blockRange.end()}};
+    if (getTotalComplement || prefix.empty() ||
+        (caseInsensitive_ && rangesAreExact) ||
+        (isNegated_ && (!rangesAreExact || caseInsensitive_))) {
+      return allBlocks;
+    }
+    if (isNegated_) {
+      auto [lowerVocabIndex, upperVocabIndex] = getVocabRange(prefix);
+      if (lowerVocabIndex == upperVocabIndex) {
+        return allBlocks;
+      }
+      // NOTE: The comparisons only hold for the entries of the vocabulary and
+      // the local vocab, so the values of all other datatypes are added.
+      return detail::logicalOps::getUnionOfBlockRanges(
+          OrExpression(
+              make<LessThanExpression>(Id::makeFromVocabIndex(lowerVocabIndex)),
+              make<GreaterThanExpression>(
+                  Id::makeFromVocabIndex(upperVocabIndex.decremented())))
+              .evaluateImpl(index, idRange, blockRange, false),
+          getRangesForDatatypes(idRange, blockRange, false,
+                                otherDatatypesWithString));
+    }
+    return evaluateOnStr(index, prefix, caseInsensitive_, idRange, blockRange);
+  }
 
   // The `vocab.prefixRanges` returns the correct bounds only for preindexed
   // vocab entries, there might be local vocab entries in `(lowerVocabIndex-1,
   // lowerVocabIndex]` which still match the prefix.
   if (isNegated_) {
-    auto [lowerVocabIndex, upperVocabIndex] =
-        getVocabRange(prefixLiteral_.getContent());
+    auto [lowerVocabIndex, upperVocabIndex] = getVocabRange(prefix);
     // An empty range at the begin of the vocabulary excludes nothing.
     auto upperRefExpr =
         upperVocabIndex.get() == 0
@@ -570,7 +739,7 @@ BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
                   Id::makeFromVocabIndex(upperVocabIndex))
             : make<GreaterThanExpression>(
                   Id::makeFromVocabIndex(upperVocabIndex.decremented()));
-    // Case `!STRSTARTS(?var, "prefix")` or `!REGEX(?var, "^prefix")`.
+    // Case of a negated prefix check like `!ql:prefix-match(?var, "prefix")`.
     // Prefilter ?var >= Id(next("prefix)) || ?var < Id("prefix).
     return OrExpression(
                make<LessThanExpression>(
@@ -580,21 +749,30 @@ BlockMetadataRanges PrefixRegexExpression::evaluateImpl(
         .evaluateImpl(index, idRange, blockRange, getTotalComplement);
   }
 
-  // Case `STRSTARTS(?var, "prefix")` or `REGEX(?var, "^prefix")`.
+  // Case `STRSTARTS(?var, "prefix")`, `REGEX(?var, "^prefix")`, or
+  // `ql:prefix-match(?var, "prefix")`.
   // Prefilter ?var > Id(prev("prefix)) && ?var < Id(next("prefix)) for each of
   // the prefixes whose ranges together contain all matching vocab entries
   // (more than one only because of contractions, see
   // `getPrefixesCoveringExtensions`).
   BlockMetadataRanges result;
-  for (const auto& prefix :
-       vocab.getLocaleManager().getPrefixesCoveringExtensions(
-           prefixLiteral_.getContent())) {
-    auto [lowerVocabIndex, upperVocabIndex] = getVocabRange(prefix);
-    result = detail::logicalOps::getUnionOfBlockRanges(
-        result,
-        makePrefixRangeExpression(index, lowerVocabIndex, upperVocabIndex,
-                                  beginIdIri)
-            ->evaluateImpl(index, idRange, blockRange, getTotalComplement));
+  for (const auto& coveringPrefix :
+       vocab.getLocaleManager().getPrefixesCoveringExtensions(prefix)) {
+    std::vector ranges{getVocabRange(coveringPrefix)};
+    // With a block of their own, the literals with a datatype have a second
+    // range (a `REGEX` also matches their content).
+    if (!vocab.getCaseComparator().usesLegacyVocabularyOrder()) {
+      ranges.push_back(vocab.prefixRangesOfLiteralsWithDatatype(coveringPrefix)
+                           .ranges()
+                           .front());
+    }
+    for (auto [lowerVocabIndex, upperVocabIndex] : ranges) {
+      result = detail::logicalOps::getUnionOfBlockRanges(
+          result,
+          makePrefixRangeExpression(index, lowerVocabIndex, upperVocabIndex,
+                                    beginIdIri)
+              ->evaluateImpl(index, idRange, blockRange, getTotalComplement));
+    }
   }
   return result;
 }
