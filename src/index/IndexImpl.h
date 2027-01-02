@@ -559,10 +559,15 @@ class IndexImpl {
   static bool codepointOrderForBuilding(bool codepointOrder, bool binaryHasIcu);
 
   // Set the critical setting `qlever::vocabularyOrderSetting` in the
-  // `configuration` of an index according to `legacyOrder` (see
-  // `legacyVocabularyOrder_`).
+  // `configuration` of an index to the name of the `order`.
   static void setVocabularyOrder(nlohmann::json& configuration,
-                                 bool legacyOrder);
+                                 ad_utility::VocabularyOrder order);
+
+  // The vocabulary order of this index (see `legacyVocabularyOrder_`).
+  ad_utility::VocabularyOrder vocabularyOrder() const {
+    return legacyVocabularyOrder_ ? ad_utility::VocabularyOrder::Legacy
+                                  : ad_utility::VocabularyOrder::Codepoint;
+  }
 
   // Return whether a binary with ICU (`binaryHasIcu`) or without uses the
   // codepoint order for an index with the given `configuration`. Throw if the

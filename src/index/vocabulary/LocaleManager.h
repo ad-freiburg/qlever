@@ -154,12 +154,16 @@ class LocaleManagerBase {
   }
 
   // The `getPrefixSortKey` (see `LocaleManagerICU`) for the codepoint order:
-  // every codepoint contributes, so the prefix consists of the first
-  // `prefixLength` codepoints of `s` (or of all of `s` if it is shorter).
+  // every byte is its own weight, so the prefix consists of the first
+  // `prefixLength` bytes of `s` (or of all of `s` if it is shorter).
+  //
+  // NOTE: Keep this in bytes (and not in codepoints). It is what a QLever
+  // binary without ICU always did, and the blocks of a text index depend on
+  // it.
   static std::pair<size_t, SortKey> getCodepointPrefixSortKey(
       std::string_view s, size_t prefixLength) {
-    auto [numCodepoints, prefix] = ad_utility::getUTF8Prefix(s, prefixLength);
-    return {numCodepoints, getCodepointSortKey(prefix)};
+    size_t numBytes = std::min(prefixLength, s.size());
+    return {numBytes, getCodepointSortKey(s.substr(0, numBytes))};
   }
 };
 
