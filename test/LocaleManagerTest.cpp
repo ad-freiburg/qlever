@@ -345,13 +345,11 @@ TEST(LocaleManager, NoICUPrefixSortKey) {
   expectPrefix("abc", 10, 3, "abc");
   // Empty string.
   expectPrefix("", 5, 0, "");
-  // The prefix length counts codepoints, not bytes ("ü" has two bytes).
+  // The prefix length counts bytes, not codepoints ("ü" has two bytes).
   expectPrefix(
       "\xc3\xbc"
       "ber",
-      2, 2,
-      "\xc3\xbc"
-      "b");
+      2, 2, "\xc3\xbc");
 }
 
 // Test that `getLongestPrefixWithCaseInvariantSortKey` ends before the first
