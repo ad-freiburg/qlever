@@ -1850,6 +1850,17 @@ TEST(IndexTest, vocabularyOrderNames) {
   AD_EXPECT_THROW_WITH_MESSAGE(
       VocabularyOrder::fromString("collation"),
       ::testing::HasSubstr("is not a valid vocabulary order"));
+
+  // The names are exactly the values of the critical setting, with the name of
+  // the legacy order as its legacy value.
+  const auto& setting = qlever::vocabularyOrderSetting;
+  std::vector<std::string_view> names;
+  for (auto order : VocabularyOrder::all()) {
+    names.push_back(VocabularyOrder{order}.toString());
+  }
+  EXPECT_THAT(names,
+              ::testing::UnorderedElementsAreArray(setting.supportedValues_));
+  EXPECT_EQ(VocabularyOrder::Legacy.toString(), setting.legacyValue_);
 }
 
 // Test that an index that is built without the codepoint order has the legacy
@@ -2349,7 +2360,8 @@ TEST(IndexImpl, criticalSettings) {
     // change the index format version.
     indexImpl.legacyVocabularyOrder_ = true;
     auto expected = configuration;
-    IndexImpl::setVocabularyOrder(expected, true, false);
+    IndexImpl::setVocabularyOrder(expected,
+                                  ad_utility::VocabularyOrder::Legacy);
     indexImpl.writeConfiguration();
     nlohmann::json written;
     ad_utility::makeIfstream(basename + CONFIGURATION_FILE) >> written;
