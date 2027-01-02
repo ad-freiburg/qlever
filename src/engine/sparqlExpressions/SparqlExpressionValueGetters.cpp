@@ -160,9 +160,12 @@ auto EffectiveBooleanValueGetter::operator()(
   AD_FAIL();  // LCOV_EXCL_LINE
 }  // LCOV_EXCL_LINE
 
-// ____________________________________________________________________________
-std::optional<std::string> StringValueGetter::operator()(
-    Id id, const EvaluationContext* context) const {
+namespace {
+// Return the result of `STR()` for the values where it differs from the string
+// that is used for the export (e.g. "1" and not "1.0" for the double `1.0`, and
+// "true" and not "1" for `"1"^^xsd:boolean`), and `std::nullopt` for all other
+// values.
+std::optional<std::string> getSpecialStrResult(Id id) {
   // For Booleans, return the canonical "true" or "false".
   if (id.getDatatype() == Datatype::Bool) {
     return id.getBool() ? "true" : "false";
@@ -175,6 +178,16 @@ std::optional<std::string> StringValueGetter::operator()(
     if (std::modf(d, &dIntPart) == 0.0 && std::isfinite(d)) {
       return absl::StrFormat("%.0f", d);
     }
+  }
+  return std::nullopt;
+}
+}  // namespace
+
+// ____________________________________________________________________________
+std::optional<std::string> StringValueGetter::operator()(
+    Id id, const EvaluationContext* context) const {
+  if (auto str = getSpecialStrResult(id)) {
+    return str;
   }
   // A triple term has no string value yet, so the result is undefined (an
   // expression error).
@@ -194,6 +207,10 @@ std::optional<std::string> StringValueGetter::operator()(
 std::optional<ad_utility::triple_component::Literal>
 LiteralValueGetterWithStrFunction::operator()(
     Id id, const EvaluationContext* context) const {
+  if (auto str = getSpecialStrResult(id)) {
+    return ad_utility::triple_component::Literal::literalWithNormalizedContent(
+        str.value());
+  }
   return idToLiteral(id, context);
 }
 

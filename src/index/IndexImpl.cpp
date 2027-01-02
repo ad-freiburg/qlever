@@ -1734,8 +1734,7 @@ void IndexImpl::writeConfiguration() const {
   // Record the order of the vocabulary (see `qlever::vocabularyOrderSetting`).
   // This is a critical setting, so it has to be set before the index format
   // version, which depends on it.
-  setVocabularyOrder(configuration, legacyVocabularyOrder_,
-                     collationForLanguageTags_);
+  setVocabularyOrder(configuration, vocabularyOrder());
   configuration["index-format-version"] =
       qlever::indexFormatVersionForConfiguration(configuration);
   // Record the encoding of the geo points, which is the encoding of the index
@@ -1930,15 +1929,9 @@ void IndexImpl::applyGeoPointEncoding() {
 
 // ___________________________________________________________________________
 void IndexImpl::setVocabularyOrder(nlohmann::json& configuration,
-                                   bool legacyOrder,
-                                   bool collationForLanguageTags) {
-  const auto& setting = qlever::vocabularyOrderSetting;
-  AD_CONTRACT_CHECK(!(legacyOrder && collationForLanguageTags));
-  qlever::setCriticalSetting(configuration, setting,
-                             legacyOrder ? setting.legacyValue_
-                             : collationForLanguageTags
-                                 ? "collation-for-language-tags"
-                                 : "codepoint");
+                                   ad_utility::VocabularyOrder order) {
+  qlever::setCriticalSetting(configuration, qlever::vocabularyOrderSetting,
+                             order.toString());
 }
 
 // ___________________________________________________________________________
@@ -2426,8 +2419,7 @@ void IndexImpl::readIndexBuilderSettings() {
     // by `writeConfiguration`), because the configuration is also used
     // directly, for example, as the metadata of a blob.
     configurationJson_[HAS_ICU_SUPPORT_KEY] = !codepointOrder_;
-    setVocabularyOrder(configurationJson_, legacyVocabularyOrder_,
-                       collationForLanguageTags_);
+    setVocabularyOrder(configurationJson_, vocabularyOrder());
   }
 
   if (j.find("languages-internal") != j.end()) {

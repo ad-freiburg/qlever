@@ -667,6 +667,10 @@ TEST(GetPrefilterExpressionFromSparqlExpression,
   evalAndEqualityCheck(
       regexSparql(strSprql(varX), L("\"^Bob\"")),
       pr(prefixRegex(L("\"Bob\""), false, false, true, true), varX));
+  // With the legacy order of the vocabulary (as here), there is no prefilter
+  // if the range search and the regex have different prefixes (here `a{2}` and
+  // `aa`).
+  evalAndEqualityCheck(regexSparql(strSprql(varX), L("\"^a{2}\"")));
   evalAndEqualityCheck(strStartsSprql(strSprql(L("\"\"")), L("\"Bob\"")));
   // A negated `REGEX` with more than a prefix is not prefiltered at all: the
   // range of the prefix is computed on the PRIMARY level of the collation and
