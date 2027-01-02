@@ -114,7 +114,7 @@ SMOKE_DIR="$BUILD_DIR/smoke-test"
 SMOKE_PORT="${SMOKE_PORT:-7777}"
 rm -rf "$SMOKE_DIR" && mkdir -p "$SMOKE_DIR" && cd "$SMOKE_DIR"
 printf '<a> <p> "\xc3\xa4pfel" .\n<b> <p> "zebra" .\n<c> <p> "Apfel" .\n' > smoke.nt
-"$DIST_DIR/qlever-index" -i smoke -f smoke.nt -F nt
+"$DIST_DIR/qlever-index" -i smoke -f smoke.nt -F nt --vocabulary-order legacy
 "$DIST_DIR/qlever-server" -i smoke -p "$SMOKE_PORT" &
 SERVER_PID=$!
 trap 'kill $SERVER_PID 2> /dev/null || true' EXIT

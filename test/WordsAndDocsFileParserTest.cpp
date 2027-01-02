@@ -33,7 +33,7 @@ using StringVec = std::vector<std::string>;
 /// Lambdas
 
 auto getLocaleManager = []() -> LocaleManager {
-  return LocaleManager("en", "US", false);
+  return LocaleManager(LocaleConfig{"en", "US", false});
 };
 
 auto wordsFileLineToWordLine =

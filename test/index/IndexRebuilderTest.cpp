@@ -993,6 +993,7 @@ TEST(IndexRebuilder, materializeToIndexKeepsGeoPointEncoding) {
       "<a> <b> \"POINT(7.8 48.0)\"^^"
       "<http://www.opengis.net/ont/geosparql#wktLiteral> ."};
   config.geoPointEncoding = ad_utility::GeoPointEncoding::LatMajor;
+  config.vocabularyOrder = ad_utility::VocabularyOrder::Legacy;
   ad_utility::testing::makeTestIndex(sourceIndexName, std::move(config));
   nlohmann::json configuration;
   ad_utility::makeIfstream(sourceIndexName + CONFIGURATION_FILE) >>

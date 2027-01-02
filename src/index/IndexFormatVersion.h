@@ -131,6 +131,26 @@ struct CriticalSetting {
   ql::span<const std::string_view> supportedValues_;
 };
 
+// The order of the vocabulary. The legacy value stands for the order of the
+// versions of QLever before this setting: by the ICU collation of the locale,
+// or by codepoints if the index was built without ICU (see
+// `HAS_ICU_SUPPORT_KEY`), in both cases with IRIs compared including their
+// closing `>` and literals with a datatype sorted among the other literals. The
+// value `codepoint` stands for the order by Unicode codepoints in which the
+// range of a prefix contains exactly the words that start with it: IRIs are
+// compared without their closing `>`, and literals with a datatype form a
+// block of their own (see `TripleComponentComparatorImpl`).
+//
+// With `collation-for-language-tags`, the order is that of `codepoint`,
+// except that the literals with a language tag form a block of their own, in
+// which they are sorted by the ICU collation of the locale.
+//
+// NOTE: Further orders become further values of this setting.
+inline constexpr std::array<std::string_view, 3> vocabularyOrderValues{
+    "legacy", "codepoint", "collation-for-language-tags"};
+inline constexpr CriticalSetting vocabularyOrderSetting{
+    "vocabulary-order", "legacy", vocabularyOrderValues};
+
 // The critical settings that this version of QLever knows. Add each new
 // critical setting here, write it with `setCriticalSetting` when an index is
 // built, and read it with `getCriticalSetting` when an index is loaded.
@@ -138,7 +158,8 @@ struct CriticalSetting {
 // NOTE: Never remove a setting from this list, also when only one of its
 // values is still supported. Without the setting, an index with that value
 // would be refused because of an unknown setting.
-inline constexpr std::array<CriticalSetting, 0> knownCriticalSettings{};
+inline constexpr std::array<CriticalSetting, 1> knownCriticalSettings{
+    vocabularyOrderSetting};
 
 // Return `std::nullopt` if this version of QLever can read an index with the
 // given `configuration` as far as the critical settings are concerned, and a

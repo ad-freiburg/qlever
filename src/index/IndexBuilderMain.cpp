@@ -362,6 +362,25 @@ int main(int argc, char** argv) {
       ad_utility::VocabularyType::getListOfValuesForIndexBuilding());
   add("vocabulary-type", po::value(&config.vocabType_), msg.c_str());
 
+  add("vocabulary-order", po::value(&config.vocabularyOrder_),
+      "The order of the IRIs and literals in the vocabulary: `codepoint` (the "
+      "default), `collation-for-language-tags`, or `legacy`. The order "
+      "affects ORDER BY, the comparisons `<` and `>` on strings, and prefix "
+      "filters like `REGEX(?x, \"^abc\")`. With `codepoint`, these follow "
+      "the SPARQL standard: `A` < `B` < `a` < `b`, and prefix filters match "
+      "exactly. The order `codepoint` is also fast to compute and does not "
+      "depend on the version of ICU. The order `collation-for-language-tags` "
+      "is like `codepoint`, except that the literals with a language tag are "
+      "sorted by the ICU collation of the locale from the settings file "
+      "among themselves (prefix filters match exactly, and are as fast as "
+      "with `codepoint` for all other literals and for IRIs). The order "
+      "`legacy` is the order of all indexes built before this option "
+      "existed: all IRIs and literals follow the ICU collation (`a` < `A` < "
+      "`b` < `B`), and prefix filters ignore case and accents. The index "
+      "records the order, and the server uses the same order. A QLever "
+      "binary built without ICU (`QLEVER_NO_UNICODE`) always compares by "
+      "codepoints.");
+
   add("geo-point-encoding", po::value(&config.geoPointEncoding_),
       "How geo points are encoded in the IDs of the index: `z-order` (the "
       "default), or `lat-major`, which is how they were encoded before "

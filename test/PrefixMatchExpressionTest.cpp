@@ -8,24 +8,19 @@
 // You may not use this file except in compliance with the Apache 2.0 License,
 // which can be found in the `LICENSE` file at the root of the QLever project.
 
-#include <absl/strings/str_cat.h>
-#include <absl/strings/str_split.h>
 #include <gmock/gmock.h>
 
 #include <optional>
 #include <string>
 
 #include "./SparqlExpressionTestHelpers.h"
+#include "./util/FilterTestHelpers.h"
 #include "./util/GTestHelpers.h"
 #include "./util/TripleComponentTestHelpers.h"
-#include "engine/ExportQueryExecutionTrees.h"
-#include "engine/QueryPlanner.h"
 #include "engine/sparqlExpressions/LiteralExpression.h"
 #include "engine/sparqlExpressions/NaryExpression.h"
 #include "engine/sparqlExpressions/PrefixMatchExpression.h"
 #include "engine/sparqlExpressions/SampleExpression.h"
-#include "util/IndexTestHelpers.h"
-#include "util/ParsedQueryTestHelpers.h"
 #include "util/VariableToColumnMapTestHelpers.h"
 
 using namespace sparqlExpression;
@@ -67,12 +62,17 @@ SparqlExpression::Ptr makePrefixMatch(std::string variable, std::string prefix,
   return makePrefixMatchExpression(std::move(child), literal(prefix));
 }
 
+// The prefix match is defined via the range of the prefix in the vocabulary.
+// These tests are about the collation (which ignores case and accents), so
+// they use an index with the legacy order of the vocabulary.
+constexpr bool legacyVocabularyOrder = true;
+
 // Evaluate `expression` on the `TestContext` and check that it yields the
 // `expected` result.
 void testWithExplicitResult(const SparqlExpression& expression,
                             const std::vector<Id>& expected,
                             source_location l = AD_CURRENT_SOURCE_LOC()) {
-  TestContext ctx;
+  TestContext ctx{legacyVocabularyOrder};
   auto trace = generateLocationTrace(std::move(l), "testWithExplicitResult");
   auto resultAsVariant = expression.evaluate(&ctx.context);
   ASSERT_TRUE(
@@ -152,7 +152,7 @@ TEST(PrefixMatchExpression, unorderedColumn) {
   {
     auto expr = makePrefixMatch("?doesNotExist", "", false);
     EXPECT_TRUE(isPrefixExpression(expr));
-    TestContext ctx;
+    TestContext ctx{legacyVocabularyOrder};
     auto resultAsVariant = expr->evaluate(&ctx.context);
     EXPECT_THAT(resultAsVariant, ::testing::VariantWith<Id>(U));
   }
@@ -170,7 +170,7 @@ auto testPrefixMatchOrderedColumn =
        source_location l = AD_CURRENT_SOURCE_LOC()) {
       auto trace = generateLocationTrace(l, "testPrefixMatchOrderedColumn");
       auto variable = Variable{variableAsString};
-      TestContext ctx = TestContext::sortedBy(variable);
+      TestContext ctx = TestContext::sortedBy(variable, legacyVocabularyOrder);
       auto expression = makePrefixMatch(variableAsString, prefix, childAsStr);
       EXPECT_TRUE(isPrefixExpression(expression));
       auto resultAsVariant = expression->evaluate(&ctx.context);
@@ -199,7 +199,7 @@ TEST(PrefixMatchExpression, orderedColumn) {
   // Input with UNDEF.
   {
     Variable variable{"?everything"};
-    TestContext ctx = TestContext::sortedBy(variable);
+    TestContext ctx = TestContext::sortedBy(variable, legacyVocabularyOrder);
     auto expression = makePrefixMatch(variable.name(), "x", false);
     EXPECT_TRUE(isPrefixExpression(expression));
     auto resultAsVariant = expression->evaluate(&ctx.context);
@@ -210,7 +210,7 @@ TEST(PrefixMatchExpression, orderedColumn) {
   // Empty input.
   {
     Variable variable{"?everything"};
-    TestContext ctx = TestContext::sortedBy(variable);
+    TestContext ctx = TestContext::sortedBy(variable, legacyVocabularyOrder);
     ctx.context._endIndex = 0;
     auto expression = makePrefixMatch(variable.name(), "x", false);
     EXPECT_TRUE(isPrefixExpression(expression));
@@ -236,7 +236,7 @@ TEST(PrefixMatchExpression, onGroupedVariableIsConstant) {
   {
     auto expression = makePrefixMatch("?vocab", "Be");
     ASSERT_TRUE(isPrefixExpression(expression));
-    TestContext ctx;
+    TestContext ctx{legacyVocabularyOrder};
     setUpGroupedContext(ctx);
     EXPECT_THAT(expression->evaluate(&ctx.context),
                 ::testing::VariantWith<Id>(T));
@@ -245,7 +245,7 @@ TEST(PrefixMatchExpression, onGroupedVariableIsConstant) {
   {
     auto expression = makePrefixMatch("?vocab", "al");
     ASSERT_TRUE(isPrefixExpression(expression));
-    TestContext ctx;
+    TestContext ctx{legacyVocabularyOrder};
     setUpGroupedContext(ctx);
     EXPECT_THAT(expression->evaluate(&ctx.context),
                 ::testing::VariantWith<Id>(F));
@@ -261,7 +261,7 @@ TEST(PrefixMatchExpression, onGroupedVariableWithVectorChildResult) {
   auto expression = makePrefixMatch("?vocab", "al");
   ASSERT_TRUE(isPrefixExpression(expression));
 
-  TestContext ctx;
+  TestContext ctx{legacyVocabularyOrder};
   VectorWithMemoryLimit<Id> childValues{ctx.context._allocator};
   childValues.push_back(ctx.Beta);
   childValues.push_back(ctx.alpha);
@@ -292,7 +292,7 @@ TEST(PrefixMatchExpression, insideAggregateIsNotFolded) {
   const auto* child = aggregate->children()[0].get();
   ASSERT_TRUE(child->isInsideAggregate());
 
-  TestContext ctx;
+  TestContext ctx{legacyVocabularyOrder};
   ctx.context._groupedVariables = {Variable{"?vocab"}};
   ctx.context._isPartOfGroupBy = true;
   // The result is computed per row (a vector), not folded to a single constant.
@@ -315,7 +315,7 @@ TEST(PrefixMatchExpression, onGroupedVariableWithUnexpectedChildResult) {
       0, std::make_unique<SingleUseExpression>(
              ExpressionResult{IdOrLocalVocabEntry{Id::makeFromBool(true)}}));
 
-  TestContext ctx;
+  TestContext ctx{legacyVocabularyOrder};
   ctx.context._groupedVariables = {Variable{"?vocab"}};
   ctx.context._isPartOfGroupBy = true;
   ctx.context._beginIndex = 0;
@@ -356,6 +356,7 @@ TEST(PrefixMatchExpression, getCacheKey) {
 
 // Test the size and cost estimates.
 TEST(PrefixMatchExpression, getEstimatesForFilterExpression) {
+  const auto& context = ad_utility::testing::getQec()->getLocalVocabContext();
   using Estimates = SparqlExpressionPimpl::Estimates;
   auto hasEstimate = [](size_t sizeEstimate, size_t costEstimate) {
     using namespace ::testing;
@@ -363,67 +364,44 @@ TEST(PrefixMatchExpression, getEstimatesForFilterExpression) {
                  AD_FIELD(Estimates, costEstimate, Eq(costEstimate)));
   };
   auto expression = makePrefixMatch("?a", "abc");
-  EXPECT_THAT(expression->getEstimatesForFilterExpression(10000, std::nullopt),
-              hasEstimate(10, 10010));
-  EXPECT_THAT(expression->getEstimatesForFilterExpression(100000, std::nullopt),
-              hasEstimate(100, 100100));
   EXPECT_THAT(
-      expression->getEstimatesForFilterExpression(10000, Variable{"?b"}),
+      expression->getEstimatesForFilterExpression(context, 10000, std::nullopt),
       hasEstimate(10, 10010));
-  EXPECT_THAT(
-      expression->getEstimatesForFilterExpression(100000, Variable{"?b"}),
-      hasEstimate(100, 100100));
-  EXPECT_THAT(
-      expression->getEstimatesForFilterExpression(10000, Variable{"?a"}),
-      hasEstimate(10, 10));
-  EXPECT_THAT(
-      expression->getEstimatesForFilterExpression(100000, Variable{"?a"}),
-      hasEstimate(100, 100));
+  EXPECT_THAT(expression->getEstimatesForFilterExpression(context, 100000,
+                                                          std::nullopt),
+              hasEstimate(100, 100100));
+  EXPECT_THAT(expression->getEstimatesForFilterExpression(context, 10000,
+                                                          Variable{"?b"}),
+              hasEstimate(10, 10010));
+  EXPECT_THAT(expression->getEstimatesForFilterExpression(context, 100000,
+                                                          Variable{"?b"}),
+              hasEstimate(100, 100100));
+  EXPECT_THAT(expression->getEstimatesForFilterExpression(context, 10000,
+                                                          Variable{"?a"}),
+              hasEstimate(10, 10));
+  EXPECT_THAT(expression->getEstimatesForFilterExpression(context, 100000,
+                                                          Variable{"?a"}),
+              hasEstimate(100, 100));
 
   auto longPrefixExpression = makePrefixMatch("?a", "thisisverylong");
   EXPECT_THAT(longPrefixExpression->getEstimatesForFilterExpression(
-                  1000000000, std::nullopt),
+                  context, 1000000000, std::nullopt),
               hasEstimate(10, 1000000010));
   EXPECT_THAT(longPrefixExpression->getEstimatesForFilterExpression(
-                  1000000000, Variable{"?a"}),
+                  context, 1000000000, Variable{"?a"}),
               hasEstimate(10, 10));
 
   auto zeroLengthExpression = makePrefixMatch("?a", "");
   ASSERT_TRUE(isPrefixExpression(zeroLengthExpression));
-  EXPECT_THAT(
-      zeroLengthExpression->getEstimatesForFilterExpression(100, std::nullopt),
-      hasEstimate(100, 200));
   EXPECT_THAT(zeroLengthExpression->getEstimatesForFilterExpression(
-                  1000000000, Variable{"?a"}),
+                  context, 100, std::nullopt),
+              hasEstimate(100, 200));
+  EXPECT_THAT(zeroLengthExpression->getEstimatesForFilterExpression(
+                  context, 1000000000, Variable{"?a"}),
               hasEstimate(1000000000, 1000000000));
 }
 
-// Return the values of `?o` (as in the TSV format, sorted) for the query
-// `SELECT ?o { ?s <p> ?o FILTER(filter) }` on the `kg`.
-std::vector<std::string> filterObjects(const std::string& kg,
-                                       std::string_view filter) {
-  auto* qec = ad_utility::testing::getQec(kg);
-  auto cancellationHandle =
-      std::make_shared<ad_utility::CancellationHandle<>>();
-  auto query = ad_utility::testing::parseQuery(absl::StrCat(
-      "PREFIX ql: <http://qlever.cs.uni-freiburg.de/builtin-functions/> "
-      "SELECT ?o WHERE { ?s <p> ?o FILTER(",
-      filter, ") }"));
-  auto tree = QueryPlanner{qec, cancellationHandle}.createExecutionTree(query);
-  ad_utility::Timer timer{ad_utility::Timer::Started};
-  std::string tsv;
-  for (const auto& block : ExportQueryExecutionTrees::computeResult(
-           query, *tree, ad_utility::MediaType::tsv, timer,
-           std::move(cancellationHandle))) {
-    tsv += block;
-  }
-  // Drop the header and the empty string after the last newline.
-  std::vector<std::string> rows = absl::StrSplit(tsv, '\n');
-  AD_CORRECTNESS_CHECK(rows.size() >= 2);
-  std::vector<std::string> objects(rows.begin() + 1, rows.end() - 1);
-  ql::ranges::sort(objects);
-  return objects;
-}
+using ad_utility::testing::filterObjects;
 
 // Test prefixes for which the prefix range of the vocabulary needs special
 // care:
@@ -443,7 +421,7 @@ TEST(PrefixMatchExpression, prefixRangeOfContractionsAndMaxByte) {
   auto expect = [&kg](std::string_view filter, const V& expected,
                       source_location l = AD_CURRENT_SOURCE_LOC()) {
     auto trace = generateLocationTrace(l, filter);
-    EXPECT_THAT(filterObjects(kg, filter),
+    EXPECT_THAT(filterObjects(kg, filter, true),
                 ::testing::ElementsAreArray(expected));
   };
   expect("STRSTARTS(?o, \"เ\")", V{"\"เชียงใหม่\""});

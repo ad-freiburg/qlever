@@ -110,7 +110,17 @@ class UnicodeVocabulary {
       return wi.isEnd() ? std::nullopt : std::optional{wi.index()};
     };
 
-    auto lb = lower_bound(prefix, SortLevel::PRIMARY);
+    // A plain `lower_bound(prefix, ...)` would treat the prefix as a full word
+    // and drop a trailing `>` of an IRI prefix (see `getSortKeyOfPrefix`).
+    //
+    // NOTE: Keep the plain variant where the comparator treats a prefix like a
+    // full word anyway. It compares two strings directly, which is faster than
+    // computing the sort key of each word that the binary search looks at.
+    auto lb = _comparator.comparesPrefixLikeWord()
+                  ? lower_bound(prefix, SortLevel::PRIMARY)
+                  : lower_bound(_comparator.getSortKeyOfPrefix(
+                                    prefix, SortLevel::PRIMARY),
+                                SortLevel::PRIMARY);
     auto transformed = _comparator.transformToFirstPossibleBiggerValueOrNullopt(
         prefix, SortLevel::PRIMARY);
     if (!transformed.has_value()) {
